@@ -97,9 +97,8 @@ struct LoginCaptcha: Decodable {
     let site: SiteOrigin
     @Published private(set) var account: UploadAccount?
     @Published private(set) var restoring = true
-    @Published private(set) var remembersLogin: Bool
     @Published var error = ""
-    @Published var rememberError = ""
+    @Published var credentialNotice = ""
     private let store: SessionCredentialStore
     private let loginStore: RememberedLoginStore
     private let defaults: UserDefaults
@@ -114,14 +113,10 @@ struct LoginCaptcha: Decodable {
     var canEdit: Bool { ["admin", "member"].contains(account?.role ?? "") }
     private var siteKey: String { site.url.absoluteString }
     private var usernameKey: String { "yearly.login.username.\(siteKey)" }
-    private static func rememberKey(_ site: SiteOrigin) -> String { "yearly.login.remember.\(site.url.absoluteString)" }
-    var rememberedUsername: String {
-        get { remembersLogin ? (defaults.string(forKey: usernameKey) ?? "") : "" }
-        set { if remembersLogin { defaults.set(newValue, forKey: usernameKey) } }
-    }
+    var rememberedUsername: String { defaults.string(forKey: usernameKey) ?? "" }
     var rememberedLogin: RememberedLogin? {
         let username = rememberedUsername
-        guard remembersLogin, let login = try? loginStore.read(site: siteKey),
+        guard let login = try? loginStore.read(site: siteKey),
               username.isEmpty || username == login.username else { return nil }
         return login
     }
@@ -133,7 +128,6 @@ struct LoginCaptcha: Decodable {
         self.store = store
         self.loginStore = loginStore
         self.defaults = defaults
-        self.remembersLogin = defaults.object(forKey: Self.rememberKey(site)) as? Bool ?? true
         self.localCache = NativeLocalCache(directory: cacheDirectory)
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
@@ -197,7 +191,6 @@ struct LoginCaptcha: Decodable {
             let (data, _) = try await send("/auth/me")
             guard current == generation else { return }
             let restored = try JSONDecoder().decode(UploadAccount.self, from: data)
-            if let username = restored.username { rememberedUsername = username }
             account = restored
             error = ""
         } catch { if current == generation { self.error = friendly(error) } }
@@ -209,17 +202,13 @@ struct LoginCaptcha: Decodable {
               challenge.piece_size > 0 else { throw UploadFailure(message: "拖动验证加载失败，请重试。") }
         return challenge
     }
-    func setRememberLogin(_ remember: Bool) throws {
-        if !remember {
-            try loginStore.write(nil, site: siteKey)
-            defaults.removeObject(forKey: usernameKey)
-        }
-        defaults.set(remember, forKey: Self.rememberKey(site))
-        remembersLogin = remember
+    func clearRememberedLogin() throws {
+        try loginStore.write(nil, site: siteKey)
+        defaults.removeObject(forKey: usernameKey)
     }
     func login(username: String, password: String, captcha: LoginCaptcha, position: Int) async throws {
         generation += 1
-        rememberError = ""
+        credentialNotice = ""
         let current = generation
         let body = try JSONSerialization.data(withJSONObject: [
             "username": username, "password": password, "captcha_id": captcha.id, "captcha_position": position,
@@ -246,12 +235,10 @@ struct LoginCaptcha: Decodable {
         let account = try JSONDecoder().decode(UploadAccount.self, from: data)
         let saved = SessionCredential(value: cookie.value, expires: expires)
         try store.write(saved, site: siteKey)
-        if remembersLogin {
-            let username = account.username ?? username
-            rememberedUsername = username
-            do { try loginStore.write(RememberedLogin(username: username, password: password), site: siteKey) }
-            catch { rememberError = "已登录，无法将账号密码保存到钥匙串。" }
-        }
+        let canonicalUsername = account.username ?? username
+        defaults.set(canonicalUsername, forKey: usernameKey)
+        do { try loginStore.write(RememberedLogin(username: canonicalUsername, password: password), site: siteKey) }
+        catch { credentialNotice = "已登录，无法将账号密码保存到钥匙串。" }
         credential = saved; self.account = account; error = ""
     }
     func logout() async throws {
@@ -349,10 +336,10 @@ struct LoginCaptcha: Decodable {
                 try loginStore.write(RememberedLogin(username: username, password: newPassword ?? saved.password), site: siteKey)
             } catch {
                 try? loginStore.write(nil, site: siteKey)
-                rememberError = "无法更新钥匙串中的账号密码。"
+                credentialNotice = "无法更新钥匙串中的账号密码。"
             }
         }
-        rememberedUsername = username
+        defaults.set(username, forKey: usernameKey)
     }
     func requireLogin(message: String) {
         expire()

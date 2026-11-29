@@ -642,7 +642,7 @@ private final class SessionHTTP: URLProtocol {
         defaults.removePersistentDomain(forName: defaultsName)
         let restored = NativeSession(site: site, store: store, loginStore: loginStore, transport: transport, cacheDirectory: cacheDirectory, defaults: defaults)
         await restored.restore()
-        precondition(restored.account?.id == 1 && restored.rememberedUsername == "synthetic")
+        precondition(restored.account?.id == 1 && restored.rememberedLogin?.username == "synthetic")
         let otherSite = NativeSession(site: SiteOrigin("https://native.invalid/other/")!, store: store, loginStore: loginStore, transport: transport, cacheDirectory: cacheDirectory, defaults: defaults)
         await otherSite.restore()
         precondition(otherSite.account == nil && otherSite.cookies().isEmpty && otherSite.rememberedUsername.isEmpty && otherSite.rememberedLogin == nil)
@@ -661,11 +661,12 @@ private final class SessionHTTP: URLProtocol {
             precondition(reopenedLogin.rememberedLogin == nil && reopenedLogin.account == nil)
         }
         SessionHTTP.loginUnauthorized = false
-        try reopenedLogin.setRememberLogin(false)
         try await reopenedLogin.login(username: "synthetic", password: "not-saved-password", captcha: captcha, position: 580)
+        precondition(reopenedLogin.rememberedLogin?.password == "not-saved-password" && reopenedLogin.account != nil)
+        try reopenedLogin.clearRememberedLogin()
+        await reopenedLogin.restore()
         precondition(reopenedLogin.rememberedLogin == nil && reopenedLogin.rememberedUsername.isEmpty && reopenedLogin.account != nil)
         try await reopenedLogin.logout()
-        try session.setRememberLogin(true)
         SessionHTTP.role = "viewer"
         try await session.login(username: "synthetic", password: "not-saved-password", captcha: captcha, position: 580)
         precondition(!session.canEdit)
