@@ -27,7 +27,7 @@ import { cachedMediaResource, releaseMediaResource, type MediaResource } from ".
 import ImageViewer from "../components/ImageViewer.vue";
 import VideoPlayer from "../components/VideoPlayer.vue";
 const route = useRoute();
-const shareLogo = import.meta.env.BASE_URL + "share-logo.png";
+const brandIcon = import.meta.env.BASE_URL + "yearly-icon.png";
 const initialTitle = document.title;
 const titleMeta = document.querySelector<HTMLMetaElement>('meta[property="og:title"]');
 const initialMetaTitle = titleMeta?.content ?? "";
@@ -510,7 +510,7 @@ onBeforeUnmount(() => {
 <template>
   <main class="shared-page">
     <header class="shared-nav">
-      <span class="shared-brand"><img :src="shareLogo" alt="yearly" width="26" height="26" /></span>
+      <span class="shared-brand"><img :src="brandIcon" alt="Yearly" width="26" height="26" /></span>
       <span class="shared-nav-title">{{ t("成长时间线") }}</span>
       <div class="shared-nav-actions">
         <LanguageSwitch />

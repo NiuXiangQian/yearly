@@ -277,7 +277,7 @@ def share_page(token: str, response: Response, db=Depends(get_db)):
         for value in (info["card_title"], info["card_description"], image)
     )
     entry = config.app_base_path + "/share-entry.js"
-    logo = config.app_base_path + "/share-logo.png"
+    logo = config.app_base_path + "/yearly-icon.png"
     return HTMLResponse(f'''<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -314,7 +314,7 @@ def share_page(token: str, response: Response, db=Depends(get_db)):
 <body>
   <div id="app">
     <main class="share-cover">
-      <header><img src="{logo}" alt="yearly" width="26" height="26">成长时间线</header>
+      <header><img src="{logo}" alt="Yearly" width="26" height="26">成长时间线</header>
       <section>
         <h1>{title}</h1>
         <p>{description}</p>

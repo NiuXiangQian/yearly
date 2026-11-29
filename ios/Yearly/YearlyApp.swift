@@ -515,8 +515,20 @@ struct NativeLoginView: View {
             }
                 .scrollContentBackground(.hidden)
                 .background(NativeTheme.background)
-                .navigationTitle("yearly")
+                .navigationTitle("Yearly")
                 .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .principal) {
+                        HStack(spacing: 6) {
+                            Image(decorative: "YearlyMark")
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: 24, height: 24)
+                            Text("Yearly").font(.headline)
+                        }
+                        .accessibilityAddTraits(.isHeader)
+                    }
+                }
                 .task { focusedField = .username }
                 .sheet(isPresented: $showingVerification, onDismiss: {
                     if !message.isEmpty { focusedField = .password }
@@ -819,7 +831,12 @@ struct SiteSettings: View {
             Form {
                 Section {
                     VStack(alignment: .leading, spacing: 12) {
-                        Image(systemName: "leaf.fill").font(.system(size: 42)).foregroundStyle(.tint)
+                        Image("ShareLogo")
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 112, height: 112)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                            .accessibilityLabel("Yearly")
                         Text("让成长有迹可循").font(.title2.bold())
                         Text("把照片、实况影像与成长日记，珍藏在自己的家庭站点。")
                             .font(.subheadline).foregroundStyle(.secondary)

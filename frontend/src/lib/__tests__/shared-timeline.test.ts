@@ -109,7 +109,7 @@ it("provides a family-sharing title and the site logo for an untitled share", as
   vi.mocked(api).mockResolvedValue(data);
   await mount();
   await vi.waitFor(() => expect(document.title).toBe("我们的家庭时光"));
-  expect(host.querySelector(".shared-brand img")?.getAttribute("src")).toBe("/share-logo.png");
+  expect(host.querySelector(".shared-brand img")?.getAttribute("src")).toBe("/yearly-icon.png");
 });
 it.each([{ profiles: [] }, { profiles: [1, 2] }])("shows a square cover for profiles $profiles", async ({ profiles }) => {
   const data = response();

@@ -11,7 +11,6 @@ import {
   Users,
   Upload,
   Settings,
-  Leaf,
   Archive,
   History,
   LogOut,
@@ -22,6 +21,7 @@ import {
 import { useYearly } from "./stores/yearly";
 import { notify, bytes } from "./lib/api";
 import { accountName } from "./lib/accounts";
+const brandIcon = import.meta.env.BASE_URL + "yearly-icon.png";
 const route = useRoute(),
   router = useRouter(),
   yearly = useYearly();
@@ -82,10 +82,10 @@ async function logout() {
     <div v-else class="shell">
       <a href="#yearly-main" class="skip-link">{{ t("跳到主要内容") }}</a>
       <aside class="sidebar">
-        <RouterLink to="/" class="brand"
-          ><span class="brand-symbol"><Leaf :size="23" /></span
-          ><span>yearly</span></RouterLink
-        >
+        <RouterLink to="/" class="brand">
+          <img class="brand-symbol" :src="brandIcon" alt="" width="38" height="38" />
+          <span>Yearly</span>
+        </RouterLink>
         <nav :aria-label="t('我们的家庭影像档案')">
           <RouterLink
             v-for="item in nav"
@@ -133,7 +133,9 @@ async function logout() {
       <div ref="workspace" class="workspace">
         <header class="topbar">
           <div class="topbar-context">
-            <RouterLink to="/" class="mobile-brand" aria-label="yearly"><Leaf :size="19" /></RouterLink>
+            <RouterLink to="/" class="mobile-brand" aria-label="Yearly">
+              <img :src="brandIcon" alt="" width="36" height="36" />
+            </RouterLink>
             <span>{{ title }}</span>
           </div>
           <div class="header-actions">

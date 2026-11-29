@@ -3,9 +3,10 @@ import LanguageSwitch from "../components/LanguageSwitch.vue";
 import { t } from "../lib/i18n";
 import { ref, onMounted } from "vue";
 import { useRouter } from "vue-router";
-import { Leaf, ShieldCheck, ArrowRight } from "lucide-vue-next";
+import { ShieldCheck, ArrowRight } from "lucide-vue-next";
 import { api, post, setCSRF } from "../lib/api";
 import { useYearly } from "../stores/yearly";
+const brandIcon = import.meta.env.BASE_URL + "yearly-icon.png";
 const albumCover = `${import.meta.env.BASE_URL}family-album-cover.webp`;
 type SliderCaptcha = { id: string; image: string; piece: string; width: number; height: number; piece_size: number; environment: string };
 const form = ref({ username: "", password: "" }),
@@ -88,8 +89,8 @@ async function login() {
     </div>
     <section class="login-story">
       <div class="brand">
-        <span class="brand-symbol"><Leaf /></span
-        ><span>yearly</span>
+        <img class="brand-symbol" :src="brandIcon" alt="" width="38" height="38" />
+        <span>Yearly</span>
       </div>
       <div class="login-copy">
         <p class="login-headline">
