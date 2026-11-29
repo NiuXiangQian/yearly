@@ -265,6 +265,7 @@ final class YearlyAppDelegate: NSObject, UIApplicationDelegate {
 struct YearlyRootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("yearlySite") private var address = AppConfiguration.defaultSite
+    @AppStorage("yearlyAppearance") private var appearance: NativeAppearance = .system
     let appDelegate: YearlyAppDelegate
     private var uploads: UploadQueue { appDelegate.uploads }
     @State private var editingSite = false
@@ -272,7 +273,8 @@ struct YearlyRootView: View {
     var body: some View {
         Group {
             if let site = SiteOrigin(address) {
-                NativeAppShell(session: appDelegate.session(for: site), queue: uploads) { editingSite = true }.id(address)
+                NativeAppShell(session: appDelegate.session(for: site), queue: uploads, appearance: $appearance) { editingSite = true }
+                    .id(address)
                     .nativeSheet(isPresented: $editingSite) {
                         SiteSettings(address: address, canCancel: true) { newAddress in
                             uploads.pauseAll(); address = newAddress; editingSite = false
@@ -282,6 +284,7 @@ struct YearlyRootView: View {
                 SiteSettings(address: address, canCancel: false) { address = $0 }
             }
         }
+        .background { NativeAppearanceOverride(appearance: appearance).allowsHitTesting(false) }
         .tint(NativeTheme.accent)
         .task(id: address) {
             do { try ShareDestinationStore().save(address) }
@@ -311,6 +314,7 @@ struct YearlyRootView: View {
 struct NativeAppShell: View {
     @StateObject private var session: NativeSession
     @StateObject private var timeline: NativeTimelineStore
+    @Binding var appearance: NativeAppearance
     let queue: UploadQueue
     let editSite: () -> Void
     @State private var tab = 0
@@ -320,11 +324,39 @@ struct NativeAppShell: View {
     @State private var uploadDay: Date?
     @State private var profileRevision = 0
     @State private var message = ""
-    init(session: NativeSession, queue: UploadQueue, editSite: @escaping () -> Void) {
+    init(session: NativeSession, queue: UploadQueue, appearance: Binding<NativeAppearance>, editSite: @escaping () -> Void) {
         _session = StateObject(wrappedValue: session)
         _timeline = StateObject(wrappedValue: NativeTimelineStore(session: session))
+        _appearance = appearance
         self.queue = queue; self.editSite = editSite
     }
+
+    private var appearanceSettings: some View {
+        NavigationLink {
+            Form {
+                Picker("主题", selection: $appearance) {
+                    ForEach(NativeAppearance.allCases, id: \.self) { option in
+                        Text(option.title).tag(option)
+                    }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            }
+            .scrollContentBackground(.hidden)
+            .background(NativeTheme.background)
+            .navigationTitle("主题")
+            .navigationBarTitleDisplayMode(.inline)
+        } label: {
+            HStack(spacing: 12) {
+                NativeSettingsLabel(title: "主题", symbol: "circle.lefthalf.filled")
+                Text(appearance.title).foregroundStyle(NativeTheme.secondaryText)
+            }
+        }
+        .accessibilityLabel("主题")
+        .accessibilityValue(appearance.title)
+        .accessibilityIdentifier("settings-appearance")
+    }
+
     var body: some View {
         Group {
             if session.restoring {
@@ -416,6 +448,7 @@ struct NativeAppShell: View {
                                     }
                                 }
                                 Section {
+                                    appearanceSettings
                                     NavigationLink { NativePasswordView(session: session) } label: {
                                         NativeSettingsLabel(title: "修改密码", symbol: "lock.shield")
                                     }

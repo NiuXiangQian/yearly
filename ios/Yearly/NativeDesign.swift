@@ -1,5 +1,56 @@
 import SwiftUI
 
+enum NativeAppearance: String, CaseIterable {
+    case system, light, dark
+
+    var title: String {
+        switch self {
+        case .system: return "跟随系统"
+        case .light: return "浅色"
+        case .dark: return "深色"
+        }
+    }
+
+    var interfaceStyle: UIUserInterfaceStyle {
+        switch self {
+        case .system: return .unspecified
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+}
+
+struct NativeAppearanceOverride: UIViewRepresentable {
+    let appearance: NativeAppearance
+
+    func makeUIView(context: Context) -> WindowView {
+        let view = WindowView()
+        view.isUserInteractionEnabled = false
+        view.style = appearance.interfaceStyle
+        return view
+    }
+
+    func updateUIView(_ view: WindowView, context: Context) {
+        view.style = appearance.interfaceStyle
+    }
+
+    final class WindowView: UIView {
+        var style: UIUserInterfaceStyle = .unspecified {
+            didSet { applyStyle() }
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            applyStyle()
+        }
+
+        private func applyStyle() {
+            guard let window, window.overrideUserInterfaceStyle != style else { return }
+            window.overrideUserInterfaceStyle = style
+        }
+    }
+}
+
 enum NativeTheme {
     static let accent = Color(UIColor { $0.userInterfaceStyle == .dark
         ? UIColor(red: 0.65, green: 0.80, blue: 0.94, alpha: 1)
