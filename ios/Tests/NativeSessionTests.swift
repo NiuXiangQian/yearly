@@ -492,6 +492,7 @@ private final class SessionHTTP: URLProtocol {
         precondition(SessionHTTP.requests.last?.httpMethod == "PUT")
         let sharing = NativeSharingStore(session: session)
         await sharing.load()
+        precondition(sharing.historyLoaded && sharing.historyError.isEmpty)
         precondition(sharing.shares.count == 1 && sharing.shares[0].token == nil)
         precondition(sharing.shares[0].link(site: site) == nil)
         let startDate = NativeDay.date("2026-11-08")!, endDate = NativeDay.date("2026-11-09")!
@@ -509,7 +510,7 @@ private final class SessionHTTP: URLProtocol {
         precondition(createShare.value(forHTTPHeaderField: "Origin") == "https://native.invalid")
         SessionHTTP.sharesFail = true
         await sharing.load()
-        precondition(!sharing.error.isEmpty && !sharing.busy && !sharing.shares.isEmpty)
+        precondition(!sharing.historyError.isEmpty && sharing.error.isEmpty && !sharing.busy && !sharing.shares.isEmpty)
         SessionHTTP.sharesFail = false
         await sharing.revoke(sharing.created!)
         precondition(sharing.created?.link(site: site) == nil && sharing.created?.revoked == true)
@@ -531,7 +532,7 @@ private final class SessionHTTP: URLProtocol {
         let unsafe = try JSONDecoder().decode(NativeShare.self, from: Data(#"{"id":1,"title":"","start_date":"2026-11-08","end_date":"2026-11-09","expires_at":"2099-01-01T00:00:00Z","expired":false,"revoked":false,"token":"../../outside?secret","profile_ids":[]}"#.utf8))
         precondition(unsafe.link(site: site) == nil)
         let savedShare = try JSONDecoder().decode(NativeShare.self, from: Data(#"{"id":42,"title":"","start_date":"2026-11-08","end_date":"2026-11-09","expires_at":"2099-01-01T00:00:00Z","expired":false,"revoked":false,"link_available":true,"profile_ids":[]}"#.utf8))
-        let savedURL = await sharing.link(for: savedShare)
+        let savedURL = try await sharing.link(for: savedShare)
         precondition(savedURL?.absoluteString == "https://native.invalid/yearly/share/saved_share_token")
         await sharing.createCopy(of: savedShare, hours: 18)
         precondition(sharing.created?.link(site: site)?.absoluteString == "https://native.invalid/yearly/share/copy_share_token")

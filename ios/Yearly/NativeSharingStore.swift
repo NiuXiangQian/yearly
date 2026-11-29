@@ -56,16 +56,23 @@ struct NativeShare: Decodable, Identifiable {
 @MainActor final class NativeSharingStore: ObservableObject {
     @Published private(set) var shares: [NativeShare] = []
     @Published private(set) var created: NativeShare?
+    @Published private(set) var historyLoaded = false
+    @Published private(set) var historyError = ""
     @Published private(set) var busy = false
-    @Published var error = ""
+    @Published private(set) var error = ""
     let session: NativeSession
     init(session: NativeSession) { self.session = session }
     func load() async {
         guard !busy, session.canEdit else { return }
         busy = true
         defer { busy = false }
-        do { shares = try await session.get("/shares"); error = "" }
-        catch { self.error = friendly(error) }
+        do {
+            shares = try await session.get("/shares")
+            historyLoaded = true
+            historyError = ""
+        } catch {
+            if !Task.isCancelled { historyError = friendly(error) }
+        }
     }
     func create(title: String, start: Date, end: Date, hours: Int, mediaIDs: [Int]? = nil, profileIDs: [Int] = []) async {
         guard !busy else { return }
@@ -105,16 +112,12 @@ struct NativeShare: Decodable, Identifiable {
         } catch { self.error = friendly(error) }
     }
 
-    func link(for share: NativeShare) async -> URL? {
-        guard !busy, share.usable else { return nil }
+    func link(for share: NativeShare) async throws -> URL? {
+        guard share.usable else { return nil }
         if let url = share.link(site: session.site) { return url }
         struct Link: Decodable { let token: String }
-        busy = true; error = ""
-        defer { busy = false }
-        do {
-            let data: Link = try await session.get("/shares/\(share.id)/link")
-            return share.link(site: session.site, recoveredToken: data.token)
-        } catch { self.error = friendly(error); return nil }
+        let data: Link = try await session.get("/shares/\(share.id)/link")
+        return share.link(site: session.site, recoveredToken: data.token)
     }
 
     func createCopy(of share: NativeShare, hours: Int) async {
