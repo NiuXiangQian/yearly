@@ -102,6 +102,32 @@ struct NativeTimelinePage: Decodable {
     let day_sharing: [String: Bool]?
     let dates: [String]?
 }
+
+struct NativeTimelineSwipeRange {
+    static let limit = 200
+
+    let anchor: Int
+    let initial: [NativeTimelineItem]
+    var endpoint: Int?
+    var reachedLimit = false
+
+    func selection(through id: Int, in items: [NativeTimelineItem]) -> (items: [NativeTimelineItem], reachedLimit: Bool)? {
+        guard let start = items.firstIndex(where: { $0.id == anchor }),
+              let end = items.firstIndex(where: { $0.id == id }) else { return nil }
+        let range = items[min(start, end)...max(start, end)]
+        let initialIDs = Set(initial.map(\.id))
+        if initialIDs.contains(anchor) {
+            let removed = Set(range.map(\.id))
+            return (initial.filter { !removed.contains($0.id) }, false)
+        }
+
+        let additions = range.filter { !initialIDs.contains($0.id) }
+        let remaining = max(0, Self.limit - initial.count)
+        let added = start <= end ? Array(additions.prefix(remaining)) : Array(additions.reversed().prefix(remaining))
+        return (initial + added, additions.count > remaining)
+    }
+}
+
 struct NativeUploader: Decodable, Identifiable {
     let id: Int
     let username: String

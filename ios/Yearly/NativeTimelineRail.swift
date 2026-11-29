@@ -142,19 +142,37 @@ struct NativeTimelineDayPositions: PreferenceKey {
     }
 }
 
+struct NativeTimelineSelectionFrames: PreferenceKey {
+    static let defaultValue: [Int: CGRect] = [:]
+    static func reduce(value: inout [Int: CGRect], nextValue: () -> [Int: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
 // Geometry and UIKit references do not drive SwiftUI rendering on every scroll tick.
 final class NativeTimelineViewport {
     weak var scroll: UIScrollView?
     var days: [String: CGRect] = [:]
     var height: CGFloat = 0
     var firstItem: String?
+    var selectionFrames: [Int: CGRect] = [:]
+    var swipe: NativeTimelineSwipeRange?
 }
 
 struct NativeTimelineScrollReader: UIViewRepresentable {
+    struct SwipeSelection {
+        let canStart: (CGPoint) -> Bool
+        let begin: (CGPoint) -> Void
+        let move: (CGPoint) -> Void
+        let finish: (Bool) -> Void
+    }
+
     let refresh: () async -> Void
     let resolve: (UIScrollView) -> Void
     let didScroll: (UIScrollView) -> Void
-    final class Coordinator: NSObject {
+    var swipeSelection: SwipeSelection? = nil
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         let refreshControl = UIRefreshControl()
         var refresh: () async -> Void
         var refreshTask: Task<Void, Never>?
@@ -164,6 +182,18 @@ struct NativeTimelineScrollReader: UIViewRepresentable {
         var scrollUpdateQueued = false
         var resolve: (UIScrollView) -> Void
         var didScroll: (UIScrollView) -> Void
+        private var swipeSelection: SwipeSelection?
+        private weak var content: UIView?
+        private var swipeStart: CGPoint?
+        private var edgeScroll: CADisplayLink?
+        private lazy var selectionPan: UIPanGestureRecognizer = {
+            let pan = UIPanGestureRecognizer(target: self, action: #selector(swipe(_:)))
+            pan.maximumNumberOfTouches = 1
+            pan.isEnabled = false
+            pan.delegate = self
+            return pan
+        }()
+
         init(refresh: @escaping () async -> Void, resolve: @escaping (UIScrollView) -> Void, didScroll: @escaping (UIScrollView) -> Void) {
             self.refresh = refresh
             self.resolve = resolve
@@ -178,6 +208,86 @@ struct NativeTimelineScrollReader: UIViewRepresentable {
                 refreshControl.endRefreshing()
                 refreshTask = nil
             }
+        }
+
+        func updateSwipeSelection(_ selection: SwipeSelection?, content: UIView) {
+            self.content = content
+            swipeSelection = selection
+            let enabled = selection != nil
+            if selectionPan.isEnabled != enabled { selectionPan.isEnabled = enabled }
+            if selection == nil { stopEdgeScroll() }
+        }
+
+        func attachSwipe(to scroll: UIScrollView) {
+            selectionPan.view?.removeGestureRecognizer(selectionPan)
+            scroll.addGestureRecognizer(selectionPan)
+            scroll.panGestureRecognizer.require(toFail: selectionPan)
+        }
+
+        func detachSwipe() {
+            swipeSelection = nil
+            selectionPan.view?.removeGestureRecognizer(selectionPan)
+            stopEdgeScroll()
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard let selection = swipeSelection, let content else { return false }
+            let point = touch.location(in: content)
+            guard selection.canStart(point) else { return false }
+            swipeStart = point
+            return true
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let swipeStart, let content else { return false }
+            let location = selectionPan.location(in: content)
+            return abs(location.x - swipeStart.x) > abs(location.y - swipeStart.y)
+        }
+
+        @objc private func swipe(_ pan: UIPanGestureRecognizer) {
+            guard let selection = swipeSelection, let content else { return }
+            let point = pan.location(in: content)
+            switch pan.state {
+            case .began:
+                guard let swipeStart else { return }
+                selection.begin(swipeStart)
+                selection.move(point)
+                let link = CADisplayLink(target: self, selector: #selector(scrollAtEdge(_:)))
+                link.add(to: .main, forMode: .common)
+                edgeScroll = link
+            case .changed:
+                selection.move(point)
+            case .ended:
+                stopEdgeScroll()
+                selection.move(point)
+                selection.finish(false)
+            case .cancelled, .failed:
+                stopEdgeScroll()
+                selection.finish(true)
+            default: break
+            }
+        }
+
+        @objc private func scrollAtEdge(_ link: CADisplayLink) {
+            guard let scroll, let content, let selection = swipeSelection else { return }
+            let y = selectionPan.location(in: scroll).y
+            let insets = scroll.adjustedContentInset
+            let top = scroll.bounds.minY + insets.top
+            let bottom = scroll.bounds.maxY - insets.bottom
+            let edge = min(52, max(1, (bottom - top) / 4))
+            let speed = (max(0, min(1, (y - bottom + edge) / edge))
+                         - max(0, min(1, (top + edge - y) / edge))) * 500
+            let minimum = -insets.top
+            let maximum = max(minimum, scroll.contentSize.height - scroll.bounds.height + insets.bottom)
+            let offset = min(maximum, max(minimum, scroll.contentOffset.y + speed * (link.targetTimestamp - link.timestamp)))
+            guard speed != 0, offset != scroll.contentOffset.y else { return }
+            scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: offset), animated: false)
+            selection.move(selectionPan.location(in: content))
+        }
+
+        private func stopEdgeScroll() {
+            edgeScroll?.invalidate()
+            edgeScroll = nil
         }
     }
     final class Probe: UIView {
@@ -195,6 +305,7 @@ struct NativeTimelineScrollReader: UIViewRepresentable {
     }
     static func dismantleUIView(_ view: UIView, coordinator: Coordinator) {
         (view as? Probe)?.attach = nil
+        coordinator.detachSwipe()
         coordinator.refreshTask?.cancel()
         if coordinator.scroll?.refreshControl === coordinator.refreshControl {
             coordinator.scroll?.refreshControl = nil
@@ -207,6 +318,7 @@ struct NativeTimelineScrollReader: UIViewRepresentable {
         coordinator.refresh = refresh
         coordinator.resolve = resolve
         coordinator.didScroll = didScroll
+        coordinator.updateSwipeSelection(swipeSelection, content: view)
         let attach: (UIView) -> Void = { view in
             DispatchQueue.main.async { [weak view] in
                 guard let view = view as? Probe, view.attach != nil else { return }
@@ -218,6 +330,7 @@ struct NativeTimelineScrollReader: UIViewRepresentable {
                         }
                         guard coordinator.scroll !== scroll else { return }
                         coordinator.scroll = scroll
+                        coordinator.attachSwipe(to: scroll)
                         scroll.alwaysBounceVertical = true
                         coordinator.layoutObservation = scroll.observe(\.contentSize, options: [.new]) { [weak coordinator] scroll, _ in
                             DispatchQueue.main.async { coordinator?.resolve(scroll) }

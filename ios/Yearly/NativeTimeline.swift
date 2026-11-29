@@ -140,13 +140,14 @@ struct NativeTimelineView: View {
                     }
                     updateReadingDay(value)
                     loadMoreIfNeeded()
-                }))
+                }, swipeSelection: swipeSelection))
                 .background(GeometryReader { geometry in
                     Color.clear.preference(key: NativeTimelineDayPositions.self,
                                            value: NativeTimelineLayout(height: geometry.size.height, firstItem: store.items.first?.stableID))
                 })
             }
                 .id("\(scrollRevision)|\(store.anchorDay ?? "")")
+                .onPreferenceChange(NativeTimelineSelectionFrames.self) { viewport.selectionFrames = $0 }
                 .onPreferenceChange(NativeTimelineDayPositions.self) { layout in
                     let replacedWindow = viewport.firstItem != layout.firstItem
                     viewport.days = layout.days
@@ -361,13 +362,12 @@ struct NativeTimelineView: View {
 
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 120, maximum: 240), spacing: 10)], spacing: 12) {
                 ForEach(visibleItems, id: \.stableID) { item in
+                    let canSelect = selecting && isSelectableMedia(item)
+                    let selected = canSelect && chosen.contains { $0.id == item.id }
                     VStack(alignment: .leading, spacing: 5) {
                         Button {
-                            if selecting && item.editable(by: store.session.account) {
-                                if let index = chosen.firstIndex(where: { $0.id == item.id }) { chosen.remove(at: index) }
-                                else if chosen.count < 200 { chosen.append(item) }
-                                else { selectionLimit = true }
-                            } else { selectedItem = item }
+                            if canSelect { toggleSelection(item) }
+                            else { selectedItem = item }
                         } label: {
                             VStack(alignment: .leading, spacing: 7) {
                                 if let file = item.primary {
@@ -415,16 +415,24 @@ struct NativeTimelineView: View {
                         }.buttonStyle(.plain)
                         .accessibilityLabel(item.label)
                         .accessibilityValue(item.sharingLocked && item.kind == "media" ? "禁止分享" : "")
-                        .accessibilityAddTraits(selecting && item.kind == "media" && chosen.contains { $0.id == item.id } ? .isSelected : [])
+                        .accessibilityAddTraits(selected ? .isSelected : [])
                         .disabled(selecting && item.kind != "media")
+                        .background {
+                            if canSelect {
+                                GeometryReader { geometry in
+                                    Color.clear.preference(key: NativeTimelineSelectionFrames.self,
+                                                           value: [item.id: geometry.frame(in: .named("timeline-content"))])
+                                }
+                            }
+                        }
                         .overlay(alignment: .topTrailing) {
                             if item.kind == "media" {
                                 VStack(alignment: .trailing, spacing: 4) {
                                     if item.sharingLocked {
                                         NativeShareLockBadge().accessibilityHidden(true)
                                     }
-                                    if selecting && item.editable(by: store.session.account) {
-                                        Image(systemName: chosen.contains(where: { $0.id == item.id }) ? "checkmark.circle.fill" : "circle")
+                                    if canSelect {
+                                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                                             .font(.title2).foregroundStyle(.tint).padding(7).background(.regularMaterial, in: Circle())
                                             .accessibilityHidden(true)
                                     }
@@ -441,7 +449,7 @@ struct NativeTimelineView: View {
                         }
                         .modifier(MediaReorderGesture(enabled: item.editable(by: store.session.account) && !selecting && !store.isFocused && !store.usesUploadOrder && item.kind == "media", token: dragToken, item: item, store: store))
                         .contextMenu {
-                            if item.editable(by: store.session.account) {
+                            if !selecting && item.editable(by: store.session.account) {
                                 Button(item.kind == "event" ? "编辑日记" : "编辑影像", systemImage: "square.and.pencil") { editingItem = item }
                                 if item.kind == "media" && !item.sharingLocked {
                                     Button("分享这项影像", systemImage: "square.and.arrow.up") { shareRequest = NativeShareRequest(items: [item]) }
@@ -800,7 +808,10 @@ struct NativeTimelineView: View {
             .safeAreaInset(edge: .bottom) {
                 if selecting {
                     HStack {
-                        Text("已选 \(chosen.count) / 200 项")
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("已选 \(chosen.count) / \(NativeTimelineSwipeRange.limit) 项")
+                            Text("横向滑动多选").font(.caption2).foregroundStyle(.secondary)
+                        }
                         Spacer()
                         Menu("更多操作") {
                             Button("批量整理", systemImage: "slider.horizontal.3") { batchEdit = true }
@@ -812,7 +823,7 @@ struct NativeTimelineView: View {
                     }.padding().background(.regularMaterial)
                 }
             }
-            .alert("一次最多选择 200 项", isPresented: $selectionLimit) { Button("知道了", role: .cancel) { } }
+            .alert("一次最多选择 \(NativeTimelineSwipeRange.limit) 项", isPresented: $selectionLimit) { Button("知道了", role: .cancel) { } }
             .nativeSheet(item: $shareRequest) { request in
                 NativeSharingView(session: store.session, day: request.day, selectedItems: request.items)
             }
@@ -890,9 +901,51 @@ struct NativeTimelineView: View {
     private func selectLoadedDay(_ items: [NativeTimelineItem]) {
         let media = items.filter { $0.kind == "media" }
         guard !media.isEmpty else { return }
-        chosen = Array(media.prefix(200))
+        chosen = Array(media.prefix(NativeTimelineSwipeRange.limit))
         selecting = true
-        selectionLimit = media.count > 200
+        selectionLimit = media.count > NativeTimelineSwipeRange.limit
+    }
+
+    private func isSelectableMedia(_ item: NativeTimelineItem) -> Bool {
+        item.kind == "media" && item.editable(by: store.session.account)
+    }
+
+    private func toggleSelection(_ item: NativeTimelineItem) {
+        if let index = chosen.firstIndex(where: { $0.id == item.id }) { chosen.remove(at: index) }
+        else if chosen.count < NativeTimelineSwipeRange.limit { chosen.append(item) }
+        else { selectionLimit = true }
+    }
+
+    private var swipeSelection: NativeTimelineScrollReader.SwipeSelection? {
+        guard isActive, selecting, store.session.canEdit else { return nil }
+        return .init(canStart: { selectionTarget(at: $0) != nil }, begin: beginSwipe, move: moveSwipe, finish: finishSwipe)
+    }
+
+    private func selectionTarget(at point: CGPoint) -> Int? {
+        viewport.selectionFrames.first { $0.value.contains(point) }?.key
+    }
+
+    private func beginSwipe(at point: CGPoint) {
+        guard let anchor = selectionTarget(at: point) else { return }
+        viewport.swipe = NativeTimelineSwipeRange(anchor: anchor, initial: chosen)
+        moveSwipe(to: point)
+    }
+
+    private func moveSwipe(to point: CGPoint) {
+        guard var swipe = viewport.swipe, let endpoint = selectionTarget(at: point), endpoint != swipe.endpoint,
+              let selection = swipe.selection(through: endpoint, in: store.mediaPages(store.items).filter(isSelectableMedia)) else { return }
+        swipe.endpoint = endpoint
+        swipe.reachedLimit = selection.reachedLimit
+        viewport.swipe = swipe
+        if selection.items.map(\.id) != chosen.map(\.id) { chosen = selection.items }
+    }
+
+    private func finishSwipe(cancelled: Bool) {
+        guard let swipe = viewport.swipe else { return }
+        viewport.swipe = nil
+        guard selecting else { return }
+        if cancelled { chosen = swipe.initial }
+        else if swipe.reachedLimit { selectionLimit = true }
     }
 }
 
