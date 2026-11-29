@@ -208,9 +208,11 @@ PhotoKit 的 `writeData` 能直接导出文件，但不返回可取消的 reques
 
 原生登录复用 `/api/auth/captcha`、`/api/auth/login`、`/api/auth/me` 和 `/api/auth/logout`。App 将会话保存在按完整 HTTPS 站点路径隔离的 Keychain 条目。写请求继续校验 Origin 与 CSRF。会话失效后回到登录页，原上传任务安全暂停。每次上传 API 校验原账号与编辑角色。
 
-点击“登录”打开验证弹窗并获取本次题目，松开滑块后提交登录，验证失败时在弹窗里换题。交互参考天爱验证码的登录按钮、验证回调和换题流程。[开源登录示例](https://github.com/dromara/tianai-captcha)
+点击「登录」后打开「安全验证」，拖动蓝色手柄，让拼图对准照片中的缺口。松手即提交，验证失败时自动换图，可以点「换一张」主动更换。交互参考天爱验证码的登录按钮、验证回调和换题流程。[开源登录示例](https://github.com/dromara/tianai-captcha)
 
-验证码接口返回背景 `image`、卡片 `piece`、`width`、`height` 和 `piece_size`。登录请求带 `captcha_id` 及 `captcha_position`，后者为卡片从初始到最右位置的整数千分比。服务端校验位置、五分钟有效期和一次性使用。
+验证码接口返回背景 `image`、卡片 `piece`、`width`、`height` 和 `piece_size`。服务端从 `backend/app/captcha_art/` 随机裁切或镜像取图。三张底图由内置 ImageGen 生成，主题是苔石浅溪、海岸草径、蕨类林间木桥。各图为无文字、无人物的宽幅拟真风景照，中央保留自然纹理。
+
+登录请求带 `captcha_id` 及 `captcha_position`，后者为卡片从初始到最右位置的整数千分比。服务端校验位置、五分钟有效期和一次性使用。
 
 API 网络使用 ephemeral URLSession，禁用共享 Cookie、凭据和响应缓存，拒绝重定向。OSS 上传与图片下载不附带账号凭据；AVPlayer 只接收签名预览 URL。站点地址兼容单域名子路径，如 `https://refblogs.com/yearly/`。无需关闭 CSRF 或放宽 Bucket。
 

@@ -546,6 +546,7 @@ private struct NativeLoginVerificationSheet: View {
     let onInvalidCredentials: (NativeAPIError) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var challenge: Challenge = .loading
     @State private var reloadID = 0
     @State private var submitting = false
@@ -569,56 +570,98 @@ private struct NativeLoginVerificationSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    switch challenge {
-                    case .loading:
-                        ProgressView("正在加载验证…").frame(maxWidth: .infinity, minHeight: 100)
-                    case .ready(let artwork):
-                        NativeCaptchaSlider(captcha: artwork.captcha, backdrop: artwork.backdrop, card: artwork.card) { position in
-                            submit(artwork.captcha, position: position)
-                        }
-                        .id(artwork.captcha.id)
-                        .disabled(submitting)
-                    case .unavailable:
-                        Button("重新加载验证") { reload() }
-                            .buttonStyle(NativeActionStyle(kind: .secondary))
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Text("安全验证")
+                        .font(.title2.weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(NativeTheme.secondaryText)
+                            .frame(width: 44, height: 44)
+                            .background(NativeTheme.background, in: Circle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("关闭验证")
+                    .disabled(submitting)
+                }
+
+                switch challenge {
+                case .loading:
+                    placeholder(loading: true)
+                case .ready(let artwork):
+                    NativeCaptchaSlider(captcha: artwork.captcha, backdrop: artwork.backdrop, card: artwork.card,
+                                        verifying: submitting) { position in
+                        submit(artwork.captcha, position: position)
+                    }
+                    .id(artwork.captcha.id)
+                    .disabled(submitting)
+                case .unavailable:
+                    placeholder(loading: false)
+                }
+
+                HStack(alignment: .center, spacing: 12) {
                     if submitting {
-                        ProgressView("正在验证…").frame(maxWidth: .infinity)
+                        Text("正在验证…").foregroundStyle(NativeTheme.secondaryText)
                     } else if !message.isEmpty {
                         Label(message, systemImage: "exclamationmark.circle")
-                            .font(.footnote)
                             .foregroundStyle(NativeTheme.inputError)
                     }
-                }
-                .frame(maxWidth: 480)
-                .padding(20)
-                .frame(maxWidth: .infinity)
-            }
-            .background(NativeTheme.background)
-            .navigationTitle("滑块验证")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }.disabled(submitting)
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    Button { reload() } label: {
-                        Label("换一道验证", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
+                    Spacer(minLength: 0)
+                    if case .ready = challenge {
+                        Button { reload() } label: {
+                            Label("换一张", systemImage: "arrow.clockwise")
+                                .fontWeight(.medium)
+                                .padding(.horizontal, 3)
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(NativeTheme.accent)
+                        .disabled(submitting)
                     }
-                    .disabled(submitting || refreshing)
                 }
+                .font(.footnote)
+                .frame(minHeight: 44)
             }
+            .frame(maxWidth: 420)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 16)
+            .frame(maxWidth: .infinity)
         }
-        .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.height(340), .large])
+        .background(NativeTheme.surface.ignoresSafeArea())
+        .presentationDetents(dynamicTypeSize.isAccessibilitySize || verticalSizeClass == .compact ? [.large] : [.height(416), .large])
         .interactiveDismissDisabled(submitting)
         .task(id: reloadID) { await load() }
+        .onChange(of: message) { value in
+            if !value.isEmpty { UIAccessibility.post(notification: .announcement, argument: value) }
+        }
     }
 
-    private func reload(after failure: NativeAPIError? = nil) {
-        message = failure.map(friendly) ?? ""
+    private func placeholder(loading: Bool) -> some View {
+        VStack(spacing: 12) {
+            RoundedRectangle(cornerRadius: 14)
+                .fill(NativeTheme.background)
+                .aspectRatio(20.0 / 11.0, contentMode: .fit)
+                .overlay {
+                    if loading { ProgressView("正在加载拼图…").font(.footnote) }
+                    else {
+                        Button("重新加载拼图") { reload() }
+                            .buttonStyle(NativeActionStyle(kind: .secondary))
+                    }
+                }
+            RoundedRectangle(cornerRadius: 14)
+                .fill(NativeTheme.background)
+                .frame(height: 54)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private func reload(message: String = "") {
+        self.message = message
         challenge = .loading
         reloadID += 1
     }
@@ -647,12 +690,13 @@ private struct NativeLoginVerificationSheet: View {
             defer { submitting = false }
             do {
                 try await login(captcha, position)
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
                 dismiss()
             } catch let failure as NativeAPIError where [401, 422].contains(failure.status) {
                 onInvalidCredentials(failure)
                 dismiss()
             } catch let failure as NativeAPIError where failure.status == 400 {
-                reload(after: failure)
+                reload(message: "验证未通过，请再试一次。")
             } catch {
                 challenge = .unavailable
                 message = friendly(error)
@@ -665,8 +709,10 @@ private struct NativeCaptchaSlider: View {
     let captcha: LoginCaptcha
     let backdrop: UIImage
     let card: UIImage
+    let verifying: Bool
     let submit: (Int) -> Void
     @State private var position = 0
+    @State private var dragOrigin: Int?
     @Environment(\.isEnabled) private var enabled
 
     var body: some View {
@@ -677,48 +723,63 @@ private struct NativeCaptchaSlider: View {
                 ZStack(alignment: .leading) {
                     Image(uiImage: backdrop).resizable().frame(width: width, height: geometry.size.height)
                     Image(uiImage: card).resizable().frame(width: cardWidth, height: cardWidth)
+                        .shadow(color: .black.opacity(0.5), radius: 3, y: 2)
                         .offset(x: (width - cardWidth) * progress)
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .clipShape(RoundedRectangle(cornerRadius: 14))
             }
             .aspectRatio(CGFloat(captcha.width) / CGFloat(captcha.height), contentMode: .fit)
             .accessibilityHidden(true)
 
             GeometryReader { geometry in
-                let thumbWidth: CGFloat = 48
-                let travel = max(0, geometry.size.width - thumbWidth)
+                let inset: CGFloat = 3
+                let thumbWidth: CGFloat = 50
+                let travel = max(0, geometry.size.width - thumbWidth - inset * 2)
                 ZStack(alignment: .leading) {
-                    RoundedRectangle(cornerRadius: 14).fill(NativeTheme.accent.opacity(0.09))
-                    Text("拖动滑块对准缺口")
-                        .font(.subheadline)
-                        .foregroundStyle(NativeTheme.inputSecondaryText)
+                    RoundedRectangle(cornerRadius: 14).fill(NativeTheme.background)
+                    Rectangle().fill(NativeTheme.accent.opacity(0.14))
+                        .frame(width: inset + (thumbWidth / 2) + travel * progress)
+                        .opacity(position == 0 ? 0 : 1)
+                    Text("拖动滑块拼合图片")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(NativeTheme.secondaryText)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.75)
                         .frame(maxWidth: .infinity)
                         .padding(.leading, thumbWidth)
-                        .opacity(position == 0 ? 1 : 0)
-                    Image(systemName: "arrow.right")
-                        .font(.body.weight(.semibold))
+                        .opacity(position == 0 && !verifying ? 1 : 0)
+                    Group {
+                        if verifying { ProgressView().tint(NativeTheme.onAccent) }
+                        else { Image(systemName: "chevron.right").font(.system(size: 19, weight: .semibold)) }
+                    }
                         .foregroundStyle(NativeTheme.onAccent)
                         .frame(width: thumbWidth, height: 48)
-                        .background(NativeTheme.accent, in: RoundedRectangle(cornerRadius: 12))
-                        .offset(x: travel * progress)
+                        .background(NativeTheme.accent, in: RoundedRectangle(cornerRadius: 11))
+                        .contentShape(Rectangle())
+                        .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .named("captcha-rail"))
+                            .onChanged { drag in
+                                guard enabled, travel > 0 else { return }
+                                let origin = dragOrigin ?? position
+                                dragOrigin = origin
+                                position = sliderPosition(from: origin, translation: drag.translation.width, travel: travel)
+                            }
+                            .onEnded { drag in
+                                guard enabled, travel > 0, let origin = dragOrigin else { return }
+                                dragOrigin = nil
+                                position = sliderPosition(from: origin, translation: drag.translation.width, travel: travel)
+                                if position > 0 && position != origin { submit(position) }
+                            })
+                        .offset(x: inset + travel * progress)
                 }
-                .contentShape(Rectangle())
-                .gesture(DragGesture(minimumDistance: 0)
-                    .onChanged { drag in
-                        guard enabled, travel > 0 else { return }
-                        position = sliderPosition(at: drag.location.x, thumbWidth: thumbWidth, travel: travel)
-                    }
-                    .onEnded { drag in
-                        guard enabled, travel > 0 else { return }
-                        position = sliderPosition(at: drag.location.x, thumbWidth: thumbWidth, travel: travel)
-                        if position > 0 { submit(position) }
-                    })
+                .clipShape(RoundedRectangle(cornerRadius: 14))
+                .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(NativeTheme.line, lineWidth: 1).allowsHitTesting(false) }
+                .coordinateSpace(name: "captcha-rail")
             }
-            .frame(height: 52)
+            .frame(height: 54)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("验证滑块")
-        .accessibilityValue("\(position / 10)%")
+        .accessibilityValue(verifying ? "正在验证" : "\(position / 10)%")
         .accessibilityHint("向上或向下轻扫调整位置，然后使用提交验证操作")
         .accessibilityAdjustableAction { direction in
             guard enabled else { return }
@@ -735,9 +796,9 @@ private struct NativeCaptchaSlider: View {
 
     private var progress: CGFloat { CGFloat(position) / 1000 }
 
-    private func sliderPosition(at x: CGFloat, thumbWidth: CGFloat, travel: CGFloat) -> Int {
-        let fraction = min(1, max(0, (x - thumbWidth / 2) / travel))
-        return Int((fraction * 1000).rounded())
+    private func sliderPosition(from origin: Int, translation: CGFloat, travel: CGFloat) -> Int {
+        let value = CGFloat(origin) + translation * 1000 / travel
+        return Int(min(1000, max(0, value)).rounded())
     }
 }
 

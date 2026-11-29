@@ -175,10 +175,17 @@ def test_slider_captcha_and_secure_cookie(context, monkeypatch):
     assert result.headers["cache-control"] == "no-store"
     data = result.json()
     assert set(data) == {"id", "image", "piece", "width", "height", "piece_size", "environment"}
+    assert 1.6 < data["width"] / data["height"] < 2.0
     for key, size in (("image", (data["width"], data["height"])), ("piece", (data["piece_size"],) * 2)):
         prefix, encoded = data[key].split(",", 1)
         assert prefix == "data:image/png;base64"
-        assert Image.open(io.BytesIO(base64.b64decode(encoded))).size == size
+        with Image.open(io.BytesIO(base64.b64decode(encoded))) as rendered:
+            assert rendered.size == size
+            if key == "piece":
+                alpha = rendered.getchannel("A")
+                assert alpha.getpixel((0, 0)) == 0
+                assert alpha.getpixel((26, 8)) == 255
+                assert alpha.getpixel((45, 29)) == 0
     monkeypatch.setattr(settings(), "cookie_secure", True)
     payload = {
         "username": "admin", "password": "testing-password-123", "captcha_id": data["id"],

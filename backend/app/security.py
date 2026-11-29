@@ -4,10 +4,12 @@ import io
 import random
 import secrets
 from datetime import timedelta
+from functools import lru_cache
+from pathlib import Path
 from argon2 import PasswordHasher
 from argon2.exceptions import VerificationError
 from fastapi import Depends, HTTPException, Request
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
 from sqlalchemy import delete
 from .config import settings
 from .db import get_db, now
@@ -16,10 +18,11 @@ from .models import User, UserSession, Captcha
 passwords = PasswordHasher(time_cost=3, memory_cost=32768, parallelism=2)
 DUMMY_HASH = passwords.hash("unused-timing-equalizer")
 CAPTCHA_WIDTH = 320
-CAPTCHA_HEIGHT = 80
+CAPTCHA_HEIGHT = 176
 CAPTCHA_PIECE_SIZE = 52
 CAPTCHA_TRAVEL = CAPTCHA_WIDTH - CAPTCHA_PIECE_SIZE
 CAPTCHA_TOLERANCE = 5
+CAPTCHA_SCENES = ("coastal-path.jpg", "forest-bridge.jpg", "stone-stream.jpg")
 
 
 def digest(value: str):
@@ -64,36 +67,55 @@ def captcha_answer_hash(key: str, left: int):
     return digest(f"slider:{key}:{left}")
 
 
+@lru_cache(maxsize=len(CAPTCHA_SCENES))
+def _captcha_scene(name: str) -> Image.Image:
+    with Image.open(Path(__file__).with_name("captcha_art") / name) as photo:
+        return photo.convert("RGB")
+
+
+def _captcha_background() -> Image.Image:
+    rng = random.Random(secrets.randbits(64))
+    photo = _captcha_scene(rng.choice(CAPTCHA_SCENES))
+    if rng.randrange(2):
+        photo = ImageOps.mirror(photo)
+    aspect = CAPTCHA_WIDTH / CAPTCHA_HEIGHT
+    crop_width = int(min(photo.width, photo.height * aspect) * rng.uniform(0.82, 0.98))
+    crop_height = round(crop_width / aspect)
+    x = rng.randint(0, photo.width - crop_width)
+    y = rng.randint(0, photo.height - crop_height)
+    return photo.resize(
+        (CAPTCHA_WIDTH, CAPTCHA_HEIGHT), Image.Resampling.LANCZOS,
+        box=(x, y, x + crop_width, y + crop_height),
+    )
+
+
+@lru_cache(maxsize=1)
+def _captcha_masks() -> tuple[Image.Image, Image.Image]:
+    scale = 4
+    size = CAPTCHA_PIECE_SIZE
+    mask = Image.new("L", (size * scale, size * scale))
+    draw = ImageDraw.Draw(mask)
+    draw.rounded_rectangle((4 * scale, 13 * scale, 47 * scale, 47 * scale), radius=5 * scale, fill=255)
+    draw.ellipse((19 * scale, 4 * scale, 33 * scale, 19 * scale), fill=255)
+    draw.ellipse((40 * scale, 23 * scale, 55 * scale, 37 * scale), fill=0)
+    mask = mask.resize((size, size), Image.Resampling.LANCZOS)
+    outline = ImageChops.subtract(mask, mask.filter(ImageFilter.MinFilter(5)))
+    return mask, outline
+
+
 def make_captcha(db):
     key = secrets.token_urlsafe(24)
     left = 80 + secrets.randbelow(CAPTCHA_TRAVEL - 96)
     top = (CAPTCHA_HEIGHT - CAPTCHA_PIECE_SIZE) // 2
-    image = Image.new("RGB", (CAPTCHA_WIDTH, CAPTCHA_HEIGHT), "#314e45")
-    draw = ImageDraw.Draw(image)
-    rng = random.Random(secrets.randbits(64))
-    colors = ("#58786c", "#789383", "#a88e68", "#b6765a", "#dae1bc", "#223d37")
-    for x in range(-30, CAPTCHA_WIDTH, 36):
-        draw.polygon(
-            [(x, 0), (x + 47, 0), (x + 85, CAPTCHA_HEIGHT), (x + 26, CAPTCHA_HEIGHT)],
-            fill=rng.choice(colors),
-        )
-    for _ in range(32):
-        x, y = rng.randrange(CAPTCHA_WIDTH), rng.randrange(CAPTCHA_HEIGHT)
-        size = rng.randint(4, 24)
-        draw.ellipse((x, y, x + size, y + size), outline=rng.choice(colors), width=2)
-
-    piece = image.crop((left, top, left + CAPTCHA_PIECE_SIZE, top + CAPTCHA_PIECE_SIZE))
-    mask = Image.new("L", piece.size)
-    bounds = (0, 0, CAPTCHA_PIECE_SIZE - 1, CAPTCHA_PIECE_SIZE - 1)
-    ImageDraw.Draw(mask).rounded_rectangle(bounds, radius=10, fill=255)
-    inset = Image.blend(piece, Image.new("RGB", piece.size, "#152a23"), 0.75)
-    image.paste(inset, (left, top), mask)
-    draw.rounded_rectangle(
-        (left, top, left + CAPTCHA_PIECE_SIZE - 1, top + CAPTCHA_PIECE_SIZE - 1),
-        radius=10, outline="#e3e9da", width=2,
-    )
+    image = _captcha_background()
+    source = image.crop((left, top, left + CAPTCHA_PIECE_SIZE, top + CAPTCHA_PIECE_SIZE))
+    mask, outline = _captcha_masks()
+    highlight = Image.new("RGB", source.size, "#f2f7fb")
+    piece = Image.composite(highlight, source, outline).convert("RGBA")
     piece.putalpha(mask)
-    ImageDraw.Draw(piece).rounded_rectangle(bounds, radius=10, outline="#f9f7ed", width=2)
+    recess = Image.blend(source, Image.new("RGB", source.size, "#182230"), 0.72)
+    rim = Image.blend(source, highlight, 0.58)
+    image.paste(Image.composite(rim, recess, outline), (left, top), mask)
     db.add(
         Captcha(
             id=key, answer_hash=captcha_answer_hash(key, left), expires_at=now() + timedelta(minutes=5)
