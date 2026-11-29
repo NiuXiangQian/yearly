@@ -266,6 +266,92 @@ struct NativeProfilePickerLink: View {
     }
 }
 
+struct NativeInlineProfilePicker: View {
+    let session: NativeSession
+    let profiles: [UploadProfile]
+    @Binding var selection: Set<Int>
+    @ScaledMetric(relativeTo: .caption) private var tileWidth: CGFloat = 68
+    @State private var shownSelection: Set<Int> = []
+
+    var body: some View {
+        let quickLimit = 8
+        let quickIDs = Set(profiles.prefix(quickLimit).map(\.id)).union(shownSelection).union(selection)
+        let quickProfiles = profiles.filter { quickIDs.contains($0.id) }
+        Section {
+            if quickProfiles.isEmpty {
+                Text("暂无可选档案").foregroundStyle(NativeTheme.secondaryText)
+            } else {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: tileWidth, maximum: max(100, tileWidth)), spacing: 8)],
+                          alignment: .leading, spacing: 8) {
+                    ForEach(quickProfiles) { profile in
+                        profileButton(profile)
+                    }
+                }
+                .padding(.vertical, 4)
+                if profiles.count > quickLimit {
+                    NavigationLink {
+                        NativeProfilePicker(title: "人物与宠物", session: session, profiles: profiles, selection: $selection)
+                    } label: {
+                        Label("查看全部档案", systemImage: "magnifyingglass")
+                    }
+                }
+            }
+        } header: {
+            HStack {
+                Text("人物与宠物")
+                Spacer(minLength: 8)
+                if !selection.isEmpty {
+                    Text("已选 \(selection.count) 个").monospacedDigit()
+                }
+            }
+        }
+        // Keep an extra profile visible after it is deselected, so the grid stays in place.
+        .onAppear { shownSelection.formUnion(selection) }
+        .onChange(of: selection) { shownSelection.formUnion($0) }
+    }
+
+    private func profileButton(_ profile: UploadProfile) -> some View {
+        let selected = selection.contains(profile.id)
+        let shape = RoundedRectangle(cornerRadius: 12)
+        return Button {
+            if selected { selection.remove(profile.id) }
+            else { selection.insert(profile.id) }
+        } label: {
+            VStack(spacing: 6) {
+                NativeFamilyAvatar(session: session, mediaID: profile.avatar_media_id, name: profile.displayName,
+                                   pet: profile.isPet, color: profile.portraitColor, size: 36)
+                    .overlay(alignment: .bottomTrailing) {
+                        if selected {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(onProfileSelectionColor)
+                                .frame(width: 18, height: 18)
+                                .background(profileSelectionColor, in: Circle())
+                                .offset(x: 4)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                Text(profile.displayName)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2, reservesSpace: true)
+            }
+            .padding(.horizontal, 4)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(selected ? profileSelectionColor.opacity(0.12) : Color.primary.opacity(0.05), in: shape)
+            .overlay {
+                if selected { shape.strokeBorder(profileSelectionColor.opacity(0.65)).allowsHitTesting(false) }
+            }
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(profile.displayName)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
 struct NativeSingleProfilePickerField: View {
     let title: String
     let session: NativeSession

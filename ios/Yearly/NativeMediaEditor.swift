@@ -198,71 +198,7 @@ struct NativeMediaInfo: View {
             Form {
                 if editable {
                     if draft != nil {
-                        Section("整理回忆") {
-                            NativeFormField(title: "标题") {
-                                TextField("", text: field(\.title))
-                            }
-                            NativeFormField(title: "批次名称") {
-                                TextField("", text: field(\.batch_name))
-                            }
-                            NativeFormField(title: "备注") {
-                                TextField("", text: field(\.remark), axis: .vertical).lineLimit(2...6)
-                            }
-                            NativeFormField(title: "标签", hint: "多个标签用逗号分隔。") {
-                                TextField("", text: $tags)
-                            }
-                            Toggle("允许分享", isOn: Binding(get: { draft?.share_allowed ?? false }, set: { draft?.share_allowed = $0 }))
-                            if current.batch_hidden == true {
-                                Label("所属批次仅管理员可见", systemImage: "eye.slash")
-                                    .font(.footnote).foregroundStyle(NativeTheme.secondaryText)
-                            }
-                        }
-                        Section("时间") {
-                            Toggle("指定归档日期", isOn: $useArchive)
-                            if useArchive { DatePicker("归档日期", selection: $archive, displayedComponents: .date) }
-                            Toggle("拍摄时间未知", isOn: Binding(get: { draft?.time_unknown ?? false }, set: { draft?.time_unknown = $0 }))
-                            Toggle("校正拍摄时间", isOn: $useCorrection)
-                            if useCorrection {
-                                DatePicker("当地拍摄时间", selection: $correctionDate)
-                                    .environment(\.timeZone, NativeLocalDateTime.zone)
-                            }
-                            NativeFormField(title: "时区偏移（分钟）") {
-                                TextField("", text: $utcOffset, prompt: NativeTheme.inputPrompt("随原件")).keyboardType(.numbersAndPunctuation)
-                            }
-                            Menu("选择常用时区", systemImage: "globe") {
-                                Button("沿用原件") { utcOffset = "" }
-                                Button("中国标准时间 · UTC+08:00") { utcOffset = "480" }
-                                Button("协调世界时 · UTC+00:00") { utcOffset = "0" }
-                            }
-                        }
-                        Section("地点") {
-                            NativeFormField(title: "地点名称") {
-                                TextField("", text: field(\.location_name))
-                            }
-                            NativeFormField(title: "纬度") {
-                                TextField("", text: $latitude).keyboardType(.numbersAndPunctuation)
-                            }
-                            NativeFormField(title: "经度") {
-                                TextField("", text: $longitude).keyboardType(.numbersAndPunctuation)
-                            }
-                            if !latitude.isEmpty || !longitude.isEmpty {
-                                Button("清除坐标") { latitude = ""; longitude = "" }
-                            }
-                        }
-                        Section {
-                            NativeProfilePickerLink(title: "人物与宠物", session: session, profiles: profiles,
-                                selection: Binding(get: { Set(draft?.child_ids ?? []) }, set: { draft?.child_ids = $0.sorted() }))
-                        }
-                        if session.isAdmin {
-                            NativeFaceReview(session: session, mediaID: item.id, profiles: profiles,
-                                linkedIDs: Binding(get: { draft?.child_ids ?? [] }, set: { draft?.child_ids = $0 }),
-                                busy: $faceBusy, onSaved: { onSaved(nil) })
-                        }
-                        if NativeDay.date(current.day) != nil || current.folder_id != nil {
-                            Section("文件夹") {
-                                Button("移动到文件夹", systemImage: "folder") { moving = true }
-                            }
-                        }
+                        editSections
                     } else if message.isEmpty { ProgressView("正在读取完整信息…") }
                     else { Button("重新加载") { Task { await load() } } }
                 } else {
@@ -321,6 +257,78 @@ struct NativeMediaInfo: View {
             .task { if draft == nil { await load() } }
             .nativeSheet(isPresented: $moving) {
                 NativeFolderMove(session: session, items: [current]) { onSaved(nil) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var editSections: some View {
+        let knownIDs = Set(profiles.map(\.id))
+        let availableProfiles = profiles + (current.children ?? []).filter { !knownIDs.contains($0.id) }
+        NativeInlineProfilePicker(session: session, profiles: availableProfiles,
+            selection: Binding(get: { Set(draft?.child_ids ?? []) }, set: { draft?.child_ids = $0.sorted() }))
+
+        Section("基本信息") {
+            NativeFormField(title: "标题") {
+                TextField("", text: field(\.title))
+            }
+            NativeFormField(title: "备注") {
+                TextField("", text: field(\.remark), axis: .vertical).lineLimit(2...6)
+            }
+        }
+        Section("时间") {
+            Toggle("指定归档日期", isOn: $useArchive)
+            if useArchive { DatePicker("归档日期", selection: $archive, displayedComponents: .date) }
+            Toggle("拍摄时间未知", isOn: Binding(get: { draft?.time_unknown ?? false }, set: { draft?.time_unknown = $0 }))
+            Toggle("校正拍摄时间", isOn: $useCorrection)
+            if useCorrection {
+                DatePicker("当地拍摄时间", selection: $correctionDate)
+                    .environment(\.timeZone, NativeLocalDateTime.zone)
+            }
+            NativeFormField(title: "时区偏移（分钟）") {
+                TextField("", text: $utcOffset, prompt: NativeTheme.inputPrompt("随原件")).keyboardType(.numbersAndPunctuation)
+            }
+            Menu("选择常用时区", systemImage: "globe") {
+                Button("沿用原件") { utcOffset = "" }
+                Button("中国标准时间 · UTC+08:00") { utcOffset = "480" }
+                Button("协调世界时 · UTC+00:00") { utcOffset = "0" }
+            }
+        }
+        Section("整理与分享") {
+            NativeFormField(title: "批次名称") {
+                TextField("", text: field(\.batch_name))
+            }
+            NativeFormField(title: "标签", hint: "多个标签用逗号分隔。") {
+                TextField("", text: $tags)
+            }
+            Toggle("允许分享", isOn: Binding(get: { draft?.share_allowed ?? false }, set: { draft?.share_allowed = $0 }))
+            if current.batch_hidden == true {
+                Label("所属批次仅管理员可见", systemImage: "eye.slash")
+                    .font(.footnote).foregroundStyle(NativeTheme.secondaryText)
+            }
+        }
+        Section("地点") {
+            NativeFormField(title: "地点名称") {
+                TextField("", text: field(\.location_name))
+            }
+            NativeFormField(title: "纬度") {
+                TextField("", text: $latitude).keyboardType(.numbersAndPunctuation)
+            }
+            NativeFormField(title: "经度") {
+                TextField("", text: $longitude).keyboardType(.numbersAndPunctuation)
+            }
+            if !latitude.isEmpty || !longitude.isEmpty {
+                Button("清除坐标") { latitude = ""; longitude = "" }
+            }
+        }
+        if session.isAdmin {
+            NativeFaceReview(session: session, mediaID: item.id, profiles: availableProfiles,
+                linkedIDs: Binding(get: { draft?.child_ids ?? [] }, set: { draft?.child_ids = $0 }),
+                busy: $faceBusy, onSaved: { onSaved(nil) })
+        }
+        if NativeDay.date(current.day) != nil || current.folder_id != nil {
+            Section("文件夹") {
+                Button("移动到文件夹", systemImage: "folder") { moving = true }
             }
         }
     }
