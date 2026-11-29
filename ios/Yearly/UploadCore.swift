@@ -199,13 +199,16 @@ struct UploadStore {
         try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: directory.path)
         #endif
     }
-    func load(resumeConfirmedUploads: Bool = false) throws -> [UploadItem] {
+    func load(resumeActiveWork: Bool = false) throws -> [UploadItem] {
         guard FileManager.default.fileExists(atPath: manifest.path) else { return [] }
         var items = try JSONDecoder().decode([UploadItem].self, from: Data(contentsOf: manifest))
         for i in items.indices where items[i].phase.canPause {
-            if resumeConfirmedUploads, items[i].confirmed, items[i].phase == .queued || items[i].phase == .uploading {
+            if resumeActiveWork, items[i].confirmed, items[i].phase == .queued || items[i].phase == .uploading {
                 items[i].phase = .queued
                 items[i].message = "等待续传，将核对服务端分片。"
+            } else if resumeActiveWork, !items[i].confirmed, items[i].phase == .selected || items[i].phase == .preparing {
+                items[i].phase = .selected
+                items[i].message = "等待重新读取原件。"
             } else {
                 items[i].phase = .paused
                 items[i].message = "已恢复本机记录；继续时将核对服务端分片。"
@@ -233,8 +236,13 @@ struct UploadStore {
         guard let entries = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey]) else { return 0 }
         var total: Int64 = 0
         for case let url as URL in entries {
-            let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
-            if values.isRegularFile == true { total += Int64(values.fileSize ?? 0) }
+            do {
+                let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+                if values.isRegularFile == true { total += Int64(values.fileSize ?? 0) }
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+                // A completed upload can remove its cached originals during this scan.
+                continue
+            }
         }
         return total
     }

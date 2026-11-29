@@ -28,6 +28,7 @@ struct NativeUploadView: View {
     @State private var loadedProfileRevision: Int?
     @State private var showingBatchSettings = false
     @State private var showFinished = false
+    @State private var showingPreparationTasks = false
     @State private var listRevision = 0
     @State private var expandedTaskID: UUID?
     @State private var previewItem: UploadItem?
@@ -101,33 +102,58 @@ struct NativeUploadView: View {
         return "\(bytesLabel(progress.processed)) / \(bytesLabel(total))"
     }
 
-    @ViewBuilder private var preparationSummary: some View {
+    @ViewBuilder private var preparationSection: some View {
         let preparingItems = preparing
-        if !preparingItems.isEmpty {
-            let ready = readyItems
+        let ready = readyItems
+        if !preparingItems.isEmpty || (showingPreparationTasks && !ready.isEmpty) {
             let readyBytes = ready.reduce(Int64(0)) { $0 + $1.size }
             let knownSizes = preparingItems.compactMap(\.sourceByteCount)
             let total = knownSizes.count == preparingItems.count ? readyBytes + knownSizes.reduce(0, +) : nil
             let progress = ByteProgress(processed: readyBytes + (preparation?.bytesRead ?? 0), total: total)
-            VStack(alignment: .leading, spacing: 6) {
-                Text("准备原件 · \(ready.count) / \(ready.count + preparingItems.count) 项就绪")
-                    .font(.subheadline.weight(.semibold)).monospacedDigit()
-                if let fraction = progress.fraction { ProgressView(value: fraction) }
-                else { ProgressView() }
-                Group {
-                    let read = "已读取 \(progressLabel(progress))"
-                    if progress.fraction == 1 { Text("原件已读取，正在校验") }
-                    else if progress.total != nil, let sample = preparation {
-                        TimelineView(.periodic(from: .now, by: 1)) { context in
-                            if context.date.timeIntervalSince(sample.sampledAt) < 5,
-                               let seconds = progress.remainingTime(bytesPerSecond: sample.bytesPerSecond) {
-                                Text("\(read) · 预计剩余 \(ByteProgress.remainingTimeLabel(seconds))")
-                            } else { Text(read) }
+            let count = "\(ready.count) / \(ready.count + preparingItems.count) 项就绪"
+            let read = "已读取 \(progressLabel(progress))"
+            Section {
+                Button {
+                    withAnimation(reduceMotion ? nil : NativeMotion.spring) { showingPreparationTasks.toggle() }
+                } label: {
+                    HStack(alignment: .top, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("准备原件 · \(count)").font(.subheadline.weight(.semibold)).monospacedDigit()
+                            if let fraction = progress.fraction { ProgressView(value: fraction) }
+                            else { ProgressView() }
+                            Group {
+                                if !preparingItems.isEmpty && progress.fraction == 1 { Text("原件已读取，正在校验") }
+                                else if progress.total != nil, let sample = preparation {
+                                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                                        if context.date.timeIntervalSince(sample.sampledAt) < 5,
+                                           let seconds = progress.remainingTime(bytesPerSecond: sample.bytesPerSecond) {
+                                            Text("\(read) · 预计剩余 \(ByteProgress.remainingTimeLabel(seconds))")
+                                        } else { Text(read) }
+                                    }
+                                } else { Text(read) }
+                            }.font(.caption).foregroundStyle(NativeTheme.secondaryText)
                         }
-                    } else { Text(read) }
-                }.font(.caption).foregroundStyle(NativeTheme.secondaryText)
+                        Image(systemName: showingPreparationTasks ? "chevron.down" : "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(NativeTheme.secondaryText)
+                            .accessibilityHidden(true)
+                    }
+                    .frame(minHeight: 44)
+                    .padding(.vertical, 6)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("准备原件")
+                .accessibilityValue("\(count)，\(read)，\(showingPreparationTasks ? "已展开" : "已收起")")
+                .accessibilityHint(showingPreparationTasks ? "收起准备任务列表" : "展开准备任务列表")
+                .accessibilityIdentifier("upload-preparation-tasks")
+                if showingPreparationTasks {
+                    let active = preparingItems.filter { $0.phase == .preparing }
+                    let waiting = preparingItems.filter { $0.phase == .selected }
+                    ForEach(active + waiting + ready) { taskRow($0) }
+                }
             }
-            .padding(.vertical, 6)
+            .listRowBackground(NativeTheme.background)
         }
     }
 
@@ -303,8 +329,6 @@ struct NativeUploadView: View {
                 .buttonStyle(.plain)
                 .accessibilityHint("查看已跳过的文件")
             }
-            preparationSummary
-            uploadSummary
         }
         .listRowBackground(NativeTheme.background)
     }
@@ -561,30 +585,34 @@ struct NativeUploadView: View {
 
     private var taskList: some View {
         let current = pending
-        let visibleItems = showFinished ? finished : current
         return List {
             if showFinished || (current.isEmpty && addingCount == 0) {
                 completionBanner
                     .listRowBackground(NativeTheme.background)
                     .listRowSeparator(.hidden)
             }
-            if !showFinished { currentStatus }
-            if visibleItems.isEmpty {
-                if showFinished {
+            if showFinished {
+                if finished.isEmpty {
                     Text("暂无已结束的任务")
                         .foregroundStyle(NativeTheme.secondaryText)
                         .listRowBackground(NativeTheme.background)
-                } else if addingCount == 0 && !openingPicker && batchResult == nil {
-                    emptyQueue
                 }
-            }
-            ForEach(visibleItems.reversed()) { item in
-                taskRow(item)
-            }
-            if showFinished {
+                ForEach(finished.reversed()) { taskRow($0) }
                 Button("查看家庭时间线") { onTimeline(.timeline) }
                     .listRowBackground(NativeTheme.background)
                     .listRowSeparator(.hidden)
+            } else {
+                currentStatus
+                if current.isEmpty && addingCount == 0 && !openingPicker && batchResult == nil {
+                    emptyQueue
+                }
+                uploadSummary.listRowBackground(NativeTheme.background)
+                ForEach(current.filter { $0.phase == .uploading }) { taskRow($0) }
+                preparationSection
+                ForEach(current.filter { $0.phase == .queued }) { taskRow($0) }
+                ForEach(current.filter {
+                    $0.phase == .paused || $0.phase == .failed || ($0.phase == .ready && !showingPreparationTasks)
+                }) { taskRow($0) }
             }
         }
         .id(listRevision)

@@ -104,6 +104,27 @@ private struct SyntheticCredentials: SessionCredentialStore {
     func expire() { let callback = expiration; end(); callback?() }
 }
 
+private actor PreparationGate {
+    private var openIDs: Set<UUID> = []
+
+    func open(_ id: UUID) { openIDs.insert(id) }
+
+    func wait(for id: UUID) async throws {
+        while !openIDs.contains(id) { try await Task.sleep(nanoseconds: 10_000_000) }
+        try Task.checkCancellation()
+    }
+}
+
+private func original(_ role: String, data: Data, item: UploadItem, store: UploadStore) throws -> UploadResource {
+    let directory = store.itemDirectory(item.id)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let file = directory.appendingPathComponent(role)
+    try data.write(to: file)
+    let hash = try FileIntegrity.fingerprint(file)
+    return UploadResource(role: role, filename: role, mimeType: "application/octet-stream",
+                          path: role, size: hash.size, sha256: hash.sha256, crc64: hash.crc64)
+}
+
 @main struct BackgroundUploadTests {
     @MainActor static func wait(_ description: String, until condition: () -> Bool) async throws {
         for _ in 0..<500 {
@@ -129,25 +150,27 @@ private struct SyntheticCredentials: SessionCredentialStore {
 
         func queue(_ name: String, live: Bool = false, count: Int = 1, execution: ExecutionLease? = nil,
                    extensionMode: Bool = false, phases: [UploadPhase] = [],
+                   preparations: [UploadItem] = [],
+                   prepareOriginals: @escaping UploadQueue.PrepareOriginals = { _, _, _ in
+                       preconditionFailure("Unexpected Photos request")
+                   },
                    updates: @escaping @MainActor (UploadQueue.BackgroundUpdate) -> Void = { _ in }) throws -> UploadQueue {
             let store = try UploadStore(directory: root.appendingPathComponent(name))
             var items: [UploadItem] = []
             for number in 0..<count {
                 var item = UploadItem(assetIdentifier: "synthetic-\(number)", site: site.url.absoluteString, ownerID: 1, name: name, mediaType: live ? "live_photo" : "photo")
-                try FileManager.default.createDirectory(at: store.itemDirectory(item.id), withIntermediateDirectories: true)
                 for role in live ? ["original", "live_video"] : ["original"] {
-                    let file = store.itemDirectory(item.id).appendingPathComponent(role)
-                    try Data("synthetic-\(role)-\(number)".utf8).write(to: file)
-                    let hash = try FileIntegrity.fingerprint(file)
-                    item.resources.append(UploadResource(role: role, filename: role, mimeType: "application/octet-stream", path: role, size: hash.size, sha256: hash.sha256, crc64: hash.crc64))
+                    item.resources.append(try original(role, data: Data("synthetic-\(role)-\(number)".utf8),
+                                                       item: item, store: store))
                 }
                 item.confirmed = true
                 item.phase = phases.isEmpty ? .paused : phases[number]
                 items.append(item)
             }
-            try store.save(items)
+            try store.save(preparations + items)
             let result = UploadQueue(store: store, backgroundExecution: extensionMode ? nil : (execution ?? ExecutionLease()),
-                                     backgroundTransport: transport, reportBackgroundUpdate: updates) { session, owner, background in
+                                     backgroundTransport: transport, reportBackgroundUpdate: updates,
+                                     prepareOriginals: prepareOriginals) { session, owner, background in
                 UploadAPI(site: session.site, ownerID: owner, cookieProvider: { session.cookies() }, session: http, backgroundTransport: background)
             }
             result.configure(session: session)
@@ -157,7 +180,7 @@ private struct SyntheticCredentials: SessionCredentialStore {
         BackgroundHTTP.reset(hold: "/parts/")
         let lease = ExecutionLease()
         var updates: [UploadQueue.BackgroundUpdate] = []
-        let first = try queue("live", live: true, count: 2, execution: lease) { updates.append($0) }
+        let first = try queue("live", live: true, count: 2, execution: lease, updates: { updates.append($0) })
         first.retryInterrupted()
         try await wait("first file-backed transfer") { BackgroundHTTP.waiting() }
         precondition(!transport.hasPendingTransfers, "foreground upload must start without waiting for the daemon")
@@ -281,7 +304,7 @@ private struct SyntheticCredentials: SessionCredentialStore {
         BackgroundHTTP.reset(hold: "/parts/")
         let systemLease = ExecutionLease()
         var notifications: [UploadQueue.BackgroundUpdate] = []
-        let continued = try queue("continued-processing", count: 2, execution: systemLease) { notifications.append($0) }
+        let continued = try queue("continued-processing", count: 2, execution: systemLease, updates: { notifications.append($0) })
         var requests = 0
         continued.requestContinuedExecution = { [weak continued] in
             requests += 1
@@ -303,6 +326,62 @@ private struct SyntheticCredentials: SessionCredentialStore {
         let done = continued.batchProgress(for: continuedIDs)
         precondition(done.completedItems == 2 && done.uploadedBytes == done.totalBytes && done.succeeded && !done.hasActiveUploads)
         precondition(done.remainingBytes == 0 && continued.uploadRate == nil)
-        print("Passed background upload checks: early daemon handoff, continued processing progress, file bytes, Live Photo multipart continuation, lease expiration/wake, credential isolation, pause/resume, relaunch recovery, background notices, extension lifetime and bulk retry.")
+
+        BackgroundHTTP.reset(hold: "/parts/")
+        let preparations = [UploadPhase.preparing, .selected, .paused].enumerated().map { index, phase in
+            UploadItem(assetIdentifier: "library-\(index)", site: site.url.absoluteString, ownerID: 1,
+                       name: "original-\(index)", mediaType: "photo", phase: phase)
+        }
+        let gate = PreparationGate(), concurrentLease = ExecutionLease()
+        var concurrentUpdates: [UploadQueue.BackgroundUpdate] = []
+        let concurrent = try queue("concurrent", count: 2, execution: concurrentLease, phases: [.queued, .queued],
+                                   preparations: preparations, prepareOriginals: { item, store, progress in
+            progress(4, 8, "Synthetic original")
+            try await gate.wait(for: item.id)
+            var prepared = item
+            prepared.resources = [try original("original", data: Data(item.name.utf8), item: item, store: store)]
+            prepared.phase = .ready
+            return prepared
+        }, updates: { concurrentUpdates.append($0) })
+        let uploadIDs = concurrent.items.suffix(2).map { $0.id.uuidString.lowercased() }
+        precondition(concurrent.batchProgress(for: concurrent.uploadGroup).totalItems == 2,
+                     "The restored progress includes all queued uploads")
+        try await wait("preparation and the first PUT both start after queue recovery") {
+            concurrent.preparation?.bytesRead == 4 && BackgroundHTTP.waiting()
+        }
+        precondition(concurrent.preparation?.itemID == preparations[0].id)
+        precondition(concurrent.items.map(\.phase) == [.preparing, .selected, .paused, .uploading, .queued])
+        let startedAt = concurrent.preparation!.startedAt
+        concurrent.pause(preparations[0].id)
+        concurrent.resume(preparations[0].id)
+        try await wait("an immediate preparation retry does not cancel the PUT") {
+            concurrent.preparation?.bytesRead == 4 && concurrent.preparation?.startedAt != startedAt
+        }
+        precondition(concurrent.items[3].phase == .uploading)
+        concurrent.enteredBackground()
+        try await wait("active transfer is handed to the daemon") { transport.hasPendingTransfers }
+        BackgroundHTTP.release()
+        try await wait("both uploads finish while preparation stays blocked") {
+            concurrentUpdates.last == .finished(completed: 2, interrupted: 0)
+        }
+        precondition(concurrent.items.map(\.phase) == [.preparing, .selected, .paused, .complete, .complete])
+        precondition(concurrent.running && concurrentLease.expiration != nil)
+        let created = BackgroundHTTP.captured().compactMap { $0.value(forHTTPHeaderField: "Idempotency-Key") }
+        precondition(created == uploadIDs, "Uploads must start in queue order")
+        concurrent.enteredForeground()
+        await gate.open(preparations[0].id)
+        try await wait("next original starts when the first is ready") {
+            concurrent.items[0].phase == .ready && concurrent.preparation?.itemID == preparations[1].id
+        }
+        precondition(!concurrent.items[0].confirmed)
+        concurrent.confirm(ids: [preparations[0].id], childIDs: [], batchName: "", archiveDate: nil)
+        try await wait("a newly confirmed original uploads during the next preparation") {
+            concurrent.items[0].phase == .complete
+        }
+        precondition(concurrent.items[1].phase == .preparing)
+        await gate.open(preparations[1].id)
+        try await wait("preparation completes independently") { !concurrent.running }
+        precondition(concurrent.items.map(\.phase) == [.complete, .ready, .paused, .complete, .complete])
+        print("Passed background upload checks: early daemon handoff, continued processing progress, file bytes, Live Photo multipart continuation, lease expiration/wake, credential isolation, pause/resume, relaunch recovery, background notices, extension lifetime, bulk retry, and independent preparation with sequential uploads.")
     }
 }

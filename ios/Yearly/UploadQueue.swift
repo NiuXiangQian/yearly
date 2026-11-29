@@ -6,6 +6,14 @@ import Photos
 }
 
 @MainActor final class UploadQueue: ObservableObject {
+    typealias PrepareOriginals = @Sendable (UploadItem, UploadStore, @escaping @Sendable (Int64, Int64?, String) -> Void) async throws -> UploadItem
+
+    private enum Work: CaseIterable {
+        case upload, preparation
+
+        var waitingPhase: UploadPhase { self == .upload ? .queued : .selected }
+    }
+
     enum BackgroundUpdate: Equatable {
         case started(Int)
         case finished(completed: Int, interrupted: Int)
@@ -20,6 +28,7 @@ import Photos
         let bytesRead: Int64
         let bytesPerSecond: Double
         let sampledAt: Date
+        let startedAt: Date
     }
 
     struct BatchProgress: Equatable {
@@ -36,7 +45,7 @@ import Photos
     @Published var error = ""
     @Published private(set) var duplicateNotice = ""
     private var duplicateNames: [String] = []
-    @Published private(set) var running = false
+    var running: Bool { !workers.isEmpty }
     @Published private(set) var transfer: Transfer?
     private var uploadSpeed = UploadSpeed()
     var uploadRate: Double? { uploadSpeed.bytesPerSecond() }
@@ -46,8 +55,8 @@ import Photos
     @Published var continuedExecutionNotice: String?
     var requestContinuedExecution: (() -> Void)?
     private var store: UploadStore?
-    private var worker: Task<Void, Never>?
-    private var activeID: UUID?
+    private var workers: [Work: Task<Void, Never>] = [:]
+    private var activeIDs: [Work: UUID] = [:]
     private var suspended = true
     private var backgroundResume: Set<UUID> = []
     private var pendingResumes: Set<UUID> = []
@@ -63,22 +72,27 @@ import Photos
     private let backgroundExecution: UploadBackgroundExecution?
     private let backgroundTransport: BackgroundUploadTransport?
     private let reportBackgroundUpdate: @MainActor (BackgroundUpdate) -> Void
+    private let prepareOriginals: PrepareOriginals
     private let serviceFactory: @MainActor (NativeSession, Int, BackgroundUploadTransport?) -> UploadAPI
 
     init(store suppliedStore: UploadStore? = nil, backgroundExecution: UploadBackgroundExecution? = nil,
          backgroundTransport: BackgroundUploadTransport? = nil,
          reportBackgroundUpdate: @escaping @MainActor (BackgroundUpdate) -> Void = { _ in },
+         prepareOriginals: @escaping PrepareOriginals = { item, store, progress in
+             try await PhotoOriginals.prepare(item, store: store, progress: progress)
+         },
          serviceFactory: @escaping @MainActor (NativeSession, Int, BackgroundUploadTransport?) -> UploadAPI = { session, owner, transport in
              session.uploadAPI(ownerID: owner, backgroundTransport: transport)
          }) {
         self.backgroundExecution = backgroundExecution
         self.backgroundTransport = backgroundExecution == nil ? nil : (backgroundTransport ?? .shared)
         self.reportBackgroundUpdate = reportBackgroundUpdate
+        self.prepareOriginals = prepareOriginals
         self.serviceFactory = serviceFactory
         do {
             let root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
             let store = try suppliedStore ?? UploadStore(directory: root.appendingPathComponent("NativeUploads", isDirectory: true))
-            items = try store.load(resumeConfirmedUploads: backgroundExecution != nil)
+            items = try store.load(resumeActiveWork: backgroundExecution != nil)
             self.store = store
             for item in items where item.isTerminal { try? store.removeFiles(item.id) }
         } catch {
@@ -96,8 +110,9 @@ import Photos
         configuredOwnerID = ownerID
         self.site = session.site
         self.session = session
-        if changed, backgroundExecution != nil, session.canEdit,
-           items.contains(where: { $0.confirmed && $0.phase == .queued && $0.ownerID == ownerID && $0.site == session.site.url.absoluteString }) {
+        if changed, backgroundExecution != nil, session.canEdit, let ownerID,
+           Work.allCases.contains(where: { firstItem(for: $0, site: session.site, ownerID: ownerID) != nil }) {
+            uploadGroup.formUnion(activeConfirmedUploadIDs)
             suspended = false
             start()
         }
@@ -149,7 +164,7 @@ import Photos
         do { try store.save(items) }
         catch {
             suspended = true
-            worker?.cancel()
+            workers.values.forEach { $0.cancel() }
             self.error = "无法保存任务状态，上传已暂停：\(error.localizedDescription)"
             throw error
         }
@@ -264,7 +279,7 @@ import Photos
             uploadGroup.formUnion(uploads)
         }
         for i in matches {
-            if activeID == items[i].id && worker != nil {
+            if activeWorker(for: items[i].id) != nil {
                 pendingResumes.insert(items[i].id)
                 continue
             }
@@ -294,14 +309,14 @@ import Photos
         pendingResumes.remove(id)
         guard let i = items.firstIndex(where: { $0.id == id }), !items[i].isTerminal else { return }
         items[i].phase = .paused
-        if activeID == id { worker?.cancel() }
+        activeWorker(for: id)?.cancel()
         do { try persist() } catch { }
     }
     func pauseAll(resumingOnForeground: Set<UUID> = []) {
         backgroundResume = resumingOnForeground
         pendingResumes.removeAll()
         suspended = true
-        worker?.cancel()
+        workers.values.forEach { $0.cancel() }
         transfer = nil
         uploadSpeed = UploadSpeed()
         preparation = nil
@@ -315,11 +330,17 @@ import Photos
         guard let i = items.firstIndex(where: { $0.id == id }), !items[i].isTerminal else { return }
         items[i].phase = .cancelled
         items[i].message = "已取消本机任务；未完成的服务端任务按现有 7 天策略清理。"
-        if activeID == id { worker?.cancel() }
+        let worker = activeWorker(for: id)
+        worker?.cancel()
         do {
             try persist() // Persist intent before removing bytes, including when the app is killed.
-            if activeID != id { try store?.removeFiles(id) }
+            if worker == nil { try store?.removeFiles(id) }
         } catch { self.error = error.localizedDescription }
+    }
+
+    private func activeWorker(for id: UUID) -> Task<Void, Never>? {
+        guard let work = activeIDs.first(where: { $0.value == id })?.key else { return nil }
+        return workers[work]
     }
     func prepareForBackground() {
         guard backgroundExecution != nil, !preparingForBackground else { return }
@@ -347,7 +368,7 @@ import Photos
     }
 
     private func reportBackgroundStart() {
-        guard inBackground, !hasContinuedExecution, worker != nil, backgroundBatch.isEmpty, let site, let ownerID = configuredOwnerID else { return }
+        guard inBackground, !hasContinuedExecution, workers[.upload] != nil, backgroundBatch.isEmpty, let site, let ownerID = configuredOwnerID else { return }
         let running = items.filter { $0.site == site.url.absoluteString && $0.ownerID == ownerID &&
             $0.confirmed && ($0.phase == .queued || $0.phase == .uploading) }
         guard !running.isEmpty else { return }
@@ -366,163 +387,77 @@ import Photos
     }
 
     private func beginBackgroundExecution() {
-        guard inBackground, worker != nil, !suspended, !hasContinuedExecution else { return }
+        guard inBackground, running, !suspended, !hasContinuedExecution else { return }
         backgroundExecution?.begin { [weak self] in
             guard let self, self.backgroundTransport?.hasPendingTransfers != true else { return }
             let ids = Set(self.items.filter { $0.phase.canPause }.map(\.id))
             self.pauseAll(resumingOnForeground: ids)
         }
     }
+    private func firstItem(for work: Work, site: SiteOrigin, ownerID: Int) -> Int? {
+        let address = site.url.absoluteString
+        let phase = work.waitingPhase
+        return items.firstIndex { $0.site == address && $0.ownerID == ownerID && $0.phase == phase }
+    }
+
     private func start() {
-        guard worker == nil, !suspended, let site, let session, session.canEdit, store != nil else { return }
-        running = true
-        worker = Task {
-            await run(site: site, session: session)
-            activeID = nil
-            activeService = nil
-            preparation = nil
-            uploadSpeed = UploadSpeed()
-            worker = nil
-            running = false
-            reportBackgroundResult()
-            backgroundExecution?.end()
-            // A per-item cancellation must not discard the other items in this batch.
-            if !suspended && items.contains(where: { $0.site == self.site?.url.absoluteString && $0.ownerID == self.session?.account?.id && [.selected, .queued].contains($0.phase) }) {
+        guard !suspended, let site, let session, session.canEdit, let ownerID = session.account?.id, let store else { return }
+        for work in Work.allCases where workers[work] == nil && firstItem(for: work, site: site, ownerID: ownerID) != nil {
+            workers[work] = Task {
+                await run(work, site: site, ownerID: ownerID, session: session, store: store)
+                workers[work] = nil
+                if work == .upload {
+                    uploadSpeed = UploadSpeed()
+                    reportBackgroundResult()
+                }
+                // Resuming a task may have queued more work while its cancellation settled.
                 start()
+                if !running { backgroundExecution?.end() }
             }
         }
         beginBackgroundExecution()
         reportBackgroundStart()
     }
-    private func run(site: SiteOrigin, session: NativeSession) async {
-        guard let store else { return }
+
+    private func run(_ work: Work, site: SiteOrigin, ownerID: Int, session: NativeSession, store: UploadStore) async {
         while !suspended && !Task.isCancelled {
-            guard let index = items.firstIndex(where: { $0.site == site.url.absoluteString && $0.ownerID == session.account?.id && [.selected, .queued].contains($0.phase) }) else { return }
+            guard session.canEdit, session.account?.id == ownerID,
+                  let index = firstItem(for: work, site: site, ownerID: ownerID) else { return }
             let id = items[index].id
-            activeID = id
+            activeIDs[work] = id
+            defer {
+                activeIDs[work] = nil
+                switch work {
+                case .preparation: preparation = nil
+                case .upload:
+                    activeService = nil
+                    transfer = nil
+                }
+            }
             do {
-                if items[index].phase == .selected {
-                    let started = Date()
-                    items[index].phase = .preparing
-                    try persist()
-                    let source = items[index]
-                    let extraction = Task.detached(priority: .utility) {
-                        try await PhotoOriginals.prepare(source, store: store) { [weak self] bytes, total, message in
-                            let sampledAt = Date()
-                            Task { @MainActor in
-                                guard let self, self.activeID == id, self.items[index].phase == .preparing else { return }
-                                if let previous = self.preparation, sampledAt < previous.sampledAt { return }
-                                if self.items[index].sourceByteCount != total { self.items[index].sourceByteCount = total }
-                                if self.items[index].message != message { self.items[index].message = message }
-                                let elapsed = max(0.25, sampledAt.timeIntervalSince(started))
-                                self.preparation = Preparation(itemID: id, bytesRead: bytes, bytesPerSecond: Double(bytes) / elapsed, sampledAt: sampledAt)
-                            }
-                        }
-                    }
-                    let prepared = try await withTaskCancellationHandler { try await extraction.value } onCancel: { extraction.cancel() }
-                    try Task.checkCancellation()
-                    items[index] = prepared
-                    try persist()
-                } else {
-                    uploadGroup.insert(id)
-                    if let backgroundTransport, !recoveredTransfersCleared, !inBackground {
-                        // Use server status when restarting a queue after process termination.
-                        await backgroundTransport.cancelRecoveredTransfers()
-                        recoveredTransfersCleared = true
-                        try Task.checkCancellation()
-                    }
-                    let service = serviceFactory(session, items[index].ownerID, backgroundTransport)
-                    activeService = service
-                    service.setBackground(preparingForBackground && !hasContinuedExecution)
-                    service.onBackgroundWake = { [weak self] in self?.beginBackgroundExecution() }
-                    service.onPartProgress = { [weak self] bytes in
-                        guard let self, self.activeID == id, self.items[index].phase == .uploading else { return }
-                        guard let bytes else {
-                            self.uploadSpeed = UploadSpeed()
-                            self.transfer = nil
-                            return
-                        }
-                        let previous = self.transfer?.inFlightBytes ?? 0
-                        guard bytes >= previous else { return }
-                        self.uploadSpeed.record(bytes - previous)
-                        self.transfer = Transfer(itemID: id, inFlightBytes: bytes)
-                    }
-                    items[index].phase = .uploading
-                    items[index].message = "正在核对原件与上传任务…"
-                    try persist()
-                    // Rehash disk bytes before every resume; a corrupted cache must never masquerade as an original.
-                    for resource in items[index].resources where !resource.complete {
-                        let url = try store.file(resource, itemID: id)
-                        let hashing = Task.detached(priority: .utility) { try FileIntegrity.fingerprint(url) { try Task.checkCancellation() } }
-                        let hash = try await withTaskCancellationHandler { try await hashing.value } onCancel: { hashing.cancel() }
-                        guard hash.sha256 == resource.sha256 && hash.crc64 == resource.crc64 && hash.size == resource.size else {
-                            throw UploadFailure(message: "本机原件校验不符，未上传；请取消后重新从相册选择。")
-                        }
-                    }
-                    try Task.checkCancellation()
-                    if items[index].mediaID == nil {
-                        // Pending items from earlier releases can use this default before their first request.
-                        // An idempotent retry must send exactly the payload already persisted.
-                        if !items[index].requestStarted && items[index].archiveDate == nil {
-                            items[index].archiveDate = items[index].albumArchiveDay()
-                        }
-                        items[index].requestStarted = true
-                        let body = try items[index].body()
-                        try persist() // The UUID and exact payload must survive a lost create response.
-                        let creation = try await MultipartUploader.retry { try await service.create(body: body, key: id) }
-                        if creation.duplicate != true {
-                            guard creation.tasks.count == items[index].resources.count else { throw UploadFailure(message: "服务端返回的资源任务不完整。") }
-                            for r in items[index].resources.indices {
-                                let resource = items[index].resources[r]
-                                guard let task = creation.tasks.first(where: { $0.file_role == resource.role }), task.sha256 == resource.sha256, task.file_size == resource.size else { throw UploadFailure(message: "服务端资源任务不匹配。") }
-                                items[index].resources[r].task = task
-                            }
-                        }
-                        items[index].mediaID = creation.media_id
-                        items[index].duplicate = creation.duplicate == true
-                        try persist()
-                    }
-                    if !items[index].duplicate {
-                        for r in items[index].resources.indices {
-                            try Task.checkCancellation()
-                            let resource = items[index].resources[r]
-                            if resource.complete { continue }
-                            items[index].message = items[index].mediaType == "live_photo" ? "正在上传实况原件" : "正在上传原件"
-                            try await MultipartUploader.upload(resource, file: store.file(resource, itemID: id), service: service) { bytes, complete in
-                                self.items[index].resources[r].uploadedBytes = bytes
-                                self.items[index].resources[r].complete = complete
-                                self.transfer = nil
-                                if bytes == resource.size && !complete {
-                                    self.items[index].message = "分片已传完，等待服务端完整性校验…"
-                                } else if self.inBackground && self.hasContinuedExecution {
-                                    self.items[index].message = "正在后台上传原件"
-                                }
-                                try self.persist()
-                            }
-                        }
-                        guard items[index].resources.allSatisfy(\.complete) else { throw UploadFailure(message: "仍有未通过完整性校验的资源。") }
-                    }
-                    session.uploadCompleted()
-                    // A successful server completion cannot be undone by cancelling the local UI.
-                    if items[index].phase != .cancelled {
-                        items[index].phase = items[index].duplicate ? .skipped : .complete
-                        items[index].message = items[index].duplicate ? "重复原件已跳过，没有再次上传；沿用原记录并合并所选人物关联。" : "全部资源已通过服务端校验，可返回时间线查看。"
-                    }
-                    try persist()
-                    if items[index].duplicate { noteDuplicate(items[index].name) }
-                    try? store.removeFiles(id)
+                switch work {
+                case .preparation: try await prepareItem(at: index, store: store)
+                case .upload: try await uploadItem(at: index, session: session, store: store)
                 }
             } catch {
-                uploadSpeed = UploadSpeed()
+                if work == .upload { uploadSpeed = UploadSpeed() }
                 if items[index].phase == .cancelled {
                     try? store.removeFiles(id)
                 } else if Task.isCancelled || error is CancellationError || items[index].phase == .paused {
                     items[index].phase = .paused
-                    items[index].message = "已安全暂停；继续时读取服务端分片状态。"
+                    items[index].message = work == .preparation
+                        ? "已暂停读取原件；继续后重新准备。"
+                        : "已安全暂停；继续时读取服务端分片状态。"
                 } else {
                     items[index].phase = .failed
-                    // Never expose signed URLs from URLSession NSError descriptions.
-                    items[index].message = error is URLError ? "网络中断，原件与已完成分片已保留，请重试。" : error.localizedDescription
+                    // Avoid exposing signed URLs carried by network errors.
+                    if error is URLError {
+                        items[index].message = work == .preparation
+                            ? "读取原件时网络中断，请重试。"
+                            : "网络中断，原件与已完成分片已保留，请重试。"
+                    } else {
+                        items[index].message = error.localizedDescription
+                    }
                 }
                 if let http = error as? UploadHTTPError, !http.isOSS, http.status == 409,
                    http.detail?.contains("相同原件已有未完成上传") == true { noteDuplicate(items[index].name) }
@@ -536,10 +471,124 @@ import Photos
                 requeue(at: index)
                 do { try persist() } catch { return }
             }
-            activeID = nil
-            activeService = nil
-            preparation = nil
-            transfer = nil
         }
+    }
+
+    private func prepareItem(at index: Int, store: UploadStore) async throws {
+        let started = Date()
+        let id = items[index].id
+        items[index].phase = .preparing
+        try persist()
+        preparation = Preparation(itemID: id, bytesRead: 0, bytesPerSecond: 0, sampledAt: started, startedAt: started)
+        let source = items[index]
+        let extraction = Task.detached(priority: .utility) { [prepareOriginals] in
+            try await prepareOriginals(source, store) { [weak self] bytes, total, message in
+                let sampledAt = Date()
+                Task { @MainActor in
+                    guard let self, let previous = self.preparation, previous.itemID == id, previous.startedAt == started,
+                          self.items[index].phase == .preparing, sampledAt >= previous.sampledAt else { return }
+                    if self.items[index].sourceByteCount != total { self.items[index].sourceByteCount = total }
+                    if self.items[index].message != message { self.items[index].message = message }
+                    let elapsed = max(0.25, sampledAt.timeIntervalSince(started))
+                    self.preparation = Preparation(itemID: id, bytesRead: bytes, bytesPerSecond: Double(bytes) / elapsed,
+                                                   sampledAt: sampledAt, startedAt: started)
+                }
+            }
+        }
+        let prepared = try await withTaskCancellationHandler { try await extraction.value } onCancel: { extraction.cancel() }
+        try Task.checkCancellation()
+        items[index] = prepared
+        try persist()
+    }
+
+    private func uploadItem(at index: Int, session: NativeSession, store: UploadStore) async throws {
+        let id = items[index].id
+        uploadGroup.insert(id)
+        if let backgroundTransport, !recoveredTransfersCleared, !inBackground {
+            // Use server status when restarting a queue after process termination.
+            await backgroundTransport.cancelRecoveredTransfers()
+            recoveredTransfersCleared = true
+            try Task.checkCancellation()
+        }
+        let service = serviceFactory(session, items[index].ownerID, backgroundTransport)
+        activeService = service
+        service.setBackground(preparingForBackground && !hasContinuedExecution)
+        service.onBackgroundWake = { [weak self] in self?.beginBackgroundExecution() }
+        service.onPartProgress = { [weak self] bytes in
+            guard let self, self.activeIDs[.upload] == id, self.items[index].phase == .uploading else { return }
+            guard let bytes else {
+                self.uploadSpeed = UploadSpeed()
+                self.transfer = nil
+                return
+            }
+            let previous = self.transfer?.inFlightBytes ?? 0
+            guard bytes >= previous else { return }
+            self.uploadSpeed.record(bytes - previous)
+            self.transfer = Transfer(itemID: id, inFlightBytes: bytes)
+        }
+        items[index].phase = .uploading
+        items[index].message = "正在核对原件与上传任务…"
+        try persist()
+        // Rehash disk bytes before every resume; a corrupted cache must never masquerade as an original.
+        for resource in items[index].resources where !resource.complete {
+            let url = try store.file(resource, itemID: id)
+            let hashing = Task.detached(priority: .utility) { try FileIntegrity.fingerprint(url) { try Task.checkCancellation() } }
+            let hash = try await withTaskCancellationHandler { try await hashing.value } onCancel: { hashing.cancel() }
+            guard hash.sha256 == resource.sha256 && hash.crc64 == resource.crc64 && hash.size == resource.size else {
+                throw UploadFailure(message: "本机原件校验不符，未上传；请取消后重新从相册选择。")
+            }
+        }
+        try Task.checkCancellation()
+        if items[index].mediaID == nil {
+            // Pending items from earlier releases can use this default before their first request.
+            // An idempotent retry must send exactly the payload already persisted.
+            if !items[index].requestStarted && items[index].archiveDate == nil {
+                items[index].archiveDate = items[index].albumArchiveDay()
+            }
+            items[index].requestStarted = true
+            let body = try items[index].body()
+            try persist() // The UUID and exact payload must survive a lost create response.
+            let creation = try await MultipartUploader.retry { try await service.create(body: body, key: id) }
+            if creation.duplicate != true {
+                guard creation.tasks.count == items[index].resources.count else { throw UploadFailure(message: "服务端返回的资源任务不完整。") }
+                for r in items[index].resources.indices {
+                    let resource = items[index].resources[r]
+                    guard let task = creation.tasks.first(where: { $0.file_role == resource.role }), task.sha256 == resource.sha256, task.file_size == resource.size else { throw UploadFailure(message: "服务端资源任务不匹配。") }
+                    items[index].resources[r].task = task
+                }
+            }
+            items[index].mediaID = creation.media_id
+            items[index].duplicate = creation.duplicate == true
+            try persist()
+        }
+        if !items[index].duplicate {
+            for r in items[index].resources.indices {
+                try Task.checkCancellation()
+                let resource = items[index].resources[r]
+                if resource.complete { continue }
+                items[index].message = items[index].mediaType == "live_photo" ? "正在上传实况原件" : "正在上传原件"
+                try await MultipartUploader.upload(resource, file: store.file(resource, itemID: id), service: service) { bytes, complete in
+                    self.items[index].resources[r].uploadedBytes = bytes
+                    self.items[index].resources[r].complete = complete
+                    self.transfer = nil
+                    if bytes == resource.size && !complete {
+                        self.items[index].message = "分片已传完，等待服务端完整性校验…"
+                    } else if self.inBackground && self.hasContinuedExecution {
+                        self.items[index].message = "正在后台上传原件"
+                    }
+                    try self.persist()
+                }
+            }
+            guard items[index].resources.allSatisfy(\.complete) else { throw UploadFailure(message: "仍有未通过完整性校验的资源。") }
+        }
+        session.uploadCompleted()
+        // A successful server completion cannot be undone by cancelling the local UI.
+        if items[index].phase != .cancelled {
+            items[index].phase = items[index].duplicate ? .skipped : .complete
+            items[index].message = items[index].duplicate ? "重复原件已跳过，没有再次上传；沿用原记录并合并所选人物关联。" : "全部资源已通过服务端校验，可返回时间线查看。"
+        }
+        try persist()
+        if items[index].duplicate { noteDuplicate(items[index].name) }
+        try? store.removeFiles(id)
     }
 }
