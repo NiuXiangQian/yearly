@@ -164,6 +164,16 @@ import SwiftUI
     }
 }
 
+extension UploadItem {
+    var mediaTypeIndicator: (title: String, symbol: String)? {
+        switch mediaType {
+        case "live_photo": return ("实况照片", "livephoto")
+        case "video": return ("视频", "video")
+        default: return nil
+        }
+    }
+}
+
 struct UploadTaskThumbnail: View {
     let item: UploadItem
     let queue: UploadQueue
@@ -173,11 +183,12 @@ struct UploadTaskThumbnail: View {
     @State private var image: UIImage?
 
     var body: some View {
+        let indicator = item.mediaTypeIndicator
         Group {
             if let image {
                 Image(uiImage: image).resizable().scaledToFill()
             } else {
-                Image(systemName: item.mediaType == "video" ? "video" : item.mediaType == "live_photo" ? "livephoto" : "photo")
+                Image(systemName: indicator?.symbol ?? "photo")
                     .font(.system(size: 16))
                     .foregroundStyle(NativeTheme.secondaryText)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -186,6 +197,16 @@ struct UploadTaskThumbnail: View {
         }
         .frame(width: side, height: side)
         .clipShape(RoundedRectangle(cornerRadius: 6))
+        .overlay(alignment: .bottomTrailing) {
+            if image != nil, let indicator {
+                Image(systemName: indicator.symbol)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 16, height: 16)
+                    .background(.black.opacity(0.65), in: Circle())
+                    .padding(2)
+            }
+        }
         .accessibilityHidden(true)
         .task(id: "\(item.id)|\(item.isTerminal)|\(item.resources.first?.sha256 ?? "")") {
             let result = await UploadPreviewSource(item: item, queue: queue, session: session).thumbnail(pixels: side * displayScale)

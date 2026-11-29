@@ -502,6 +502,7 @@ struct NativeUploadView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("预览 \(item.name)")
+                .accessibilityValue(item.mediaTypeIndicator?.title ?? "")
                 Button {
                     withAnimation(reduceMotion ? nil : NativeMotion.spring) {
                         expandedTaskID = expanded ? nil : item.id
@@ -563,10 +564,8 @@ struct NativeUploadView: View {
     @ViewBuilder private func taskDetails(_ item: UploadItem, progress: ByteProgress?) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(item.name).font(.subheadline.weight(.semibold))
-            if item.mediaType == "live_photo" {
-                Label("实况照片", systemImage: "livephoto").font(.caption)
-            } else if item.mediaType == "video" {
-                Label("视频", systemImage: "video").font(.caption)
+            if let indicator = item.mediaTypeIndicator {
+                Label(indicator.title, systemImage: indicator.symbol).font(.caption)
             }
             let size = item.resources.isEmpty ? item.sourceByteCount : item.size
             Text(size.map(bytesLabel) ?? "大小：待读取").font(.caption)
