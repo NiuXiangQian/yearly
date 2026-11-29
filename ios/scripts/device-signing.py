@@ -16,6 +16,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
+from uuid import uuid4
 import zipfile
 
 
@@ -196,6 +197,14 @@ def validate_p12(path, fingerprint):
         raise SigningError('.p12 必须包含指定的开发证书及其单个受密码保护的私钥。')
 
 
+def write_profiles_zip(path, profiles, build=None):
+    with zipfile.ZipFile(path, 'w') as archive:
+        for target, profile in profiles.items():
+            archive.writestr(f'{target}.mobileprovision', profile.data)
+        if build is not None:
+            archive.writestr('build.json', json.dumps(build, indent=2) + '\n')
+
+
 def publish(settings, profiles, p12, work):
     if p12:
         key = work / 'identity.p12'
@@ -208,9 +217,7 @@ def publish(settings, profiles, p12, work):
             if oss_read(settings, 'identity.p12') != key.read_bytes():
                 raise
     path = work / 'profiles.zip'
-    with zipfile.ZipFile(path, 'w') as archive:
-        for target, profile in profiles.items():
-            archive.writestr(f'{target}.mobileprovision', profile.data)
+    write_profiles_zip(path, profiles)
     oss_publish(settings, 'profiles.zip', path)
     print(f'已发布描述文件：{oss_object(settings, "profiles.zip")}', flush=True)
 
@@ -235,6 +242,9 @@ def build_device(destination, settings, profiles, fingerprint, work):
     configuration = os.environ.get('YEARLY_DEVICE_CONFIGURATION', 'Debug')
     if configuration not in ('Debug', 'Release'):
         raise SigningError('YEARLY_DEVICE_CONFIGURATION 仅支持 Debug 或 Release。')
+    git = ['git', '-C', str(IOS_ROOT.parent)]
+    commit = subprocess.check_output([*git, 'rev-parse', 'HEAD'], text=True).strip()
+    dirty = bool(subprocess.check_output([*git, 'status', '--porcelain'], text=True).strip())
     BUILD_ROOT.mkdir(parents=True, exist_ok=True)
     command = ['xcodebuild', '-project', str(IOS_ROOT / 'Yearly.xcodeproj'), '-scheme', 'Yearly',
                '-configuration', configuration, '-destination', f'id={destination}',
@@ -262,9 +272,32 @@ def build_device(destination, settings, profiles, fingerprint, work):
             subprocess.run([CODESIGN, '--force', '--sign', fingerprint, '--timestamp=none', '--generate-entitlement-der',
                             '--entitlements', str(path), str(bundle)], check=True)
         subprocess.run([CODESIGN, '--verify', '--deep', '--strict', str(app)], check=True)
+        info = plistlib.loads((app / 'Info.plist').read_bytes())
+        now = datetime.now(timezone.utc)
+        build = {
+            'created_at': now.isoformat(timespec='seconds'),
+            'git_commit': commit,
+            'working_tree_dirty': dirty,
+            'configuration': configuration,
+            'bundle_id': info['CFBundleIdentifier'],
+            'version': info['CFBundleShortVersionString'],
+            'build_number': info['CFBundleVersion'],
+            'destination': destination,
+            'certificate_sha1': fingerprint,
+            'identity': oss_object(settings, 'identity.p12'),
+            'profiles': {
+                target: {'uuid': profile.uuid, 'expires_at': profile.expires.isoformat()}
+                for target, profile in profiles.items()
+            },
+        }
+        path = work / 'build-signing.zip'
+        write_profiles_zip(path, profiles, build)
+        name = f'builds/{now:%Y%m%dT%H%M%SZ}-{uuid4().hex}.zip'
+        oss_publish(settings, name, path, immutable=True)
     except BaseException:
         shutil.rmtree(products, ignore_errors=True)
         raise
+    print(f'签名记录已上传：{oss_object(settings, name)}', flush=True)
     print(f'Built: {app}', flush=True)
 
 
@@ -287,7 +320,7 @@ def main():
                 os.link(file.name, args.destination)
             print(f'已下载 .p12：{args.destination}', flush=True)
             return 0
-        if args.command == 'publish':
+        if args.command in ('device', 'publish'):
             oss_object(settings, 'profiles.zip')
         identities = installed_identities(settings)
         sources = shared_profiles(settings) if settings.oss_prefix and args.command != 'publish' else local_profiles()

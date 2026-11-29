@@ -12,7 +12,7 @@ Usage: ./scripts/ios.sh verify | test-large | build | device | archive | export
   verify   Check Swift sources, upload mocks, origin policy and project metadata (macOS CLI tools).
   test-large  Run synthetic 1 GiB streaming and multipart tests; no network or OSS.
   build    Build unsigned Debug and Release for iOS Simulator (full Xcode required).
-  device   Build for your connected iPhone and sign with the verified local or shared profiles.
+  device   Build for your connected iPhone using shared OSS profiles and upload its signing record.
   archive  Create a signed archive for App Store Connect; no upload.
   export   Export an existing archive as an App Store IPA; no upload.
 
@@ -22,7 +22,7 @@ archive requires environment variables:
 Optional: YEARLY_VERSION (default 1.0), YEARLY_BUILD_NUMBER (default 1).
 export requires YEARLY_TEAM_ID and the archive created above.
 Use Xcode Organizer to validate the archive and upload after reviewing it.
-device requires YEARLY_DEVICE_ID and a configured YEARLY_TEAM_ID. See ios/README.md for shared OSS signing.
+device requires YEARLY_DEVICE_ID and the shared OSS signing configuration. See ios/README.md.
 signing-check verifies the identity and all three device profiles.
 signing-publish uploads the validated device profiles and optionally a password-protected .p12.
 signing-fetch-key downloads the shared .p12 for one-time import into Keychain.

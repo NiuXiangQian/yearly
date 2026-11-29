@@ -1,7 +1,9 @@
+from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
 import hashlib
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import plistlib
@@ -48,7 +50,7 @@ def decode_profile(command, *, input, **kwargs):
 
 
 class DeviceSigningTests(unittest.TestCase):
-    settings = signing.Settings(TEAM, BUNDLE, DEVICES, FINGERPRINT, '', 'yearly-ios-signing')
+    settings = signing.Settings(TEAM, BUNDLE, DEVICES, FINGERPRINT, 'oss://private/ios-signing', 'yearly-ios-signing')
 
     def test_newer_profile_for_one_phone_or_other_certificate_does_not_replace_shared_set(self):
         sources = [profile(target, 3) for target in signing.TARGETS]
@@ -81,16 +83,15 @@ class DeviceSigningTests(unittest.TestCase):
                 signing.shared_profiles(self.settings)
 
     def test_oss_download_reads_binary_file_instead_of_cli_output(self):
-        settings = signing.Settings(TEAM, BUNDLE, DEVICES, FINGERPRINT, 'oss://private/ios-signing', 'yearly-ios-signing')
         data = b'\x00\x01\xff'
 
         def download(command, *, check):
-            self.assertEqual(command[:3], ['ossutil', 'cp', signing.oss_object(settings, 'identity.p12')])
+            self.assertEqual(command[:3], ['ossutil', 'cp', signing.oss_object(self.settings, 'identity.p12')])
             Path(command[3]).write_bytes(data)
             return subprocess.CompletedProcess(command, 0, stdout=b'0.1(s) elapsed\n')
 
         with patch.object(signing.subprocess, 'run', side_effect=download):
-            self.assertEqual(signing.oss_read(settings, 'identity.p12'), data)
+            self.assertEqual(signing.oss_read(self.settings, 'identity.p12'), data)
 
     def test_revoked_identity_is_never_selected(self):
         output = f'  1) {FINGERPRINT} "Apple Development: test" (CSSMERR_TP_CERT_REVOKED)\n'
@@ -104,27 +105,40 @@ class DeviceSigningTests(unittest.TestCase):
             _, profiles = signing.select_profiles(
                 self.settings, {FINGERPRINT}, [profile(target, 3) for target in signing.TARGETS],
             )
-        for build_status in (0, 65):
-            with self.subTest(build_status=build_status), tempfile.TemporaryDirectory() as directory:
+        for build_status, upload_status in ((0, 0), (65, 0), (0, 1)):
+            with self.subTest(build_status=build_status, upload_status=upload_status), tempfile.TemporaryDirectory() as directory:
                 commands = []
 
                 def run(command, *, check):
                     commands.append(command)
+                    if command[0] == 'ossutil' and upload_status:
+                        raise subprocess.CalledProcessError(upload_status, command)
                     if command[0] != 'xcodebuild':
                         return
                     if build_status:
                         raise subprocess.CalledProcessError(build_status, command)
                     derived_data = Path(command[command.index('-derivedDataPath') + 1])
-                    products = derived_data / 'Build/Products/Debug-iphoneos'
+                    app = derived_data / 'Build/Products/Debug-iphoneos/Yearly.app'
                     for target in ('YearlyShare', 'YearlyAction'):
-                        (Path(products) / 'Yearly.app/PlugIns' / f'{target}.appex').mkdir(parents=True)
+                        (app / 'PlugIns' / f'{target}.appex').mkdir(parents=True)
+                    (app / 'Info.plist').write_bytes(plistlib.dumps({
+                        'CFBundleIdentifier': BUNDLE,
+                        'CFBundleShortVersionString': '1.2',
+                        'CFBundleVersion': '345',
+                    }))
 
                 root = Path(directory)
-                with patch.object(signing, 'BUILD_ROOT', root), patch.object(signing.subprocess, 'run', side_effect=run), \
-                        patch.dict(os.environ, {'YEARLY_DEVICE_CONFIGURATION': 'Debug'}):
-                    if build_status:
+                stdout = io.StringIO()
+                with (patch.object(signing, 'BUILD_ROOT', root),
+                      patch.object(signing.subprocess, 'run', side_effect=run),
+                      patch.object(signing.subprocess, 'check_output', side_effect=['a' * 40 + '\n', '']),
+                      patch.dict(os.environ, {'YEARLY_DEVICE_CONFIGURATION': 'Debug'}),
+                      redirect_stdout(stdout)):
+                    if build_status or upload_status:
                         with self.assertRaises(subprocess.CalledProcessError):
                             signing.build_device('DEVICE-A', self.settings, profiles, FINGERPRINT, root)
+                        self.assertNotIn('Built:', stdout.getvalue())
+                        self.assertEqual(list(root.glob('Debug-*')), [])
                     else:
                         signing.build_device('DEVICE-A', self.settings, profiles, FINGERPRINT, root)
 
@@ -138,6 +152,15 @@ class DeviceSigningTests(unittest.TestCase):
                 if build_status:
                     self.assertEqual(len(commands), 1)
                     continue
+                verify, upload = commands[-2:]
+                self.assertEqual(verify[1:4], ['--verify', '--deep', '--strict'])
+                self.assertEqual(upload[:3], ['ossutil', 'api', 'put-object'])
+                key = upload[upload.index('--key') + 1]
+                self.assertRegex(key, rf'ios-signing/{TEAM}/{BUNDLE}/{FINGERPRINT}/builds/.+\.zip$')
+                self.assertEqual(upload[upload.index('--object-acl') + 1], 'private')
+                self.assertEqual(upload[upload.index('--forbid-overwrite') + 1], 'true')
+                if upload_status:
+                    continue
                 signs = commands[1:4]
                 self.assertEqual([Path(cmd[-1]).name for cmd in signs], ['YearlyShare.appex', 'YearlyAction.appex', 'Yearly.app'])
                 for cmd, target in zip(signs, ('YearlyShare', 'YearlyAction', 'Yearly')):
@@ -145,7 +168,19 @@ class DeviceSigningTests(unittest.TestCase):
                     self.assertEqual((Path(cmd[-1]) / 'embedded.mobileprovision').read_bytes(), profiles[target].data)
                     entitlements = plistlib.loads(Path(cmd[cmd.index('--entitlements') + 1]).read_bytes())
                     self.assertEqual(entitlements['keychain-access-groups'], [f'{TEAM}.{BUNDLE}'])
-                self.assertEqual(commands[-1][1:4], ['--verify', '--deep', '--strict'])
+                path = upload[upload.index('--body') + 1].removeprefix('file://')
+                with zipfile.ZipFile(path) as archive:
+                    self.assertCountEqual(archive.namelist(), ['build.json', *(f'{t}.mobileprovision' for t in profiles)])
+                    for target, selected in profiles.items():
+                        self.assertEqual(archive.read(f'{target}.mobileprovision'), selected.data)
+                    build = json.loads(archive.read('build.json'))
+                    self.assertEqual(build['git_commit'], 'a' * 40)
+                    self.assertEqual(build['build_number'], '345')
+                    self.assertEqual(build['destination'], 'DEVICE-A')
+                    self.assertEqual(build['certificate_sha1'], FINGERPRINT)
+                    self.assertEqual(build['identity'], signing.oss_object(self.settings, 'identity.p12'))
+                    self.assertEqual(build['profiles']['YearlyAction']['uuid'], profiles['YearlyAction'].uuid)
+                self.assertIn('Built:', stdout.getvalue())
 
 
 if __name__ == '__main__':
