@@ -1,52 +1,151 @@
+from datetime import datetime, timedelta, timezone
+import hashlib
+import importlib.util
+import io
 import os
+from pathlib import Path
+import plistlib
 import subprocess
 import tempfile
 import unittest
-from pathlib import Path
+from unittest.mock import patch
+import zipfile
+
+
+spec = importlib.util.spec_from_file_location(
+    'device_signing', Path(__file__).resolve().parents[1] / 'scripts/device-signing.py',
+)
+signing = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(signing)
+
+TEAM = 'TESTTEAM'
+BUNDLE = 'test.yearly.app'
+DEVICES = frozenset({'DEVICE-A', 'DEVICE-B'})
+CERTIFICATE = b'primary development certificate'
+FINGERPRINT = hashlib.sha1(CERTIFICATE).hexdigest().upper()
+OTHER_CERTIFICATE = b'different Mac development certificate'
+OTHER_FINGERPRINT = hashlib.sha1(OTHER_CERTIFICATE).hexdigest().upper()
+
+
+def profile(target, days, devices=DEVICES, certificate=CERTIFICATE):
+    return plistlib.dumps({
+        'UUID': f'{target}-{days}-{len(devices)}',
+        'ExpirationDate': datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(days=days),
+        'TeamIdentifier': [TEAM],
+        'ProvisionedDevices': sorted(devices),
+        'DeveloperCertificates': [certificate],
+        'Entitlements': {
+            'application-identifier': f'{TEAM}.{BUNDLE}{signing.TARGETS[target]}',
+            'com.apple.developer.team-identifier': TEAM,
+            'get-task-allow': True,
+            'keychain-access-groups': [f'{TEAM}.*'],
+        },
+    })
+
+
+def decode_profile(command, *, input, **kwargs):
+    return subprocess.CompletedProcess(command, 0, stdout=input)
 
 
 class DeviceSigningTests(unittest.TestCase):
-    def test_existing_signing_and_failure_never_enable_portal_updates(self):
-        script = Path(__file__).resolve().parents[2] / 'scripts/ios.sh'
+    settings = signing.Settings(TEAM, BUNDLE, DEVICES, FINGERPRINT, '', 'yearly-ios-signing')
+
+    def test_newer_profile_for_one_phone_or_other_certificate_does_not_replace_shared_set(self):
+        sources = [profile(target, 3) for target in signing.TARGETS]
+        sources += [profile('Yearly', 6, {'DEVICE-A'}), profile('YearlyShare', 6, certificate=OTHER_CERTIFICATE)]
+        sources += [profile('YearlyAction', -1)]
+        with patch.object(signing.subprocess, 'run', side_effect=decode_profile):
+            fingerprint, profiles = signing.select_profiles(self.settings, {FINGERPRINT, OTHER_FINGERPRINT}, sources)
+        self.assertEqual(fingerprint, FINGERPRINT)
+        self.assertEqual({p.uuid for p in profiles.values()}, {f'{target}-3-2' for target in signing.TARGETS})
+
+    def test_incomplete_shared_set_fails_before_build(self):
+        sources = [profile('Yearly', 3), profile('YearlyShare', 3), profile('YearlyAction', 5, {'DEVICE-B'})]
+        with patch.object(signing.subprocess, 'run', side_effect=decode_profile):
+            with self.assertRaises(signing.SigningError):
+                signing.select_profiles(self.settings, {FINGERPRINT}, sources)
+
+    def test_oss_profiles_are_read_as_one_complete_object(self):
+        packet = io.BytesIO()
+        sources = {target: profile(target, 3) for target in signing.TARGETS}
+        with zipfile.ZipFile(packet, 'w') as archive:
+            for target, data in sources.items():
+                archive.writestr(f'{target}.mobileprovision', data)
+        with patch.object(signing, 'oss_read', return_value=packet.getvalue()) as read:
+            self.assertCountEqual(signing.shared_profiles(self.settings), sources.values())
+            read.assert_called_once_with(self.settings, 'profiles.zip')
+        with zipfile.ZipFile(packet, 'a') as archive:
+            archive.writestr('identity.p12', b'not a profile')
+        with patch.object(signing, 'oss_read', return_value=packet.getvalue()):
+            with self.assertRaises(signing.SigningError):
+                signing.shared_profiles(self.settings)
+
+    def test_oss_download_reads_binary_file_instead_of_cli_output(self):
+        settings = signing.Settings(TEAM, BUNDLE, DEVICES, FINGERPRINT, 'oss://private/ios-signing', 'yearly-ios-signing')
+        data = b'\x00\x01\xff'
+
+        def download(command, *, check):
+            self.assertEqual(command[:3], ['ossutil', 'cp', signing.oss_object(settings, 'identity.p12')])
+            Path(command[3]).write_bytes(data)
+            return subprocess.CompletedProcess(command, 0, stdout=b'0.1(s) elapsed\n')
+
+        with patch.object(signing.subprocess, 'run', side_effect=download):
+            self.assertEqual(signing.oss_read(settings, 'identity.p12'), data)
+
+    def test_revoked_identity_is_never_selected(self):
+        output = f'  1) {FINGERPRINT} "Apple Development: test" (CSSMERR_TP_CERT_REVOKED)\n'
+        output += f'  2) {OTHER_FINGERPRINT} "Apple Development: other"\n'
+        with patch.object(signing.subprocess, 'check_output', return_value=output):
+            with self.assertRaises(signing.SigningError):
+                signing.installed_identities(self.settings)
+
+    def test_build_signs_all_bundles_with_one_certificate_and_never_changes_portal_signing(self):
+        with patch.object(signing.subprocess, 'run', side_effect=decode_profile):
+            _, profiles = signing.select_profiles(
+                self.settings, {FINGERPRINT}, [profile(target, 3) for target in signing.TARGETS],
+            )
         for build_status in (0, 65):
             with self.subTest(build_status=build_status), tempfile.TemporaryDirectory() as directory:
+                commands = []
+
+                def run(command, *, check):
+                    commands.append(command)
+                    if command[0] != 'xcodebuild':
+                        return
+                    if build_status:
+                        raise subprocess.CalledProcessError(build_status, command)
+                    derived_data = Path(command[command.index('-derivedDataPath') + 1])
+                    products = derived_data / 'Build/Products/Debug-iphoneos'
+                    for target in ('YearlyShare', 'YearlyAction'):
+                        (Path(products) / 'Yearly.app/PlugIns' / f'{target}.appex').mkdir(parents=True)
+
                 root = Path(directory)
-                xcrun = root / 'xcrun'
-                xcrun.write_text('#!/bin/sh\nexit 0\n')
-                xcrun.chmod(0o755)
-                xcodebuild = root / 'xcodebuild'
-                xcodebuild.write_text(
-                    '#!/bin/sh\n'
-                    'echo invocation >> "$YEARLY_TEST_CALLS"\n'
-                    'printf "%s\\n" "$@" >> "$YEARLY_TEST_ARGS"\n'
-                    'exit "$YEARLY_TEST_BUILD_STATUS"\n'
-                )
-                xcodebuild.chmod(0o755)
-                arguments_file = root / 'arguments'
-                calls_file = root / 'calls'
-                environment = {
-                    **os.environ,
-                    'PATH': str(root) + os.pathsep + os.environ.get('PATH', ''),
-                    'YEARLY_TEAM_ID': 'TESTTEAM',
-                    'YEARLY_DEVICE_ID': 'test-device',
-                    'YEARLY_BUNDLE_ID': 'test.yearly.app',
-                    'YEARLY_TEST_ARGS': str(arguments_file),
-                    'YEARLY_TEST_CALLS': str(calls_file),
-                    'YEARLY_TEST_BUILD_STATUS': str(build_status),
-                }
-                result = subprocess.run(
-                    ['/bin/bash', str(script), 'device'], env=environment,
-                    capture_output=True, text=True, timeout=10,
-                )
-                arguments = arguments_file.read_text().splitlines()
-                self.assertEqual(result.returncode, build_status, result.stderr)
-                self.assertEqual(calls_file.read_text().splitlines(), ['invocation'])
-                self.assertNotIn('-allowProvisioningUpdates', arguments)
-                self.assertNotIn('-allowProvisioningDeviceRegistration', arguments)
-                self.assertIn('DEVELOPMENT_TEAM=TESTTEAM', arguments)
-                self.assertIn('YEARLY_APP_BUNDLE_ID=test.yearly.app', arguments)
-                self.assertEqual(arguments[arguments.index('-destination') + 1], 'id=test-device')
-                self.assertEqual('Built:' in result.stdout, build_status == 0)
+                with patch.object(signing, 'BUILD_ROOT', root), patch.object(signing.subprocess, 'run', side_effect=run), \
+                        patch.dict(os.environ, {'YEARLY_DEVICE_CONFIGURATION': 'Debug'}):
+                    if build_status:
+                        with self.assertRaises(subprocess.CalledProcessError):
+                            signing.build_device('DEVICE-A', self.settings, profiles, FINGERPRINT, root)
+                    else:
+                        signing.build_device('DEVICE-A', self.settings, profiles, FINGERPRINT, root)
+
+                build = commands[0]
+                self.assertIn('CODE_SIGNING_ALLOWED=NO', build)
+                self.assertIn(f'DEVELOPMENT_TEAM={TEAM}', build)
+                self.assertIn(f'YEARLY_APP_BUNDLE_ID={BUNDLE}', build)
+                self.assertEqual(build[build.index('-destination') + 1], 'id=DEVICE-A')
+                self.assertNotIn('-allowProvisioningUpdates', build)
+                self.assertNotIn('-allowProvisioningDeviceRegistration', build)
+                if build_status:
+                    self.assertEqual(len(commands), 1)
+                    continue
+                signs = commands[1:4]
+                self.assertEqual([Path(cmd[-1]).name for cmd in signs], ['YearlyShare.appex', 'YearlyAction.appex', 'Yearly.app'])
+                for cmd, target in zip(signs, ('YearlyShare', 'YearlyAction', 'Yearly')):
+                    self.assertEqual(cmd[cmd.index('--sign') + 1], FINGERPRINT)
+                    self.assertEqual((Path(cmd[-1]) / 'embedded.mobileprovision').read_bytes(), profiles[target].data)
+                    entitlements = plistlib.loads(Path(cmd[cmd.index('--entitlements') + 1]).read_bytes())
+                    self.assertEqual(entitlements['keychain-access-groups'], [f'{TEAM}.{BUNDLE}'])
+                self.assertEqual(commands[-1][1:4], ['--verify', '--deep', '--strict'])
 
 
 if __name__ == '__main__':

@@ -27,11 +27,11 @@
 4. 先保留 `family.yearly.app`。如果该标识不能由你的 Team 注册，将 target 的 Debug/Release Bundle Identifier 改为自己的唯一反向域名，例如 `me.yourname.yearly`。之后保持 Team 和 Bundle Identifier 稳定，以便覆盖安装、保留缓存。不要提交个人签名文件。更换 Bundle Identifier 会成为另一个 App，旧任务不会自动迁移。
 5. 用数据线连接 iPhone，在设备上选择“信任此电脑”。按系统提示启用“设置 → 隐私与安全性 → 开发者模式”，必要时重启。在 Xcode 选择这台 iPhone，点击 **Run（⌘R）**。
 6. 如系统要求信任开发者，在“设置 → 通用 → VPN 与设备管理”中信任相应 Apple 账号。首次运行输入可访问且证书有效的家庭站点 **HTTPS 地址**，例如 `https://example.com/yearly/`，在原生登录页输入家庭账号、密码和图片验证码。
-7. 免费 Personal Team 的 provisioning profile **从签发起 7 天有效**。临近到期或 App 无法打开时，再连接 iPhone，用同一 Team、同一 Bundle Identifier 在 Xcode **Run**，重新签名并覆盖安装。不要先删除 App，否则本机未完成上传缓存会丢失。不存在永久免续签保证。
+7. 免费 Personal Team 的 provisioning profile **从签发起 7 天有效**。多台 Mac 请按下面的共用签名流程续签。覆盖安装原 Bundle Identifier 可保留登录和未完成上传。
 
 Apple 官方依据：[Personal Team 与 7 天有效期](https://developer.apple.com/help/account/basics/about-your-developer-account)、[连接设备并运行](https://help.apple.com/xcode/mac/current/en.lproj/dev5a825a1ca.html)。免费账号还受 Apple 当时的 App/设备额度限制，Xcode 会显示具体错误。
 
-多台手机可以使用同一张有效开发证书，描述文件需包含对应设备。日常使用下面的脚本复用本地证书和描述文件。`device`、`archive`、`export` 均关闭自动联网更新签名，签名材料缺失、失效或未覆盖设备时构建会报错退出。首次配置和续签需单独在 Xcode 处理，优先复用仍有效的证书。吊销证书会使关联描述文件失效，可能导致其他手机上的旧包无法启动，换证前需检查所有受影响设备。
+日常使用下面的脚本复用本地或 OSS 描述文件与钥匙串里的开发证书。`device` 会先检查全部目标设备和开发证书的有效性，随后编译并用选定的证书签名。首次配置和续签由一台指定 Mac 在 Xcode 处理。吊销证书会使关联描述文件失效，可能导致其他手机上的旧包无法启动。
 
 不启用 Push Notifications、App Groups、iCloud Container、Background Processing 等能力。访问用户 iCloud 照片由 Photos 框架与系统照片账户完成，不需要 App 的 iCloud entitlement。没有 AltStore 前置条件。
 
@@ -49,14 +49,37 @@ export YEARLY_TEAM_ID='Xcode显示的PersonalTeamID'
 export YEARLY_DEVICE_ID='Xcode设备窗口显示的设备标识'
 ./scripts/ios.sh device
 
-# Xcode 15+ 可用 devicectl 安装上一步构建产物，或直接在 Xcode 点击 Run
-xcrun devicectl device install app --device "$YEARLY_DEVICE_ID" \
-  .local/ios/Device/Build/Products/Debug-iphoneos/Yearly.app
+# 使用上一步 Built: 输出的 App 路径覆盖安装
+xcrun devicectl device install app --device "$YEARLY_DEVICE_ID" '<Built 输出的完整路径>'
+xcrun devicectl device process launch --device "$YEARLY_DEVICE_ID" family.yearly.app
 ```
 
 模拟器的无签名构建仅用于编译检查；运行原生登录和 Keychain 时，应在 Xcode 选择 Team 后正常 Run，或用 `xcodebuild DEVELOPMENT_TEAM=你的TeamID` 默认签名构建。无签名 App 缺少 Keychain 身份会显示安全登录状态读取失败，不能通过改存普通文件绕过。本轮已使用带身份的模拟器构建确认登录页和站点验证码正常显示。
 
 `YEARLY_BUNDLE_ID` 可选，默认为 `family.yearly.app`。站点可在 App 内配置，个人安装无需填写发行隐私/支持 URL。原有 `archive` / `export` 是可选的付费商店发行工具，保留供历史流程使用；它们不是编译、安装、运行、续签的前提，也不代表应用已具备上架条件。
+
+## 两台 Mac 共用真机签名
+
+两台 Mac 的钥匙串导入同一份 Apple Development `.p12`，每次运行 `device` 从私有 OSS 读取同一份描述文件包。`profiles.zip` 包含主 App、分享扩展和操作扩展的三个描述文件，三个文件都要覆盖两台 iPhone。日常构建只读 OSS。签名 Mac 续签后主动发布，其他 Mac 下次构建自动取到新的描述文件。
+
+1. 在两台 Mac 安装 ossutil 2.x，使用名为 `yearly-ios-signing` 的 profile（`ossutil config --profile yearly-ios-signing`）。可以沿用部署配置里的现有私有 OSS bucket，使用独立的签名前缀。签名 Mac 需要读写该前缀，另一台只需要读权限。凭据保存在本机 ossutil 配置中。[ossutil 2.x 安装说明](https://help.aliyun.com/zh/oss/developer-reference/ossutil-overview/)
+2. 在两台 Mac 的 `~/.config/yearly/ios-signing.json` 写入同一配置。设备用 `xcrun xctrace list devices` 或 Xcode 的硬件 UDID，证书用 `security find-identity -v -p codesigning` 显示的指纹。环境变量可覆盖对应配置。
+
+   ```json
+   {
+     "YEARLY_TEAM_ID": "YOURTEAMID",
+     "YEARLY_BUNDLE_ID": "family.yearly.app",
+     "YEARLY_SIGNING_DEVICES": "第一台硬件UDID,第二台硬件UDID",
+     "YEARLY_SIGNING_SHA1": "有效开发证书的40位SHA1指纹",
+     "YEARLY_SIGNING_OSS_PREFIX": "oss://your-private-bucket/ios-signing"
+   }
+   ```
+
+3. 在已有证书和两个设备完整描述文件的签名 Mac，从 Xcode → Settings → Accounts → Manage Certificates 导出该证书的 `.p12`，用随机生成的至少 24 位密码保护，在密码管理器里保存密码。执行 `./scripts/ios.sh signing-publish /安全路径/Yearly.p12` 首次发布。两个 OSS 对象都开启服务端加密，`.p12` 的密码通过独立渠道传给另一台 Mac。
+4. 在另一台 Mac 执行 `./scripts/ios.sh signing-fetch-key "$HOME/Downloads/Yearly.p12"`，双击下载的文件并输入密码，将证书和私钥导入登录钥匙串。两台分别执行 `./scripts/ios.sh signing-check`，确认指纹与三个到期时间一致。日常按上面的 `device` 命令构建；需要 Release 时设置 `YEARLY_DEVICE_CONFIGURATION=Release`。
+5. 描述文件续签时，在指定签名 Mac 更新三个文件并确认仍覆盖全部 iPhone。保持相同证书，执行 `./scripts/ios.sh signing-publish` 即可更新描述文件包，然后在两台 iPhone 上覆盖安装并分别启动验收。续签只更新 OSS 签名材料，已安装 App 内嵌的描述文件会随覆盖安装更新。更换证书时需先确认两台 iPhone 上的安装受影响范围，再用新证书指纹同步配置和导入新 `.p12`。
+
+OSS 路径包含 Team ID、主 Bundle ID 和证书 SHA-1。证书过期或被吊销、任一描述文件过期或少一台设备、OSS 读取失败时，`device` 会在构建前报错。单机使用已有材料时，可以只填写 Team、设备和证书指纹，构建会从本机 Xcode 的描述文件目录挑选文件。
 
 ## 手机上如何使用
 

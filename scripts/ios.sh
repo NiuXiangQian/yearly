@@ -8,10 +8,11 @@ ACTION="${1:-help}"
 usage() {
   cat <<'USAGE'
 Usage: ./scripts/ios.sh verify | test-large | build | device | archive | export
+       ./scripts/ios.sh signing-check | signing-publish [identity.p12] | signing-fetch-key <path>
   verify   Check Swift sources, upload mocks, origin policy and project metadata (macOS CLI tools).
   test-large  Run synthetic 1 GiB streaming and multipart tests; no network or OSS.
   build    Build unsigned Debug and Release for iOS Simulator (full Xcode required).
-  device   Build for your connected iPhone using existing local signing materials.
+  device   Build for your connected iPhone and sign with the verified local or shared profiles.
   archive  Create a signed archive for App Store Connect; no upload.
   export   Export an existing archive as an App Store IPA; no upload.
 
@@ -21,8 +22,10 @@ archive requires environment variables:
 Optional: YEARLY_VERSION (default 1.0), YEARLY_BUILD_NUMBER (default 1).
 export requires YEARLY_TEAM_ID and the archive created above.
 Use Xcode Organizer to validate the archive and upload after reviewing it.
-device requires YEARLY_TEAM_ID and YEARLY_DEVICE_ID; YEARLY_BUNDLE_ID defaults to family.yearly.app.
-Signed builds use existing local certificates and profiles. Prepare initial signing or renewal in Xcode after checking other installed devices.
+device requires YEARLY_DEVICE_ID and a configured YEARLY_TEAM_ID. See ios/README.md for shared OSS signing.
+signing-check verifies the identity and all three device profiles.
+signing-publish uploads the validated device profiles and optionally a password-protected .p12.
+signing-fetch-key downloads the shared .p12 for one-time import into Keychain.
 Personal installation does not require archive/export, App Store Connect or paid membership.
 USAGE
 }
@@ -86,13 +89,12 @@ case "$ACTION" in
     ;;
   device)
     require_xcode
-    : "${YEARLY_TEAM_ID:?Set your Personal Team ID from Xcode}"
     : "${YEARLY_DEVICE_ID:?Set your connected iPhone identifier from Xcode Devices}"
-    xcodebuild -project "$IOS_ROOT/Yearly.xcodeproj" -scheme Yearly -configuration Debug \
-      -destination "id=$YEARLY_DEVICE_ID" -derivedDataPath "$BUILD_ROOT/Device" \
-      "DEVELOPMENT_TEAM=$YEARLY_TEAM_ID" "YEARLY_APP_BUNDLE_ID=${YEARLY_BUNDLE_ID:-family.yearly.app}" build
-    echo "Built: $BUILD_ROOT/Device/Build/Products/Debug-iphoneos/Yearly.app"
-    echo 'Install/run using Xcode Run, or xcrun devicectl device install app --device "$YEARLY_DEVICE_ID" <app-path>.'
+    exec python3 "$IOS_ROOT/scripts/device-signing.py" device "$YEARLY_DEVICE_ID"
+    ;;
+  signing-check|signing-publish|signing-fetch-key)
+    shift
+    exec python3 "$IOS_ROOT/scripts/device-signing.py" "${ACTION#signing-}" "$@"
     ;;
   build)
     require_xcode
