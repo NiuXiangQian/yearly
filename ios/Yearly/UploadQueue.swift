@@ -16,7 +16,12 @@ import Photos
 
     enum BackgroundUpdate: Equatable {
         case started(Int)
+        case waiting(Int)
         case finished(completed: Int, interrupted: Int)
+    }
+
+    enum ContinuedExpiration {
+        case complete, handedOff, saved, interrupted
     }
 
     struct Transfer {
@@ -33,12 +38,18 @@ import Photos
 
     struct BatchProgress: Equatable {
         let uploadedBytes: Int64
+        let checkedBytes: Int64
         let totalBytes: Int64
         let remainingBytes: Int64
         let completedItems: Int
         let totalItems: Int
         let hasActiveUploads: Bool
         let succeeded: Bool
+
+        // Local integrity checks and transfers each process the original once. Reserve
+        // a final unit per item for the server's confirmation, including duplicates.
+        var totalWork: Int64 { max(1, 2 * totalBytes + Int64(totalItems)) }
+        var completedWork: Int64 { checkedBytes + uploadedBytes + Int64(completedItems) }
     }
 
     @Published private(set) var items: [UploadItem] = []
@@ -47,6 +58,7 @@ import Photos
     private var duplicateNames: [String] = []
     var running: Bool { !workers.isEmpty }
     @Published private(set) var transfer: Transfer?
+    @Published private var checkedBytes: Int64 = 0
     private var uploadSpeed = UploadSpeed()
     var uploadRate: Double? { uploadSpeed.bytesPerSecond() }
     @Published private(set) var preparation: Preparation?
@@ -58,7 +70,7 @@ import Photos
     private var workers: [Work: Task<Void, Never>] = [:]
     private var activeIDs: [Work: UUID] = [:]
     private var suspended = true
-    private var backgroundResume: Set<UUID> = []
+    private var waitingForExecution = false
     private var pendingResumes: Set<UUID> = []
     private var site: SiteOrigin?
     private weak var session: NativeSession?
@@ -132,9 +144,14 @@ import Photos
         let transfers = batch.filter { $0.phase != .skipped && $0.phase != .cancelled }
         let active = transfers.filter { $0.phase == .queued || $0.phase == .uploading || pendingResumes.contains($0.id) }
         let uploaded = transfers.reduce(Int64(0)) { $0 + bytesSent($1) }
+        let checked = transfers.reduce(Int64(0)) { bytes, item in
+            if item.phase == .complete { return bytes + item.size }
+            if item.phase == .uploading, activeIDs[.upload] == item.id { return bytes + min(checkedBytes, item.size) }
+            return bytes
+        }
         let remaining = active.reduce(Int64(0)) { $0 + ($1.size - bytesSent($1)) }
         let completed = batch.filter { $0.phase == .complete || $0.phase == .skipped }.count
-        return BatchProgress(uploadedBytes: uploaded, totalBytes: transfers.reduce(0) { $0 + $1.size }, remainingBytes: remaining,
+        return BatchProgress(uploadedBytes: uploaded, checkedBytes: checked, totalBytes: transfers.reduce(0) { $0 + $1.size }, remainingBytes: remaining,
                              completedItems: completed, totalItems: batch.count,
                              hasActiveUploads: !active.isEmpty, succeeded: !batch.isEmpty && completed == batch.count)
     }
@@ -148,8 +165,27 @@ import Photos
         guard hasContinuedExecution != active else { return }
         hasContinuedExecution = active
         activeService?.setBackground(preparingForBackground && !active)
-        if active { backgroundExecution?.end() }
-        else { beginBackgroundExecution() }
+        if active {
+            backgroundExecution?.end()
+            resumeDeferredWork()
+        } else {
+            reportBackgroundStart()
+            beginBackgroundExecution()
+        }
+    }
+
+    func expireContinuedExecution(for ids: Set<UUID>) -> ContinuedExpiration {
+        setContinuedExecution(false)
+        let batch = items.filter { ids.contains($0.id) }
+        guard !batch.isEmpty, batch.count == ids.count else { return .interrupted }
+        let remaining = batch.filter { $0.phase != .complete && $0.phase != .skipped }
+        guard !remaining.isEmpty else { return .complete }
+        guard (!suspended || waitingForExecution),
+              remaining.allSatisfy({ $0.confirmed && ($0.phase == .queued || $0.phase == .uploading) }) else { return .interrupted }
+        // Close the system activity as a successful handoff only after the queue
+        // can recover every unfinished item, including a create/sign request in flight.
+        do { try persist() } catch { return .interrupted }
+        return backgroundTransport?.hasPendingTransfers == true ? .handedOff : .saved
     }
 
     func previewFile(for item: UploadItem, role: String = "original") -> URL? {
@@ -305,15 +341,14 @@ import Photos
         }
     }
     func pause(_ id: UUID) {
-        backgroundResume.remove(id)
         pendingResumes.remove(id)
         guard let i = items.firstIndex(where: { $0.id == id }), !items[i].isTerminal else { return }
         items[i].phase = .paused
         activeWorker(for: id)?.cancel()
         do { try persist() } catch { }
     }
-    func pauseAll(resumingOnForeground: Set<UUID> = []) {
-        backgroundResume = resumingOnForeground
+    func pauseAll() {
+        waitingForExecution = false
         pendingResumes.removeAll()
         suspended = true
         workers.values.forEach { $0.cancel() }
@@ -325,7 +360,6 @@ import Photos
         backgroundExecution?.end()
     }
     func cancel(_ id: UUID) {
-        backgroundResume.remove(id)
         pendingResumes.remove(id)
         guard let i = items.firstIndex(where: { $0.id == id }), !items[i].isTerminal else { return }
         items[i].phase = .cancelled
@@ -352,8 +386,8 @@ import Photos
         guard backgroundExecution != nil, !inBackground else { return }
         prepareForBackground()
         inBackground = true
-        beginBackgroundExecution()
         reportBackgroundStart()
+        beginBackgroundExecution()
     }
     func enteredForeground() {
         inBackground = false
@@ -361,14 +395,18 @@ import Photos
         backgroundBatch = []
         activeService?.setBackground(false)
         backgroundExecution?.end()
-        guard !backgroundResume.isEmpty else { return }
-        let ids = backgroundResume
-        backgroundResume = []
-        resume(phases: [.paused], ids: ids)
+        resumeDeferredWork()
+    }
+
+    func resumeDeferredWork() {
+        guard waitingForExecution else { return }
+        waitingForExecution = false
+        suspended = false
+        start()
     }
 
     private func reportBackgroundStart() {
-        guard inBackground, !hasContinuedExecution, workers[.upload] != nil, backgroundBatch.isEmpty, let site, let ownerID = configuredOwnerID else { return }
+        guard inBackground, !suspended, !hasContinuedExecution, workers[.upload] != nil, backgroundBatch.isEmpty, let site, let ownerID = configuredOwnerID else { return }
         let running = items.filter { $0.site == site.url.absoluteString && $0.ownerID == ownerID &&
             $0.confirmed && ($0.phase == .queued || $0.phase == .uploading) }
         guard !running.isEmpty else { return }
@@ -389,10 +427,31 @@ import Photos
     private func beginBackgroundExecution() {
         guard inBackground, running, !suspended, !hasContinuedExecution else { return }
         backgroundExecution?.begin { [weak self] in
-            guard let self, self.backgroundTransport?.hasPendingTransfers != true else { return }
-            let ids = Set(self.items.filter { $0.phase.canPause }.map(\.id))
-            self.pauseAll(resumingOnForeground: ids)
+            guard let self, self.inBackground, !self.suspended, !self.hasContinuedExecution,
+                  self.backgroundTransport?.hasPendingTransfers != true else { return }
+            self.deferWorkUntilNextWake()
         }
+    }
+
+    private func deferWorkUntilNextWake() {
+        // The OS can suspend or terminate us immediately. Queue intent must survive
+        // on disk, even if the cancelled worker never gets to run its catch block.
+        waitingForExecution = true
+        suspended = true
+        for (work, id) in activeIDs {
+            guard let i = items.firstIndex(where: { $0.id == id }) else { continue }
+            let resumeRequested = pendingResumes.remove(id) != nil
+            if [.preparing, .uploading].contains(items[i].phase) || resumeRequested {
+                items[i].phase = work.waitingPhase
+                items[i].message = "进度已保存，等待自动继续。"
+            }
+        }
+        workers.values.forEach { $0.cancel() }
+        transfer = nil
+        preparation = nil
+        do { try persist() } catch { waitingForExecution = false; return }
+        let count = backgroundBatch.intersection(activeConfirmedUploadIDs).count
+        if count > 0 { reportBackgroundUpdate(.waiting(count)) }
     }
     private func firstItem(for work: Work, site: SiteOrigin, ownerID: Int) -> Int? {
         let address = site.url.absoluteString
@@ -415,8 +474,8 @@ import Photos
                 if !running { backgroundExecution?.end() }
             }
         }
-        beginBackgroundExecution()
         reportBackgroundStart()
+        beginBackgroundExecution()
     }
 
     private func run(_ work: Work, site: SiteOrigin, ownerID: Int, session: NativeSession, store: UploadStore) async {
@@ -444,10 +503,12 @@ import Photos
                 if items[index].phase == .cancelled {
                     try? store.removeFiles(id)
                 } else if Task.isCancelled || error is CancellationError || items[index].phase == .paused {
-                    items[index].phase = .paused
-                    items[index].message = work == .preparation
-                        ? "已暂停读取原件；继续后重新准备。"
-                        : "已安全暂停；继续时读取服务端分片状态。"
+                    if !Task.isCancelled || items[index].phase != work.waitingPhase {
+                        items[index].phase = .paused
+                        items[index].message = work == .preparation
+                            ? "已暂停读取原件；继续后重新准备。"
+                            : "已安全暂停；继续时读取服务端分片状态。"
+                    }
                 } else {
                     items[index].phase = .failed
                     // Avoid exposing signed URLs carried by network errors.
@@ -528,15 +589,29 @@ import Photos
         }
         items[index].phase = .uploading
         items[index].message = "正在核对原件与上传任务…"
+        checkedBytes = items[index].resources.filter(\.complete).reduce(0) { $0 + $1.size }
         try persist()
         // Rehash disk bytes before every resume; a corrupted cache must never masquerade as an original.
         for resource in items[index].resources where !resource.complete {
             let url = try store.file(resource, itemID: id)
-            let hashing = Task.detached(priority: .utility) { try FileIntegrity.fingerprint(url) { try Task.checkCancellation() } }
+            let previousBytes = checkedBytes
+            let hashing = Task.detached(priority: .utility) { [weak self] in
+                var lastReport = ContinuousClock.now
+                return try FileIntegrity.fingerprint(url, bytesRead: { bytes in
+                    let now = ContinuousClock.now
+                    guard lastReport.duration(to: now) >= .milliseconds(500) else { return }
+                    lastReport = now
+                    Task { @MainActor [weak self] in
+                        guard let self, self.activeService === service, self.items[index].phase == .uploading else { return }
+                        self.checkedBytes = max(self.checkedBytes, previousBytes + bytes)
+                    }
+                }, check: { try Task.checkCancellation() })
+            }
             let hash = try await withTaskCancellationHandler { try await hashing.value } onCancel: { hashing.cancel() }
             guard hash.sha256 == resource.sha256 && hash.crc64 == resource.crc64 && hash.size == resource.size else {
                 throw UploadFailure(message: "本机原件校验不符，未上传；请取消后重新从相册选择。")
             }
+            checkedBytes = previousBytes + hash.size
         }
         try Task.checkCancellation()
         if items[index].mediaID == nil {

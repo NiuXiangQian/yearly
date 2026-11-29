@@ -53,7 +53,9 @@ enum NativePhotoExport {
                 throw UploadFailure(message: "下载大小与原件不符，未保存到相册。")
             }
             if let sha256 = file.sha256 {
-                let hash = Task.detached(priority: .utility) { try FileIntegrity.fingerprint(local) { try Task.checkCancellation() } }
+                let hash = Task.detached(priority: .utility) {
+                    try FileIntegrity.fingerprint(local, check: { try Task.checkCancellation() })
+                }
                 let digest = try await withTaskCancellationHandler { try await hash.value } onCancel: { hash.cancel() }
                 guard digest.sha256 == sha256 else {
                     throw UploadFailure(message: "下载校验失败，未保存到相册。")

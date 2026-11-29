@@ -51,7 +51,7 @@ enum SharedPhotoImport {
             let path = "original." + ext
             let target = directory.appendingPathComponent(path)
             try FileManager.default.copyItem(at: file, to: target)
-            let digest = try FileIntegrity.fingerprint(target) { try Task.checkCancellation() }
+            let digest = try FileIntegrity.fingerprint(target, check: { try Task.checkCancellation() })
             try store.checkSpace()
             item.resources = [UploadResource(role: "original", filename: item.name,
                 mimeType: type.preferredMIMEType ?? "application/octet-stream", path: path,

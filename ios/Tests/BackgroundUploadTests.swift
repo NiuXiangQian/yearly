@@ -18,7 +18,7 @@ private final class BackgroundHTTP: URLProtocol {
     override func startLoading() {
         Self.lock.lock()
         Self.requests.append(request)
-        let waiting = request.url!.path.contains(Self.hold ?? "never-match")
+        let waiting = request.url!.absoluteString.contains(Self.hold ?? "never-match")
         if waiting { Self.held.append(self) }
         Self.lock.unlock()
         if !waiting { respond() }
@@ -148,6 +148,10 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         await session.restore()
         precondition(session.canEdit)
 
+        func service(_ session: NativeSession, _ owner: Int, _ background: BackgroundUploadTransport?) -> UploadAPI {
+            UploadAPI(site: session.site, ownerID: owner, cookieProvider: { session.cookies() }, session: http, backgroundTransport: background)
+        }
+
         func queue(_ name: String, live: Bool = false, count: Int = 1, execution: ExecutionLease? = nil,
                    extensionMode: Bool = false, phases: [UploadPhase] = [],
                    preparations: [UploadItem] = [],
@@ -170,9 +174,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
             try store.save(preparations + items)
             let result = UploadQueue(store: store, backgroundExecution: extensionMode ? nil : (execution ?? ExecutionLease()),
                                      backgroundTransport: transport, reportBackgroundUpdate: updates,
-                                     prepareOriginals: prepareOriginals) { session, owner, background in
-                UploadAPI(site: session.site, ownerID: owner, cookieProvider: { session.cookies() }, session: http, backgroundTransport: background)
-            }
+                                     prepareOriginals: prepareOriginals, serviceFactory: service)
             result.configure(session: session)
             return result
         }
@@ -262,15 +264,59 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         precondition(!BackgroundHTTP.captured().contains { $0.url!.path.hasSuffix("/complete") })
 
         BackgroundHTTP.reset(hold: "/yearly/api/uploads")
-        let shortLease = ExecutionLease(), expired = try queue("expired", execution: shortLease)
+        let shortLease = ExecutionLease()
+        var deferredUpdates: [UploadQueue.BackgroundUpdate] = []
+        let expired = try queue("expired", execution: shortLease, updates: { deferredUpdates.append($0) })
         expired.retryInterrupted()
         try await wait("control request") { BackgroundHTTP.waiting() }
         expired.enteredBackground(); shortLease.expire(); BackgroundHTTP.release()
         try await wait("control request cancellation") { !expired.running }
-        precondition(expired.items[0].phase == .paused)
+        precondition(expired.items[0].phase == .queued && deferredUpdates == [.started(1), .waiting(1)])
         expired.enteredForeground()
         try await wait("foreground recovery") { !expired.running }
         precondition(expired.items[0].phase == .complete)
+
+        BackgroundHTTP.reset(hold: "/yearly/api/uploads")
+        let controlLease = ExecutionLease()
+        let interrupted = try queue("saved-on-expiration", count: 4, execution: controlLease,
+                                    phases: [.queued, .paused, .failed, .cancelled])
+        interrupted.setContinuedExecution(true)
+        try await wait("create request before system expiration") { BackgroundHTTP.waiting() }
+        interrupted.enteredBackground()
+        let savedIDs = interrupted.activeConfirmedUploadIDs
+        precondition(interrupted.expireContinuedExecution(for: savedIDs) == .saved)
+        controlLease.expire()
+        let savedStore = try UploadStore(directory: root.appendingPathComponent("saved-on-expiration"))
+        let saved = try JSONDecoder().decode([UploadItem].self, from: Data(contentsOf: savedStore.manifest))
+        precondition(saved.map(\.phase) == [.queued, .paused, .failed, .cancelled])
+        precondition(saved.map(\.id) == interrupted.items.map(\.id) && saved[0].requestStarted)
+        let savedOriginal = try savedStore.file(saved[0].resources[0], itemID: saved[0].id)
+        precondition(FileManager.default.fileExists(atPath: savedOriginal.path))
+        try await wait("expired control worker stops") { !interrupted.running }
+        BackgroundHTTP.release()
+        let reopened = UploadQueue(store: savedStore, backgroundExecution: ExecutionLease(), backgroundTransport: transport, serviceFactory: service)
+        reopened.configure(session: session)
+        try await wait("cold launch resumes only the confirmed waiting upload") { !reopened.running }
+        precondition(reopened.items.map(\.phase) == [.complete, .paused, .failed, .cancelled])
+        let createKeys = BackgroundHTTP.captured().filter { $0.url!.path == "/yearly/api/uploads" }.map { $0.value(forHTTPHeaderField: "Idempotency-Key") }
+        precondition(createKeys.count == 2 && createKeys.allSatisfy { $0 == saved[0].id.uuidString.lowercased() })
+
+        BackgroundHTTP.reset(hold: "/sign?number=2")
+        let signingLease = ExecutionLease()
+        let signing = try queue("expire-during-sign", execution: signingLease, phases: [.queued])
+        signing.setContinuedExecution(true)
+        try await wait("request for the second part signature") { BackgroundHTTP.waiting() }
+        signing.enteredBackground()
+        let signingIDs = signing.activeConfirmedUploadIDs
+        precondition(signing.items[0].uploadedBytes == 4 && signing.expireContinuedExecution(for: signingIDs) == .saved)
+        signingLease.expire()
+        precondition(signing.items[0].phase == .queued && signing.items[0].uploadedBytes == 4)
+        signing.resumeDeferredWork() // A background wake can arrive before the old worker unwinds.
+        BackgroundHTTP.release()
+        try await wait("background wake continues from the saved server part") { !signing.running }
+        precondition(signing.items[0].phase == .complete)
+        let firstPartRequests = BackgroundHTTP.captured().filter { $0.httpMethod == "PUT" && $0.url!.lastPathComponent == "1" }
+        precondition(firstPartRequests.count == 1)
 
         BackgroundHTTP.reset(hold: "/yearly/api/uploads")
         let extensionQueue = try queue("extension", extensionMode: true)
@@ -288,6 +334,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         failure.retryInterrupted(); failure.enteredBackground()
         try await wait("failed PUT") { !failure.running }
         precondition(failure.items[0].phase == .failed && !failure.items[0].resources[0].complete)
+        precondition(failure.expireContinuedExecution(for: [failure.items[0].id]) == .interrupted)
         precondition(!BackgroundHTTP.captured().contains { $0.url!.path.hasSuffix("/complete") })
         BackgroundHTTP.rejectPUT = false
         failure.retryInterrupted()
@@ -321,11 +368,33 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         let initial = continued.batchProgress(for: continuedIDs)
         precondition(initial.totalBytes > 0 && initial.totalItems == 2 && initial.hasActiveUploads && !initial.succeeded)
         precondition(initial.remainingBytes == initial.totalBytes)
+        precondition(initial.uploadedBytes == 0 && initial.checkedBytes == continued.items[0].size)
+        precondition(initial.completedWork > 0 && initial.completedWork < initial.totalWork)
         BackgroundHTTP.release()
         try await wait("both uploads complete during continued processing") { !continued.running }
         let done = continued.batchProgress(for: continuedIDs)
         precondition(done.completedItems == 2 && done.uploadedBytes == done.totalBytes && done.succeeded && !done.hasActiveUploads)
         precondition(done.remainingBytes == 0 && continued.uploadRate == nil)
+        precondition(done.completedWork == done.totalWork && continued.expireContinuedExecution(for: continuedIDs) == .complete)
+
+        BackgroundHTTP.reset(hold: "/parts/")
+        let handoffLease = ExecutionLease()
+        var handoffUpdates: [UploadQueue.BackgroundUpdate] = []
+        let handoff = try queue("continued-expiration", live: true, count: 2, execution: handoffLease,
+                                phases: [.queued, .queued], updates: { handoffUpdates.append($0) })
+        handoff.setContinuedExecution(true)
+        try await wait("direct Live Photo PUT before expiration") { BackgroundHTTP.waiting() }
+        let handoffIDs = handoff.activeConfirmedUploadIDs
+        handoff.prepareForBackground()
+        handoff.enteredBackground()
+        precondition(!transport.hasPendingTransfers && handoffLease.begins == 0)
+        precondition(handoff.expireContinuedExecution(for: handoffIDs) == .handedOff && transport.hasPendingTransfers)
+        handoffLease.expire()
+        precondition(handoff.items.map(\.phase) == [.uploading, .queued])
+        BackgroundHTTP.release()
+        try await wait("daemon completes both Live Photos after the system closes the activity") { !handoff.running }
+        precondition(handoff.items.allSatisfy { $0.phase == .complete && $0.resources.count == 2 && $0.resources.allSatisfy(\.complete) })
+        precondition(handoffUpdates == [.started(2), .finished(completed: 2, interrupted: 0)])
 
         BackgroundHTTP.reset(hold: "/parts/")
         let preparations = [UploadPhase.preparing, .selected, .paused].enumerated().map { index, phase in

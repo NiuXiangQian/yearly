@@ -41,7 +41,7 @@ final class YearlyAppDelegate: NSObject, UIApplicationDelegate {
 
     func recoverUploads(whileBackgrounded: Bool) async {
         let address = UserDefaults.standard.string(forKey: "yearlySite") ?? AppConfiguration.defaultSite
-        guard let site = SiteOrigin(address), !uploads.running,
+        guard let site = SiteOrigin(address),
               uploads.items.contains(where: { $0.site == site.url.absoluteString && $0.confirmed && $0.phase == .queued }) else { return }
         if whileBackgrounded { uploads.enteredBackground() }
         let session = session(for: site)
@@ -49,7 +49,10 @@ final class YearlyAppDelegate: NSObject, UIApplicationDelegate {
             guard UIApplication.shared.isProtectedDataAvailable else { return }
             await session.restore()
         }
-        if currentSession === session { uploads.configure(session: session) }
+        if currentSession === session {
+            uploads.configure(session: session)
+            uploads.resumeDeferredWork()
+        }
     }
 }
 
@@ -117,8 +120,19 @@ final class YearlyAppDelegate: NSObject, UIApplicationDelegate {
         continued.expirationHandler = { [weak self, weak continued] in
             DispatchQueue.main.async {
                 guard let self, let continued, self.task === continued else { return }
-                self.queue.pauseAll()
-                self.finish(success: false)
+                if UIApplication.shared.applicationState == .background { self.queue.enteredBackground() }
+                switch self.queue.expireContinuedExecution(for: self.batch) {
+                case .handedOff:
+                    continued.updateTitle("已转入系统后台上传", subtitle: "可在上传页查看剩余进度")
+                    self.logger.notice("Continued upload expired; handed transfer to background URLSession")
+                    self.finish(success: true)
+                case .saved:
+                    continued.updateTitle("上传进度已保存", subtitle: "剩余项目将在获得运行时间后继续")
+                    self.logger.notice("Continued upload expired; saved remaining work for automatic recovery")
+                    self.finish(success: true)
+                case .complete: self.finish(success: true)
+                case .interrupted: self.finish(success: false)
+                }
             }
         }
         logger.info("Continued upload execution granted")
@@ -135,8 +149,8 @@ final class YearlyAppDelegate: NSObject, UIApplicationDelegate {
         if #available(iOS 26.0, *), let task = task as? BGContinuedProcessingTask {
             if lastProgress != progress {
                 lastProgress = progress
-                task.progress.totalUnitCount = max(progress.totalBytes, 1)
-                task.progress.completedUnitCount = progress.succeeded ? task.progress.totalUnitCount : progress.uploadedBytes
+                if task.progress.totalUnitCount != progress.totalWork { task.progress.totalUnitCount = progress.totalWork }
+                if task.progress.completedUnitCount != progress.completedWork { task.progress.completedUnitCount = progress.completedWork }
             }
             let subtitle = subtitle(for: progress)
             if subtitle != lastSubtitle {
@@ -213,6 +227,11 @@ final class YearlyAppDelegate: NSObject, UIApplicationDelegate {
             identifier = startedIdentifier
             // Let the Home Screen transition finish before iOS presents the notification.
             trigger = UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false)
+        case .waiting(let count):
+            content.title = "上传进度已保存"
+            content.body = "\(count) 项等待续传，回到 App 会自动继续。"
+            identifier = startedIdentifier
+            trigger = nil
         case .finished(let completed, let interrupted):
             content.title = interrupted == 0 ? "后台上传完成" : "有上传任务中断"
             content.body = interrupted == 0 ? "已处理 \(completed) 项。" : "\(interrupted) 项待重试。可在上传页点「全部重试」。"
@@ -275,6 +294,7 @@ struct YearlyRootView: View {
             if phase == .inactive { uploads.prepareForBackground() }
             if phase == .background { uploads.enteredBackground() }
             if phase == .active {
+                IOSUploadNotifications.cancelStartedReminder()
                 uploads.enteredForeground()
                 Task { await appDelegate.recoverUploads(whileBackgrounded: false) }
             }

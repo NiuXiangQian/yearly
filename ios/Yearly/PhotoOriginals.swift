@@ -189,7 +189,7 @@ enum PhotoOriginals {
                 readBytes += copied
                 resourceSizes[index] = copied
                 progress(readBytes, totalSize(resourceSizes), "正在流式校验 \(resource.originalFilename)")
-                let digest = try FileIntegrity.fingerprint(url) { try Task.checkCancellation() }
+                let digest = try FileIntegrity.fingerprint(url, check: { try Task.checkCancellation() })
                 prepared.resources.append(UploadResource(role: role, filename: resource.originalFilename,
                     mimeType: UTType(resource.uniformTypeIdentifier)?.preferredMIMEType ?? "application/octet-stream",
                     path: filename, size: digest.size, sha256: digest.sha256, crc64: digest.crc64))

@@ -263,7 +263,8 @@ enum FileIntegrity {
         return crc
     }
     struct Digest: Equatable { let size: Int64; let sha256: String; let crc64: String }
-    static func fingerprint(_ url: URL, check: () throws -> Void = {}) throws -> Digest {
+    static func fingerprint(_ url: URL, bytesRead: (Int64) -> Void = { _ in },
+                            check: () throws -> Void = {}) throws -> Digest {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         var sha = SHA256(), crc = UInt64.max, size: Int64 = 0
@@ -279,6 +280,7 @@ enum FileIntegrity {
                 return true
             }
             if !hasData { break }
+            bytesRead(size)
         }
         guard size > 0 else { throw UploadFailure(message: "原始文件为空。") }
         return Digest(size: size, sha256: sha.finalize().map { String(format: "%02x", $0) }.joined(), crc64: String(crc ^ UInt64.max))

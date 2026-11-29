@@ -65,6 +65,11 @@ import UniformTypeIdentifiers
         let digest = try FileIntegrity.fingerprint(vector)
         expect(digest.crc64 == "11051210869376104954", "CRC64/XZ independent check vector")
         expect(digest.sha256 == "15e2b0d3c33891ebb0f1ef609ec419420c20e320ce94c65fbc8c3312448eb225", "SHA-256 check vector")
+        let blocks = root.appendingPathComponent("hash-progress")
+        try Data(repeating: 0x5a, count: FileIntegrity.blockSize + 11).write(to: blocks)
+        var bytesRead: [Int64] = []
+        let measured = try FileIntegrity.fingerprint(blocks, bytesRead: { bytesRead.append($0) })
+        expect(bytesRead == [Int64(FileIntegrity.blockSize), measured.size], "integrity progress reports only bytes actually read")
         expect(try PhotoResourcePolicy.select(types: [5, 10, 1, 9], live: true, video: false) == .init(types: [1, 9], edited: false), "prefer unmodified Live Photo pair")
         expect(try PhotoResourcePolicy.select(types: [5, 10], live: true, video: false) == .init(types: [5, 10], edited: true), "label edited pair")
         expect(try PhotoResourcePolicy.select(types: [1, 5], live: false, video: false).types == [1], "ordinary HEIC original")
