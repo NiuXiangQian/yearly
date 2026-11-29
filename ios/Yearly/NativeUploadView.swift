@@ -174,12 +174,17 @@ struct NativeUploadView: View {
                     .font(.title3.bold()).foregroundStyle(tint)
                     .accessibilityAddTraits(.isHeader)
                 Text(result.detail).font(.subheadline)
+                photoPickerButton("继续上传", fullWidth: true)
+                    .buttonStyle(NativeActionStyle(kind: .primary))
+                    .accessibilityIdentifier("upload-continue")
                 if !result.ids.isEmpty {
                     Button {
                         onTimeline(result.ids.count <= 5 ? .batch(result.ids) : .recentUploads)
                     } label: {
                         Label(result.ids.count <= 5 ? "查看刚上传的影像" : "按上传时间查看", systemImage: "photo.on.rectangle")
-                    }.buttonStyle(.borderedProminent)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(NativeActionStyle(kind: .secondary))
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -188,11 +193,16 @@ struct NativeUploadView: View {
         }
     }
     private var addMediaButton: some View {
+        photoPickerButton("添加照片与视频")
+            .accessibilityIdentifier("upload-add-media")
+    }
+
+    private func photoPickerButton(_ title: LocalizedStringKey, fullWidth: Bool = false) -> some View {
         Button { Task { await choosePhotos() } } label: {
-            Label("添加照片与视频", systemImage: "plus")
+            Label(title, systemImage: "plus")
+                .frame(maxWidth: fullWidth ? .infinity : nil)
         }
         .disabled(!canAdd)
-        .accessibilityIdentifier("upload-add-media")
     }
 
     private var taskFilters: some View {
@@ -723,6 +733,7 @@ struct NativeUploadView: View {
         let status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
         guard status == .authorized || status == .limited else {
             message = "读取未修改原件需要照片访问权限。请在设置 → Yearly → 照片中允许访问所选照片。"
+            if showFinished { showTasks(finished: false) }
             return
         }
         showPicker = true
