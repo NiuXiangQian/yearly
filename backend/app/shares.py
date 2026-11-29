@@ -34,7 +34,7 @@ from .models import (
 )
 from .security import editor, admin
 from .services import timeline_time, filter_children
-from .share_cover import default_share_avatar_ids, group_cover, public_avatar_visibility, share_avatar_ids
+from .share_cover import batch_cover_profiles, group_cover, public_avatar_visibility, selected_cover_profiles
 from .visibility import sharing_visibility
 from .storage import get_storage, preview_resource
 
@@ -68,7 +68,14 @@ class ShareCreate(BaseModel):
         return self
 
 
-def share_info(db, share, default_avatar_ids=None):
+def share_cover_profiles(db, share, limit=None):
+    if share.batch_name is None:
+        return selected_cover_profiles(share.profiles)[:limit]
+    media, _ = shared_queries(share)
+    return db.scalars(batch_cover_profiles(media).limit(limit)).all()
+
+
+def share_info(db, share):
     profiles = share.profiles
     profile = profiles[0] if len(profiles) == 1 else None
     is_selection = share.media_ids is not None
@@ -95,7 +102,7 @@ def share_info(db, share, default_avatar_ids=None):
         "title": share.title,
         "profile_ids": share.profile_ids,
         "profile_name": (profile.nickname or profile.name) if profile else None,
-        "has_avatar": bool(share_avatar_ids(db, share, default_avatar_ids)),
+        "has_avatar": bool(share_cover_profiles(db, share, limit=1)),
         "card_title": title or "我们的家庭相册",
         "card_description": description,
         "start_date": share.start_date,
@@ -195,7 +202,6 @@ def list_shares(db=Depends(get_db), user=Depends(editor)):
     if user.role != "admin":
         query = query.where(TimelineShare.created_by == user.id)
     shares = db.scalars(query.order_by(TimelineShare.id.desc()).limit(100)).all()
-    default_avatar_ids = default_share_avatar_ids(db) if any(not s.profiles for s in shares) else []
     counts = {
         row.share_id: {"visit_count": row.visits, "visitor_count": row.visitors}
         for row in db.execute(
@@ -210,7 +216,7 @@ def list_shares(db=Depends(get_db), user=Depends(editor)):
     }
     return [
         {
-            **share_info(db, s, default_avatar_ids),
+            **share_info(db, s),
             "batch_name": s.batch_name,
             **counts.get(s.id, {"visit_count": 0, "visitor_count": 0}),
             "link_available": saved_token(s) is not None,
@@ -357,10 +363,11 @@ def share_avatar(
     db=Depends(get_db),
     storage=Depends(get_storage),
 ):
-    avatar_ids = share_avatar_ids(db, share)
-    if not avatar_ids:
+    profiles = share_cover_profiles(db, share)
+    if not profiles:
         raise HTTPException(404, "分享头像不存在")
-    if len(share.profiles) != 1:
+    is_batch = share.batch_name is not None
+    if is_batch or len(share.profiles) != 1:
         site = share_site()
         if not redirect:
             return {
@@ -368,14 +375,14 @@ def share_avatar(
                 "status": "ready",
                 "mime_type": "image/png",
             }
-        cover = group_cover(db, storage, avatar_ids)
+        cover = group_cover(db, storage, profiles, show_placeholders=is_batch)
         if share.expires_at <= now():
             raise HTTPException(404, "分享已失效或不存在")
         headers = {"Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow, noarchive"}
         if cover is None:
             return RedirectResponse(f"{site}/share-logo.png", status_code=302, headers=headers)
         return Response(content=cover, media_type="image/png", headers=headers)
-    avatar = db.scalar(select(Media).where(Media.id == avatar_ids[0], public_avatar_visibility()))
+    avatar = db.scalar(select(Media).where(Media.id == profiles[0].avatar_media_id, public_avatar_visibility()))
     if avatar is None:
         raise HTTPException(404, "分享头像不存在")
     file = next(

@@ -206,7 +206,9 @@ const countdown = computed(() => {
   return days ? t("{p0} 天 {p1}", { p0: days, p1: time }) : time;
 });
 let countdownTimer: ReturnType<typeof setInterval>;
-const avatar = computed(() => share.value?.has_avatar ? import.meta.env.BASE_URL + `api/public/shares/${encodeURIComponent(String(route.params.token))}/avatar` : "");
+const cover = computed(() => share.value?.has_avatar
+  ? import.meta.env.BASE_URL + `api/public/shares/${encodeURIComponent(String(route.params.token))}/avatar`
+  : import.meta.env.BASE_URL + "share-logo.png");
 let previewGeneration = 0;
 let loadGeneration = 0;
 let visitRecorded = false;
@@ -542,8 +544,8 @@ onBeforeUnmount(() => {
     <template v-else-if="share">
       <section class="shared-intro">
         <div class="shared-title">
-          <img v-if="avatar" :src="avatar" :alt="share.profile_name || t('分享人物头像')"
-            class="shared-avatar" :class="{ 'group-avatar': share.profile_ids.length !== 1 }" />
+          <img :src="cover" :alt="share.has_avatar ? (showingBatch ? t('批次分享封面') : share.profile_name || t('分享人物头像')) : 'Yearly'"
+            class="shared-avatar" :class="{ 'group-avatar': showingBatch || !share.has_avatar || share.profile_ids.length !== 1 }" />
           <div>
             <h1>{{ share.card_title || share.title || t("一起长大的日子") }}</h1>
             <p v-if="flatShare">{{ t(showingBatch ? "批次分享" : "指定影像分享") }}</p>

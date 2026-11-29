@@ -3,27 +3,25 @@ from math import ceil, sqrt
 
 import oss2
 from fastapi import HTTPException
-from PIL import Image, ImageOps
+from PIL import Image, ImageColor, ImageDraw, ImageOps
 from sqlalchemy import and_, or_, select
 
-from .models import Child, DisplayPreview, Media, MediaFile, TimelineFolder
+from .models import Child, DisplayPreview, Media, MediaChild, MediaFile, TimelineFolder
 from .visibility import sharing_visibility
 
 
-def default_share_avatar_ids(db):
-    return db.scalars(
-        select(Child.avatar_media_id)
-        .where(Child.status == "active", Child.avatar_media_id.is_not(None))
-        .order_by(Child.sort_order, Child.id)
-        .limit(9)
-    ).all()
+def batch_cover_profiles(shared_media):
+    linked_profiles = select(MediaChild.child_id).where(
+        MediaChild.media_id.in_(shared_media.with_only_columns(Media.id)),
+    )
+    return select(Child).where(
+        Child.id.in_(linked_profiles), Child.status != "deleted", Child.profile_type.in_(("child", "person")),
+    ).order_by(Child.sort_order, Child.id)
 
 
-def share_avatar_ids(db, share, default_ids=None):
-    if not share.profiles:
-        return default_share_avatar_ids(db) if default_ids is None else default_ids
-    profiles = sorted(share.profiles, key=lambda profile: (profile.sort_order, profile.id))
-    return [profile.avatar_media_id for profile in profiles if profile.avatar_media_id][:9]
+def selected_cover_profiles(profiles):
+    ordered = sorted(profiles, key=lambda profile: (profile.sort_order, profile.id))
+    return [profile for profile in ordered if profile.avatar_media_id][:9]
 
 
 def public_avatar_visibility():
@@ -36,7 +34,8 @@ def public_avatar_visibility():
     )
 
 
-def group_cover(db, storage, avatar_ids):
+def group_cover(db, storage, profiles, *, show_placeholders=False):
+    avatar_ids = {p.avatar_media_id for p in profiles if p.avatar_media_id is not None}
     rows = db.execute(
         select(MediaFile, DisplayPreview)
         .join(Media, Media.id == MediaFile.media_id)
@@ -50,23 +49,41 @@ def group_cover(db, storage, avatar_ids):
     )
     files = {file.media_id: (file, preview) for file, preview in rows}
     images = []
-    for media_id in avatar_ids:
-        if media_id not in files:
-            continue
-        try:
-            data = storage.read_thumbnail(*files[media_id])
-            with Image.open(BytesIO(data)) as image:
-                if image.width * image.height <= 1024 * 1024:
-                    images.append(ImageOps.exif_transpose(image).convert("RGBA"))
-        except (HTTPException, oss2.exceptions.OssError, OSError, Image.DecompressionBombError):
-            continue
+    for profile in profiles:
+        source = files.get(profile.avatar_media_id)
+        if source is not None:
+            try:
+                data = storage.read_thumbnail(*source)
+                with Image.open(BytesIO(data)) as image:
+                    if image.width * image.height <= 1024 * 1024:
+                        portrait = ImageOps.exif_transpose(image).convert("RGBA")
+                        portrait.thumbnail((360, 360), Image.Resampling.LANCZOS)
+                        images.append(portrait)
+                        continue
+            except (HTTPException, oss2.exceptions.OssError, OSError, Image.DecompressionBombError):
+                pass
+        if show_placeholders:
+            images.append(profile_placeholder(profile.theme_color))
     return compose_group_cover(images) if images else None
 
 
+def profile_placeholder(theme_color):
+    try:
+        color = ImageColor.getrgb(theme_color)
+    except ValueError:
+        color = (99, 116, 137)
+    image = Image.new("RGBA", (128, 128), "#f3f4f6")
+    draw = ImageDraw.Draw(image)
+    draw.ellipse((45, 24, 83, 62), fill=color)
+    draw.rounded_rectangle((30, 70, 98, 111), radius=19, fill=color)
+    return image
+
+
 def compose_group_cover(images):
-    size, margin, gap = 360, 12, 6
+    margin, gap = 12, 6
     count = len(images)
     columns = ceil(sqrt(count))
+    size = max(360, 2 * margin + columns * 22 + (columns - 1) * gap)
     complete_rows, remainder = divmod(count, columns)
     rows = ([remainder] if remainder else []) + [columns] * complete_rows
     tile = (size - 2 * margin - gap * (columns - 1)) // columns

@@ -40,6 +40,7 @@ function response() {
     share: {
       title: "Family",
       profile_ids: [],
+      has_avatar: false,
       start_date: "2024-01-01",
       end_date: "2024-01-02",
       expires_at: new Date(Date.now() + 3600000).toISOString(),
@@ -103,24 +104,28 @@ it("keeps the share title when changing language and restores page metadata on e
   meta.remove();
   setLocale("zh-CN");
 });
-it("provides a family-sharing title and the site logo for an untitled share", async () => {
+it("uses the Yearly cover when a share has no selected people", async () => {
   const data = response();
   data.share.title = "";
   vi.mocked(api).mockResolvedValue(data);
   await mount();
   await vi.waitFor(() => expect(document.title).toBe("我们的家庭时光"));
   expect(host.querySelector(".shared-brand img")?.getAttribute("src")).toBe("/yearly-icon.png");
+  expect(host.querySelector(".shared-avatar.group-avatar")?.getAttribute("src")).toBe("/share-logo.png");
 });
-it.each([{ profiles: [] }, { profiles: [1, 2] }])("shows a square cover for profiles $profiles", async ({ profiles }) => {
+it.each([
+  { scope: "date_range", profiles: [1, 2], alt: "分享人物头像" },
+  { scope: "batch", profiles: [1], alt: "批次分享封面" },
+])("shows a square cover for $scope shares", async ({ scope, profiles, alt }) => {
   const data = response();
   vi.mocked(api).mockResolvedValue({
-    ...data, share: { ...data.share, profile_ids: profiles, has_avatar: true },
+    ...data, share: { ...data.share, scope, profile_ids: profiles, has_avatar: true },
   });
   await mount();
   await vi.waitFor(() => {
     const avatar = host.querySelector(".shared-avatar.group-avatar");
     expect(avatar?.getAttribute("src")).toBe("/api/public/shares/virtual/avatar");
-    expect(avatar?.getAttribute("alt")).toBe("分享人物头像");
+    expect(avatar?.getAttribute("alt")).toBe(alt);
   });
 });
 it("shows each child's localized age below an untitled shared Live Photo", async () => {

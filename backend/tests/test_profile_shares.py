@@ -176,19 +176,15 @@ def test_deleting_a_selected_profile_invalidates_the_link(context):
     assert context.client.post(f"/api/shares/{data['id']}/copy", json={"hours": 24}).status_code == 422
 
 
-@pytest.mark.parametrize("scope", ["selected", "all"])
-def test_group_cover_uses_the_first_nine_avatars_in_profile_order(context, scope):
-    colors = [(20 + i * 20, 50, 200 - i * 10) for i in range(12)]
+def test_group_cover_uses_the_first_nine_avatars_in_profile_order(context):
+    colors = [(20 + i * 20, 50, 200 - i * 10) for i in range(10)]
     profiles = [
         avatar_profile(context, f"档案 {i}", color, -max(0, i - 8))[0]
         for i, color in enumerate(colors)
     ]
-    with context.db() as db:
-        db.get(Child, profiles[11]).status = "archived"
-        db.commit()
     unpictured = child(context, "没有头像")["id"]
-    selected = [unpictured, *reversed(profiles[:10])] if scope == "selected" else []
-    expected = [colors[9], *colors[:8]] if selected else [colors[10], colors[9], *colors[:7]]
+    selected = [unpictured, *reversed(profiles)]
+    expected = [colors[9], *colors[:8]]
     data = share(context, profile_ids=selected)
     assert data["has_avatar"] is True and data["profile_name"] is None
     saved = context.client.get("/api/shares").json()[0]
@@ -245,3 +241,22 @@ def test_group_cover_omits_restricted_avatars_and_can_fall_back_to_the_logo(cont
     fallback = context.client.get(base + "/avatar", follow_redirects=False)
     assert fallback.status_code == 302
     assert fallback.headers["location"].endswith("/share-logo.png")
+
+
+@pytest.mark.parametrize("scope", ["date_range", "selection", "batch"])
+def test_uses_logo_when_a_link_has_no_cover_profiles(context, scope):
+    avatar_profile(context, "其他家庭成员", (30, 60, 90))
+    media_id = upload(context, batch_name="风景")["media_id"]
+    if scope == "date_range":
+        data = share(context)
+    else:
+        scope_body = {"media_ids": [media_id]} if scope == "selection" else {"batch_name": "风景"}
+        response = context.client.post("/api/shares", json=scope_body)
+        assert response.status_code == 200, response.text
+        data = response.json()
+    base = "/api/public/shares/" + data["token"]
+    assert data["has_avatar"] is False
+    assert context.client.get(base).json()["share"]["has_avatar"] is False
+    page = context.client.get(base + "/page")
+    assert '<meta property="og:image" content="http://testserver/share-logo.png">' in page.text
+    assert context.client.get(base + "/avatar").status_code == 404
