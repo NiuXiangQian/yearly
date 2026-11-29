@@ -68,6 +68,7 @@ from .services import (
     event_data,
     set_children, pin_manual_people,
     apply_time,
+    set_archive_date,
     save_event,
     filter_children,
     validate_children,
@@ -75,6 +76,7 @@ from .services import (
 )
 from .age import milestones
 from .media_map import router as media_map_router
+from .media_batches import router as media_batches_router
 from .visibility import visible_query, visible_row
 from .accounts import require_editable
 from .storage import get_storage, preview_resource
@@ -129,6 +131,7 @@ app.include_router(curation_router)
 app.include_router(interview_router)
 app.include_router(pet_router)
 app.include_router(media_map_router)
+app.include_router(media_batches_router)
 
 
 @app.middleware("http")
@@ -373,6 +376,7 @@ def update_user(uid: int, data: UserEdit, db=Depends(get_db), user=Depends(admin
 def audit_logs(
     resource_type: Literal[
         "media",
+        "media_batch_setting",
         "timeline_folder",
         "child",
         "timeline_event",
@@ -409,6 +413,7 @@ def audit_logs(
                 )
             )
         query = query.where(
+            AuditLog.resource_type != "media_batch_setting",
             or_(
                 AuditLog.actor_id == user.id,
                 *owned,
@@ -548,6 +553,7 @@ def media_list(
     start: datetime | None = None,
     end: datetime | None = None,
     q: str = Query(default="", max_length=200),
+    batch_name: str | None = Query(default=None, min_length=1, max_length=255),
     media_type: Literal["photo", "video", "live_photo"] | None = None,
     status: Literal["active", "deleted"] = "active",
     page: int = Query(default=1, ge=1, le=1000000),
@@ -574,6 +580,8 @@ def media_list(
         query = query.where(timeline_time() < end)
     if media_type:
         query = query.where(Media.media_type == media_type)
+    if batch_name is not None:
+        query = query.where(Media.batch_name != "", Media.batch_name == batch_name)
     if q:
         query = query.where(
             or_(
@@ -663,15 +671,7 @@ def organize_media(data: BatchOrganize, db=Depends(get_db), user=Depends(editor)
         if "batch_name" in changes:
             media.batch_name = (data.batch_name or "").strip()
         if "timeline_date" in changes:
-            media.timeline_date = data.timeline_date
-            media.sort_order = 0
-            if media.folder_id:
-                folder = db.get(TimelineFolder, media.folder_id)
-                current_day = media.timeline_date or (
-                    media.taken_at_local.date() if media.taken_at_local else None
-                )
-                if current_day != folder.timeline_date:
-                    media.folder_id = None
+            set_archive_date(db, media, data.timeline_date)
     db.commit()
     return {"ok": True, "count": len(rows)}
 

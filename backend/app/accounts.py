@@ -11,13 +11,14 @@ from .models import (
     Child,
     Event,
     Media,
+    MediaBatchSetting,
     TimelineDay,
     TimelineFolder,
     TimelineShare,
     User,
 )
 
-TRACKED = (User, Child, Media, TimelineFolder, TimelineDay, TimelineShare, Event)
+TRACKED = (User, Child, Media, MediaBatchSetting, TimelineFolder, TimelineDay, TimelineShare, Event)
 
 
 def can_edit(user, row):

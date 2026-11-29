@@ -1,7 +1,7 @@
 from datetime import timedelta
 from sqlalchemy import select, delete, or_, func, cast, DateTime
 from fastapi import HTTPException
-from .models import Child, Media, MediaChild, MediaFaceIndex, Event, EventMedia, EventChild
+from .models import Child, Media, MediaChild, MediaFaceIndex, Event, EventMedia, EventChild, TimelineFolder
 from sqlalchemy.orm import object_session
 from .visibility import visible_query
 from .age import age_at
@@ -72,6 +72,7 @@ def child_data(child):
 
 def media_data(media, child_ids=None, detail=False):
     data = {**{c.name: getattr(media, c.name) for c in Media.__table__.columns}, **modification_data(media)}
+    data["batch_hidden"] = media.batch_hidden
     data["timeline_day"] = media.timeline_date or (
         media.taken_at_local.date() if media.taken_at_local else None
     )
@@ -107,6 +108,16 @@ def media_data(media, child_ids=None, detail=False):
 
 def timeline_time():
     return func.coalesce(cast(Media.timeline_date, DateTime), Media.taken_at_local)
+
+
+def set_archive_date(db, media, day):
+    media.timeline_date = day
+    media.sort_order = 0
+    if media.folder_id:
+        folder = db.get(TimelineFolder, media.folder_id)
+        current_day = day or (media.taken_at_local.date() if media.taken_at_local else None)
+        if current_day != folder.timeline_date:
+            media.folder_id = None
 
 
 def event_data(event, child_ids=None):

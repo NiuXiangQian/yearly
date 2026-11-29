@@ -60,7 +60,8 @@ struct NativeTimelineItem: Decodable, Identifiable {
     var corrected_offset_minutes: Int?
     var time_unknown: Bool?
     var share_allowed: Bool?
-    var sharingLocked: Bool { share_allowed == false }
+    var batch_hidden: Bool?
+    var sharingLocked: Bool { share_allowed == false || batch_hidden == true }
     var tags: [String]?
     var folder_id: Int?
     var files: [NativeMediaFile]?

@@ -94,6 +94,7 @@ struct NativeTimelineView: View {
     @State private var selectedItem: NativeTimelineItem?
     @State private var dragToken = UUID().uuidString
     @State private var showingTrash = false
+    @State private var showingBatches = false
     @State private var editingItem: NativeTimelineItem?
     @State private var pendingArchiveLocation: NativeTimelineItem?
     @State private var daySettings: String?
@@ -762,6 +763,7 @@ struct NativeTimelineView: View {
                         Menu {
                             Button("刷新时间线", systemImage: "arrow.clockwise") { Task { await refreshTimeline() } }
                                 .disabled(refreshing)
+                            Button("批次查询", systemImage: "square.stack") { showingBatches = true }
                             if store.session.canEdit {
                                 Button("创建分享", systemImage: "square.and.arrow.up") { shareRequest = NativeShareRequest() }
                                 Button("回收站", systemImage: "trash") { showingTrash = true }
@@ -847,6 +849,16 @@ struct NativeTimelineView: View {
                 })
             }
             .nativeSheet(isPresented: $showingTrash) { NativeMediaTrash(store: store) }
+            .fullScreenCover(isPresented: $showingBatches) {
+                NavigationStack {
+                    NativeBatchesView(timeline: store)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("关闭") { showingBatches = false }
+                            }
+                        }
+                }
+            }
             .nativeSheet(item: $editingItem, onDismiss: revealEditedArchive) { item in
                 if item.kind == "event" {
                     NativeDiaryEditor(session: store.session, profiles: store.profiles, existing: item) { Task { await store.reloadAfterEdit() } }

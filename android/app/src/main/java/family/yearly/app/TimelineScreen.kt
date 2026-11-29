@@ -480,7 +480,7 @@ fun TimelineScreen(model: AppModel, navigate: (Destination) -> Unit, listState: 
                         }
                         TextButton(
                             { navigate(Destination("shares", ids = selected)) },
-                            enabled = selected.isNotEmpty(),
+                            enabled = selected.isNotEmpty() && model.memories.none { it.id in selected && it.batchHidden },
                         ) {
                             Text("分享")
                         }

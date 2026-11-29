@@ -24,7 +24,10 @@ from conftest import child, upload
 @pytest.mark.parametrize("archive_format", ["yearly", "family-timeline"])
 def test_export_restore_stable_ids_and_relationships(context, archive_format):
     a, b = child(context), child(context, "妹妹", "2023-01-01")
-    mid = upload(context, [a["id"], b["id"]])["media_id"]
+    mid = upload(context, [a["id"], b["id"]], batch_name="回忆备份")["media_id"]
+    batch_name = {"name": "回忆备份"}
+    assert context.client.patch("/api/media-batches/settings", params=batch_name,
+                                json={"hidden": True, "note": "家庭资料"}).status_code == 200
     eid = context.client.post(
         "/api/events",
         json={"title": "共同事件", "child_ids": [a["id"], b["id"]], "media_ids": [mid]},
@@ -56,6 +59,8 @@ def test_export_restore_stable_ids_and_relationships(context, archive_format):
     items = context.client.get("/api/media").json()
     assert items["items"][0]["id"] == mid
     assert set(items["items"][0]["child_ids"]) == {a["id"], b["id"]}
+    assert items["items"][0]["batch_hidden"] is True
+    assert context.client.get("/api/media-batches/detail", params=batch_name).json()["note"] == "家庭资料"
     event = context.client.get("/api/events/" + str(eid)).json()
     assert event["media_ids"] == [mid]
     assert set(event["child_ids"]) == {a["id"], b["id"]}

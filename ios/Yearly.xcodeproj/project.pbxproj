@@ -66,6 +66,7 @@
 		B00000000000000000000020 /* NativeAuditView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000020 /* NativeAuditView.swift */; };
 		B00000000000000000000021 /* NativeDesign.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000021 /* NativeDesign.swift */; };
 		B00000000000000000000039 /* NativeMediaPreviews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000039 /* NativeMediaPreviews.swift */; };
+		B0000000000000000000003A /* NativeBatchesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000003A /* NativeBatchesView.swift */; };
 		B00000000000000000000038 /* NativeProfilePicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000038 /* NativeProfilePicker.swift */; };
 		B00000000000000000000022 /* NativeTimelineFilters.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000022 /* NativeTimelineFilters.swift */; };
 		B00000000000000000000031 /* NativeMotion.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000031 /* NativeMotion.swift */; };
@@ -148,6 +149,7 @@
 		A00000000000000000000020 /* NativeAuditView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeAuditView.swift; sourceTree = "<group>"; };
 		A00000000000000000000021 /* NativeDesign.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeDesign.swift; sourceTree = "<group>"; };
 		A00000000000000000000039 /* NativeMediaPreviews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeMediaPreviews.swift; sourceTree = "<group>"; };
+		A0000000000000000000003A /* NativeBatchesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeBatchesView.swift; sourceTree = "<group>"; };
 		A00000000000000000000038 /* NativeProfilePicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeProfilePicker.swift; sourceTree = "<group>"; };
 		A00000000000000000000022 /* NativeTimelineFilters.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeTimelineFilters.swift; sourceTree = "<group>"; };
 		A00000000000000000000031 /* NativeMotion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeMotion.swift; sourceTree = "<group>"; };
@@ -212,6 +214,7 @@
 				A00000000000000000000022 /* NativeTimelineFilters.swift */,
 				A00000000000000000000038 /* NativeProfilePicker.swift */,
 				A00000000000000000000039 /* NativeMediaPreviews.swift */,
+				A0000000000000000000003A /* NativeBatchesView.swift */,
 				9150787B56D54EF8AE7A1850 /* NativePhotoMap.swift */,
 				A00000000000000000000031 /* NativeMotion.swift */,
 				A00000000000000000000036 /* NativeMemoryReviewView.swift */,
@@ -377,6 +380,7 @@
 				B00000000000000000000022 /* NativeTimelineFilters.swift in Sources */,
 				B00000000000000000000038 /* NativeProfilePicker.swift in Sources */,
 				B00000000000000000000039 /* NativeMediaPreviews.swift in Sources */,
+				B0000000000000000000003A /* NativeBatchesView.swift in Sources */,
 				FB2D1427BCC340CC86179BD6 /* NativePhotoMap.swift in Sources */,
 				B00000000000000000000031 /* NativeMotion.swift in Sources */,
 				B00000000000000000000036 /* NativeMemoryReviewView.swift in Sources */,

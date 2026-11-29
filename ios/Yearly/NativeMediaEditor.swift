@@ -212,6 +212,10 @@ struct NativeMediaInfo: View {
                                 TextField("", text: $tags)
                             }
                             Toggle("允许分享", isOn: Binding(get: { draft?.share_allowed ?? false }, set: { draft?.share_allowed = $0 }))
+                            if current.batch_hidden == true {
+                                Label("所属批次仅管理员可见", systemImage: "eye.slash")
+                                    .font(.footnote).foregroundStyle(NativeTheme.secondaryText)
+                            }
                         }
                         Section("时间") {
                             Toggle("指定归档日期", isOn: $useArchive)

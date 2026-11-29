@@ -8,6 +8,7 @@ Set **Allow sharing** during normal content editing. When creating a link, choos
 - **Folder:** open it, choose **Edit folder**, change **Allow sharing**, and save. Disabling a folder hides all its contents too.
 - **Timeline day:** toggle **Allow sharing this day** in the date action bar. It saves immediately and controls all files, folders, and diaries on that day.
 - **Diary:** change **Allow sharing** in its editor and save.
+- Administrators can set a **named batch** to **Administrators only** in the iOS batch settings. This hides the whole batch from family members and existing share links, including media added later. Making the batch visible again restores access subject to each item's, folder's, and day's settings.
 
 Sharing is allowed by default. These persistent settings apply to **all existing and new links**. A file is hidden if its parent folder or day disallows sharing, even when the file itself allows it. Enabling this option does not publish a link. Disabled content is visible only to administrators. Regular editors and viewers cannot see it in the signed-in management interface, timeline, search, folders, or diaries, even when they uploaded it themselves. Folder and day restrictions apply to their contents. Direct detail, preview, download, and edit requests enforce the same restrictions. Administrators retain access and can allow sharing again.
 
@@ -67,5 +68,7 @@ Alembic revision `0008` adds `share_allowed` to media, folders, and diaries, and
 ```
 
 Submit multiple profiles as the `profile_ids` array in `POST /api/shares`. An empty array includes all content in the selected range. Deploy with migration `0027` to preserve existing link tokens and profile scopes. For selected-media shares, the server applies the media selection, profiles, and sharing permissions together.
+
+Migration `0029` adds batch settings to the database and portable backups. `GET /api/media-batches` searches and paginates named batches visible to the current account. `GET /api/media-batches/detail?name=…` returns the counts and dates, and `GET /api/media?batch_name=…` lists media in an exact named batch. Administrators can update `hidden`, `note`, or `timeline_date` with `PATCH /api/media-batches/settings?name=…`. A null archive date switches back to the capture date. Media responses expose the inherited `batch_hidden` restriction and retain `share_allowed` as the individual setting.
 
 Deploy the backend, frontend build, and Nginx changes together. A link pointing to your own localhost is not reachable by external recipients; use a publicly reachable HTTPS deployment domain for real sharing.

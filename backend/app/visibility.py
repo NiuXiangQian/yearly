@@ -13,6 +13,8 @@ def sharing_visibility(model):
     else:
         day = func.date(Event.start_at)
     conditions = [model.share_allowed.is_(True), or_(day.is_(None), day.not_in(blocked_days))]
+    if model is Media:
+        conditions.append(~Media.batch_hidden)
     return and_(*conditions)
 
 

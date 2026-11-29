@@ -14,8 +14,10 @@ from sqlalchemy import (
     Numeric,
     Date,
     Time,
+    and_,
+    select,
 )
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, column_property, mapped_column, relationship
 from .db import Base, ID, DT, now
 
 
@@ -110,12 +112,24 @@ class TimelineFolder(Base, Timestamp, ModifiedBy):
     status: Mapped[str] = mapped_column(String(16), default="active")
 
 
+class MediaBatchSetting(Base, Timestamp, ModifiedBy):
+    __tablename__ = "media_batch_setting"
+    __table_args__ = {"mysql_row_format": "DYNAMIC"}
+    id: Mapped[int] = mapped_column(ID, primary_key=True)
+    name: Mapped[str] = mapped_column(String(255), unique=True)
+    hidden: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    note: Mapped[str] = mapped_column(String(500), default="", server_default="")
+
+
 class Media(Base, Timestamp, ModifiedBy):
     share_allowed: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="1"
     )
     __tablename__ = "media"
-    __table_args__ = (Index("ix_media_status_taken", "status", "taken_at_local", "id"),)
+    __table_args__ = (
+        Index("ix_media_status_taken", "status", "taken_at_local", "id"),
+        Index("ix_media_batch", "purpose", "status", "batch_name", mysql_length={"batch_name": 150}),
+    )
     id: Mapped[int] = mapped_column(ID, primary_key=True)
     owner_id: Mapped[int] = mapped_column(ForeignKey("sys_user.id"))
     folder_id: Mapped[int | None] = mapped_column(
@@ -127,6 +141,12 @@ class Media(Base, Timestamp, ModifiedBy):
     media_type: Mapped[str] = mapped_column(String(16))
     title: Mapped[str] = mapped_column(String(255), default="")
     batch_name: Mapped[str] = mapped_column(String(255), default="", server_default="")
+    batch_hidden = column_property(and_(
+        purpose == "memory",
+        select(MediaBatchSetting.id).where(
+            MediaBatchSetting.name == batch_name, MediaBatchSetting.hidden.is_(True),
+        ).correlate_except(MediaBatchSetting).exists(),
+    ))
     timeline_date: Mapped[date | None] = mapped_column(Date)
     sort_order: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     remark: Mapped[str] = mapped_column(Text, default="")

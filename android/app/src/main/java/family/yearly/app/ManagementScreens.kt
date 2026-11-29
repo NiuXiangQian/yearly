@@ -436,6 +436,7 @@ val resourceLabels =
     linkedMapOf(
         "" to "全部类型",
         "media" to "文件",
+        "media_batch_setting" to "批次设置",
         "timeline_folder" to "文件夹",
         "child" to "档案",
         "timeline_event" to "日记",
@@ -453,6 +454,8 @@ val fieldLabels =
         "password" to "密码",
         "status" to "状态",
         "share_allowed" to "允许分享",
+        "hidden" to "仅管理员可见",
+        "note" to "批次备注",
         "child_ids" to "人物与宠物",
         "faces" to "人脸确认",
         "media_ids" to "关联影像",

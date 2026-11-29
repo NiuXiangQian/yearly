@@ -100,6 +100,9 @@ fun MediaEditor(model: AppModel, memory: Memory, close: () -> Unit) {
         Field("纬度", latitude) { latitude = it }
         Field("经度", longitude) { longitude = it }
         ToggleRow("允许分享", share) { share = it }
+        if (row.optBoolean("batch_hidden")) {
+            Text("所属批次仅管理员可见", style = MaterialTheme.typography.bodySmall)
+        }
         SectionTitle("关联人物与宠物")
         PeoplePicker(model.profiles, children) { children = it }
         if (account?.admin == true) {

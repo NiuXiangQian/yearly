@@ -372,6 +372,9 @@ struct NativeAppShell: View {
                                     }.padding(.vertical, 10)
                                 }
                                 Section("管理与记录") {
+                                    NavigationLink { NativeBatchesView(timeline: timeline) } label: {
+                                        NativeSettingsLabel(title: "批次查询", symbol: "square.stack")
+                                    }
                                     if session.isAdmin {
                                         NavigationLink { NativeOrganizationHomeView(session: session, onUpdated: { Task { await timeline.load(refresh: true) } }) } label: {
                                             NativeSettingsLabel(title: "照片助手", symbol: "sparkles", detail: "整理家人相册 · 自动整理记录")

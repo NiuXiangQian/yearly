@@ -192,6 +192,8 @@ def create_upload(
             != signature
         ):
             continue
+        if existing.batch_hidden and user.role != "admin":
+            raise HTTPException(409, "相同原件已有记录，无法重复创建")
         if existing.status == "uploading":
             tasks = db.scalars(select(UploadTask).where(
                 UploadTask.media_id == existing.id,
