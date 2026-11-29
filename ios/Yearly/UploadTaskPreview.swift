@@ -208,44 +208,18 @@ struct UploadTaskPreview: View {
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                Color.black.ignoresSafeArea()
-                if let player {
-                    VideoPlayer(player: player)
-                } else if case let .image(image) = content {
-                    Image(uiImage: image).resizable().scaledToFit()
-                        .accessibilityLabel("照片预览")
-                } else if case let .livePhoto(livePhoto) = content {
-                    UploadLivePhotoView(photo: livePhoto, playback: livePlayback)
-                        .overlay(alignment: .topLeading) {
-                            Button { livePlayback += 1 } label: {
-                                Label("播放实况", systemImage: "livephoto")
-                                    .font(.subheadline.weight(.semibold))
-                                    .padding(.horizontal, 12)
-                                    .frame(minHeight: 44)
-                                    .background(.black.opacity(0.72), in: Capsule())
-                            }
-                            .padding(12)
-                        }
-                } else if loading {
-                    ProgressView("正在载入预览…")
-                } else {
-                    VStack(spacing: 16) {
-                        Text("暂时无法查看这项影像").multilineTextAlignment(.center)
-                        Button("重试预览") { attempt += 1 }
-                            .buttonStyle(.bordered)
-                    }
-                    .padding()
-                }
-            }
-            .foregroundStyle(.white)
-            .tint(.white)
-            .navigationTitle(item.name)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarColorScheme(.dark, for: .navigationBar)
-            .toolbarBackground(.black, for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
+            Color.black
+                .overlay { previewContent }
+                .clipped()
+                .background { Color.black.ignoresSafeArea() }
+                .foregroundStyle(.white)
+                .tint(.white)
+                .navigationTitle(item.name)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbarColorScheme(.dark, for: .navigationBar)
+                .toolbarBackground(.black, for: .navigationBar)
+                .toolbarBackground(.visible, for: .navigationBar)
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
         }
         .task(id: attempt) {
             loading = true
@@ -272,6 +246,36 @@ struct UploadTaskPreview: View {
         }
     }
 
+    @ViewBuilder private var previewContent: some View {
+        if let player {
+            VideoPlayer(player: player)
+        } else if case let .image(image) = content {
+            Image(uiImage: image).resizable().scaledToFit()
+                .accessibilityLabel("照片预览")
+        } else if case let .livePhoto(livePhoto) = content {
+            UploadLivePhotoView(photo: livePhoto, playback: livePlayback)
+                .overlay(alignment: .topLeading) {
+                    Button { livePlayback += 1 } label: {
+                        Label("播放实况", systemImage: "livephoto")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 44)
+                            .background(.black.opacity(0.72), in: Capsule())
+                    }
+                    .padding(12)
+                }
+        } else if loading {
+            ProgressView("正在载入预览…")
+        } else {
+            VStack(spacing: 16) {
+                Text("暂时无法查看这项影像").multilineTextAlignment(.center)
+                Button("重试预览") { attempt += 1 }
+                    .buttonStyle(.bordered)
+            }
+            .padding()
+        }
+    }
+
     private func stopPlayback() {
         playerStatus?.invalidate()
         playerStatus = nil
@@ -295,6 +299,11 @@ private struct UploadLivePhotoView: UIViewRepresentable {
         view.contentMode = .scaleAspectFit
         view.livePhoto = photo
         return view
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: PHLivePhotoView, context: Context) -> CGSize? {
+        guard let width = proposal.width, let height = proposal.height else { return nil }
+        return CGSize(width: width, height: height)
     }
 
     func updateUIView(_ view: PHLivePhotoView, context: Context) {

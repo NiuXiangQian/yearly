@@ -616,7 +616,7 @@ struct NativeUploadView: View {
                     batchActions
                 }
             }
-            .nativeSheet(item: $previewItem) { item in
+            .fullScreenCover(item: $previewItem) { item in
                 UploadTaskPreview(item: items.first { $0.id == item.id } ?? item, queue: queue, session: session)
             }
             .nativeSheet(isPresented: $showingBatchSettings) {
