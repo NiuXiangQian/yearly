@@ -63,8 +63,7 @@ import Photos
     var uploadRate: Double? { uploadSpeed.bytesPerSecond() }
     @Published private(set) var preparation: Preparation?
     @Published private(set) var uploadGroup: Set<UUID> = []
-    @Published private(set) var hasContinuedExecution = false
-    @Published var continuedExecutionNotice: String?
+    private var hasContinuedExecution = false
     var requestContinuedExecution: (() -> Void)?
     private var store: UploadStore?
     private var workers: [Work: Task<Void, Never>] = [:]

@@ -99,12 +99,10 @@ final class YearlyAppDelegate: NSObject, UIApplicationDelegate {
 
         let request = BGContinuedProcessingTaskRequest(identifier: identifier, title: Self.title,
                                                        subtitle: subtitle(for: queue.batchProgress(for: batch)))
-        queue.continuedExecutionNotice = nil
         awaitingTask = true
         do { try BGTaskScheduler.shared.submit(request) }
         catch {
             logger.info("Continued execution unavailable: \(error.localizedDescription, privacy: .public)")
-            queue.continuedExecutionNotice = "iOS 暂时无法开启后台进度。"
             awaitingTask = false
             batch = []
         }
