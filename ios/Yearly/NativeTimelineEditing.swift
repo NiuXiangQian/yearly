@@ -379,12 +379,8 @@ struct NativeDiaryEditor: View {
                         if useEnd { DatePicker("结束时间", selection: $end).environment(\.timeZone, NativeLocalDateTime.zone) }
                         if useStart && useEnd && end < start { Text("结束时间不能早于开始时间。").font(.caption).foregroundStyle(.red) }
                     }
-                    Section("人物与宠物") {
-                        ForEach(profiles) { profile in
-                            Toggle(profile.label, isOn: Binding(get: { people.contains(profile.id) }, set: {
-                                if $0 { people.insert(profile.id) } else { people.remove(profile.id) }
-                            }))
-                        }
+                    Section {
+                        NativeProfilePickerLink(title: "人物与宠物", session: session, profiles: profiles, selection: $people)
                     }
                     if !linkedIDs.isEmpty {
                         Section("关联影像") {
@@ -754,7 +750,6 @@ struct NativeBatchMediaEditor: View {
     @State private var newName = ""
     @State private var mode = PeopleMode.add
     @State private var people: Set<Int> = []
-    @State private var search = ""
     @State private var busy = false
     @State private var failure = ""
     @State private var moving = false
@@ -884,49 +879,22 @@ struct NativeBatchMediaEditor: View {
     }
 
     private var peopleForm: some View {
-        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matches = store.profiles.filter {
-            query.isEmpty || $0.label.localizedStandardContains(query) || $0.name.localizedStandardContains(query)
-        }
-        return VStack(spacing: 0) {
+        VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
                 Picker("关联方式", selection: $mode) {
                     ForEach(PeopleMode.allCases, id: \.self) { Text($0.label).tag($0) }
                 }
                 .pickerStyle(.segmented)
-                Text(mode.detail).font(.footnote).foregroundStyle(NativeTheme.secondaryText)
+                Text("应用于所选 \(items.count) 项影像。\(mode.detail)")
+                    .font(.footnote).foregroundStyle(NativeTheme.secondaryText)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
-            List {
-                Section {
-                    if store.profilesLoading && store.profiles.isEmpty {
-                        ProgressView("正在读取人物与宠物…")
-                    } else if !store.profilesError.isEmpty {
-                        Label(store.profilesError, systemImage: "exclamationmark.circle")
-                            .foregroundStyle(NativeTheme.inputError)
-                        Button("重新读取档案") { Task { await store.loadProfiles(refresh: true) } }
-                    } else if matches.isEmpty {
-                        Text(query.isEmpty ? "暂无人物与宠物档案" : "没有匹配的人物或宠物")
-                            .foregroundStyle(NativeTheme.secondaryText)
-                    } else {
-                        ForEach(matches) { profile in
-                            NativeFilterOption(title: profile.label, selected: people.contains(profile.id)) {
-                                if !people.insert(profile.id).inserted { people.remove(profile.id) }
-                            }
-                            .tint(Color.primary)
-                            .listRowInsets(EdgeInsets(top: 0, leading: 18, bottom: 0, trailing: 18))
-                        }
-                    }
-                } header: {
-                    Text("应用于所选 \(items.count) 项影像")
-                }
-            }
-            .listStyle(.insetGrouped)
+            NativeProfilePicker(title: "人物与宠物", session: store.session, profiles: store.profiles, selection: $people,
+                showsDone: false, loading: store.profilesLoading, error: store.profilesError,
+                retry: { Task { await store.loadProfiles(refresh: true) } })
         }
         .background(Color(uiColor: .systemGroupedBackground))
-        .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索人物或宠物")
-        .scrollDismissesKeyboard(.interactively)
         .disabled(busy)
         .navigationTitle("人物与宠物")
         .navigationBarTitleDisplayMode(.inline)
@@ -935,7 +903,7 @@ struct NativeBatchMediaEditor: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             saveBar(peopleAction, enabled: !store.profilesLoading && store.profilesError.isEmpty && (!people.isEmpty || mode == .replace),
-                    detail: "已选 \(people.count) 个档案", destructive: mode == .replace && people.isEmpty) {
+                    destructive: mode == .replace && people.isEmpty) {
                 if mode == .add { Task { await savePeople() } }
                 else { confirmingPeople = true }
             }
@@ -954,10 +922,9 @@ struct NativeBatchMediaEditor: View {
         }
     }
 
-    private func saveBar(_ title: String, enabled: Bool, detail: String? = nil, destructive: Bool = false,
+    private func saveBar(_ title: String, enabled: Bool, destructive: Bool = false,
                          action: @escaping () -> Void) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let detail { Text(detail).font(.footnote).foregroundStyle(NativeTheme.secondaryText) }
             if !failure.isEmpty {
                 Label(failure, systemImage: "exclamationmark.circle")
                     .font(.footnote).foregroundStyle(NativeTheme.inputError)

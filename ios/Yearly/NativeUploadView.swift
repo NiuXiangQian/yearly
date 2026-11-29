@@ -27,7 +27,6 @@ struct NativeUploadView: View {
     @State private var openingPicker = false
     @State private var loadedProfileRevision: Int?
     @State private var showingBatchSettings = false
-    @State private var profileSearch = ""
     @State private var showFinished = false
     @State private var listRevision = 0
     @State private var expandedTaskID: UUID?
@@ -36,7 +35,7 @@ struct NativeUploadView: View {
     @State private var cancelling: UploadItem?
 
     private var chosenNames: String {
-        let names = profiles.filter { children.contains($0.id) }.map { $0.nickname.isEmpty ? $0.name : $0.nickname }
+        let names = profiles.filter { children.contains($0.id) }.map(\.displayName)
         return names.isEmpty ? "仅家庭时光" : names.joined(separator: "、")
     }
     private var batchNameError: String? {
@@ -324,7 +323,6 @@ struct NativeUploadView: View {
             Divider()
             layout {
                 Button {
-                    profileSearch = ""
                     showingBatchSettings = true
                 } label: {
                     if compact {
@@ -379,35 +377,23 @@ struct NativeUploadView: View {
     private var batchSettings: some View {
         NavigationStack {
             Form {
-                if profileSearch.isEmpty {
-                    Section {
-                        NativeFormField(title: "批次名称", error: batchNameError) {
-                            TextField("", text: $batchName, prompt: NativeTheme.inputPrompt("可留空"))
-                        }
-                        Toggle("设置本批归档日期", isOn: $useArchiveDate)
-                        if useArchiveDate {
-                            DatePicker("归档日期", selection: $archiveDate, displayedComponents: .date)
-                                .accessibilityIdentifier("upload-archive-date")
-                        }
+                Section {
+                    NativeFormField(title: "批次名称", error: batchNameError) {
+                        TextField("", text: $batchName, prompt: NativeTheme.inputPrompt("可留空"))
                     }
-                    .listRowBackground(NativeTheme.surface)
+                    Toggle("设置本批归档日期", isOn: $useArchiveDate)
+                    if useArchiveDate {
+                        DatePicker("归档日期", selection: $archiveDate, displayedComponents: .date)
+                            .accessibilityIdentifier("upload-archive-date")
+                    }
                 }
-                Section("关联人物与宠物") {
-                    if profileSearch.isEmpty {
-                        profileOption("仅家庭时光", symbol: "house", selected: children.isEmpty) { selectPeople([]) }
-                    }
-                    let matches = profiles.filter { profileSearch.isEmpty || $0.label.localizedCaseInsensitiveContains(profileSearch) }
-                    ForEach(matches) { profile in
-                        profileOption(profile.label, symbol: profile.profile_type == "pet" ? "pawprint" : "person.crop.circle",
-                                      selected: children.contains(profile.id)) {
-                            var updated = children
-                            if !updated.insert(profile.id).inserted { updated.remove(profile.id) }
-                            selectPeople(updated)
-                        }
-                    }
-                    if !profileSearch.isEmpty && matches.isEmpty {
-                        Text("没有匹配的人物或宠物").foregroundStyle(NativeTheme.secondaryText)
-                    }
+                .listRowBackground(NativeTheme.surface)
+                Section {
+                    NativeProfilePickerLink(title: "关联人物与宠物", session: session, profiles: profiles,
+                        selection: Binding(get: { children }, set: {
+                            selectPeople($0)
+                            UISelectionFeedbackGenerator().selectionChanged()
+                        }), emptyLabel: "仅家庭时光", emptySymbol: "house")
                 }
                 .listRowBackground(NativeTheme.surface)
             }
@@ -415,7 +401,6 @@ struct NativeUploadView: View {
             .navigationBarTitleDisplayMode(.inline)
             .scrollContentBackground(.hidden)
             .background(NativeTheme.background)
-            .searchable(text: $profileSearch, prompt: "搜索人物或宠物")
             .scrollDismissesKeyboard(.interactively)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -423,27 +408,6 @@ struct NativeUploadView: View {
                 }
             }
         }
-    }
-
-    private func profileOption(_ title: String, symbol: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button {
-            action()
-            UISelectionFeedbackGenerator().selectionChanged()
-        } label: {
-            HStack(spacing: 8) {
-                Label(title, systemImage: symbol)
-                Spacer(minLength: 0)
-                if selected {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(NativeTheme.accent)
-                        .accessibilityHidden(true)
-                }
-            }
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func taskProgress(_ item: UploadItem) -> ByteProgress? {

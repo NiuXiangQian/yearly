@@ -47,6 +47,18 @@ struct UploadAccount: Decodable {
         role == "admin" || (role == "member" && (allowed ?? (ownerID == id)))
     }
 }
+struct NativeMediaFile: Decodable, Identifiable {
+    let id: Int
+    let file_role: String
+    let original_filename: String
+    let mime_type: String
+    let file_size: Int64
+    let sha256: String?
+    let crc64: String?
+}
+
+struct NativeMediaResource: Decodable { let url: String?; let status: String; let message: String? }
+
 struct UploadProfile: Decodable, Identifiable {
     let id: Int
     let name: String

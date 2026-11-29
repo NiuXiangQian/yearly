@@ -105,15 +105,13 @@ struct ShareUploadView: View {
                     }
                 }
                 if !ready.isEmpty {
-                    Section {
-                        if profiles.isEmpty { Text("未关联人物，上传到家庭时间线。").foregroundStyle(.secondary) }
-                        ForEach(profiles) { profile in
-                            Toggle(profile.label, isOn: Binding(get: { children.contains(profile.id) }, set: {
-                                if $0 { children.insert(profile.id) } else { children.remove(profile.id) }
-                            }))
+                    if let session {
+                        Section {
+                            NativeProfilePickerLink(title: "关联人物与宠物", session: session, profiles: profiles,
+                                selection: $children, emptyLabel: "仅家庭时光", emptySymbol: "house")
                         }
-                    } header: { Text("关联人物与宠物") } footer: { Text("可以多选；不选则仅收录到家庭时间线。") }
-                    .disabled(queue.running || loading)
+                        .disabled(queue.running || loading)
+                    }
                     Section {
                         Toggle("指定归档日期", isOn: $useArchiveDate)
                         if useArchiveDate { DatePicker("归档日期", selection: $archiveDate, displayedComponents: .date) }

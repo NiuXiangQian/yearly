@@ -1,25 +1,6 @@
 import SwiftUI
 import PhotosUI
 
-private enum ProfileColor {
-    static let fallback = "#bf775d"
-
-    static func color(_ hex: String?) -> Color {
-        let text = hex ?? fallback
-        let rgb = text.hasPrefix("#") && text.count == 7 ? UInt32(text.dropFirst(), radix: 16) ?? 0xbf775d : 0xbf775d
-        return Color(red: Double((rgb >> 16) & 255) / 255,
-                     green: Double((rgb >> 8) & 255) / 255,
-                     blue: Double(rgb & 255) / 255)
-    }
-
-    static func hex(_ color: Color) -> String? {
-        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
-        guard UIColor(color).getRed(&red, green: &green, blue: &blue, alpha: &alpha) else { return nil }
-        let rgb = [red, green, blue].map { Int((min(1, max(0, $0)) * 255).rounded()) }
-        return String(format: "#%02x%02x%02x", rgb[0], rgb[1], rgb[2])
-    }
-}
-
 struct NativeFamilyView: View {
     @ObservedObject var store: NativeTimelineStore
     let showTimeline: (UploadProfile) -> Void
@@ -293,19 +274,6 @@ private struct NativeFamilyDetail: View {
     private var portrait: some View {
         NativeFamilyAvatar(session: session, mediaID: profile.avatar_media_id, name: profile.displayName,
                            pet: profile.isPet, color: profile.portraitColor, size: 144, cornerRadius: 24)
-    }
-}
-
-private extension UploadProfile {
-    var displayName: String { nickname.isEmpty ? name : nickname }
-    var isPet: Bool { profile_type == "pet" }
-    var portraitColor: Color { ProfileColor.color(theme_color) }
-    var kindLabel: String { isPet ? "宠物" : profile_type == "child" ? "孩子" : "人物" }
-
-    var portraitSubtitle: String {
-        let details = isPet ? [species, breed].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-            : relationship ?? ""
-        return details.isEmpty || details == displayName ? kindLabel : details
     }
 }
 

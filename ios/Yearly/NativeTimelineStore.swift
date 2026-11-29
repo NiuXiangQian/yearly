@@ -1,15 +1,6 @@
 import Foundation
 import Combine
 
-struct NativeMediaFile: Decodable, Identifiable {
-    let id: Int
-    let file_role: String
-    let original_filename: String
-    let mime_type: String
-    let file_size: Int64
-    let sha256: String?
-    let crc64: String?
-}
 struct NativeMediaMetadata: Decodable {
     let parser_name: String?
     let parser_version: String?
@@ -117,7 +108,6 @@ struct NativeUploader: Decodable, Identifiable {
     var nickname: String? = nil
     var displayName: String { if let nickname, !nickname.isEmpty { return nickname }; return username }
 }
-struct NativeMediaResource: Decodable { let url: String?; let status: String; let message: String? }
 
 // Existing dates fill the rail, independent of calendar gaps and photos per day.
 struct NativeTimelineScale {

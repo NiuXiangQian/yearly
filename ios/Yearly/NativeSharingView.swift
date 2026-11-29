@@ -82,7 +82,7 @@ struct NativeSharingView: View {
 
     private var selectedProfiles: [UploadProfile] { profiles.filter { profileIDs.contains($0.id) } }
 
-    private var profileNames: String { selectedProfiles.map { $0.nickname.isEmpty ? $0.name : $0.nickname }.joined(separator: "、") }
+    private var profileNames: String { selectedProfiles.map(\.displayName).joined(separator: "、") }
 
     private var valid: Bool {
         guard duration.valid, titleError == nil, !store.busy, store.session.canEdit,
@@ -325,25 +325,12 @@ struct NativeSharingView: View {
     }
 
     private var profileChoices: some View {
-        List {
-            Section {
-                NativeFilterOption(title: "全部内容", selected: allProfiles) {
-                    allProfiles = true
-                    profileIDs = []
-                }
-                ForEach(profiles) { profile in
-                    NativeFilterOption(title: profile.label, selected: profileIDs.contains(profile.id)) {
-                        allProfiles = false
-                        if profileIDs.contains(profile.id) { profileIDs.remove(profile.id) }
-                        else { profileIDs.insert(profile.id) }
-                    }
-                }
-            } footer: {
-                Text("选择人物后，仅分享关联任一所选人物的内容。")
-            }
-        }
-        .navigationTitle("分享人物")
-        .navigationBarTitleDisplayMode(.inline)
+        NativeProfilePicker(title: "分享人物", session: store.session, profiles: profiles,
+            selection: Binding(get: { profileIDs }, set: { profileIDs = $0; allProfiles = false }),
+            shortcuts: [.init(title: "全部内容", symbol: "rectangle.stack", selected: { allProfiles }, action: {
+                allProfiles = true
+                profileIDs = []
+            })], hint: "分享关联任一所选人物或宠物的内容。")
     }
 
     private var history: some View {

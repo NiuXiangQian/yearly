@@ -218,14 +218,9 @@ struct NativeMemoryReviewView: View {
             Text(count > 0 ? "已选 \(count) 项" : "勾选属于同一人物或宠物的记录")
                 .font(.subheadline).foregroundStyle(.secondary)
             if count > 0 {
-                Picker(store.batchSelection.first?.kind == .pet ? "关联宠物" : "关联人物", selection: $batchProfile) {
-                    Text("请选择").tag(0)
-                    ForEach(store.batchProfiles) { profile in
-                        Text(profile.nickname.isEmpty ? profile.name : profile.nickname).tag(profile.id)
-                    }
-                }
-                .frame(minHeight: 44)
-                .disabled(store.busy)
+                NativeSingleProfilePickerField(title: store.batchSelection.first?.kind == .pet ? "关联宠物" : "关联人物",
+                    session: store.session, profiles: store.batchProfiles, selection: $batchProfile)
+                    .disabled(store.busy)
                 Button {
                     Task {
                         if await store.confirmSelected(childID: batchProfile) {
@@ -346,10 +341,9 @@ struct NativeMemoryReviewView: View {
                         }
                     }
                 }
-                Picker("确认人物", selection: Binding(get: { person }, set: { groupPeople[id] = $0 })) {
-                    Text("请选择").tag(0)
-                    ForEach(store.people) { person in Text(person.nickname.isEmpty ? person.name : person.nickname).tag(person.id) }
-                }.frame(minHeight: 44).disabled(store.busy)
+                NativeSingleProfilePickerField(title: "确认人物", session: store.session, profiles: store.people,
+                    selection: Binding(get: { groupPeople[id, default: 0] }, set: { groupPeople[id] = $0 }))
+                    .disabled(store.busy)
                 Button("确认 \(selected.count) 份影像") {
                     Task {
                         if await store.confirmFaceGroup(ids: selected, childID: person) {
@@ -398,11 +392,9 @@ struct NativeMemoryReviewView: View {
                     }
                 }.buttonStyle(.borderless).frame(minHeight: 44).disabled(store.busy)
             }
-            Picker("关联人物", selection: faceChoice(face)) {
-                Text("待确认").tag(0)
-                ForEach(store.people) { Text($0.name).tag($0.id) }
-                Text("忽略这张脸").tag(-1)
-            }.disabled(store.busy)
+            NativeSingleProfilePickerField(title: "关联人物", session: store.session, profiles: store.people,
+                selection: faceChoice(face), emptyLabel: "待确认", ignoredLabel: "忽略这张脸")
+                .disabled(store.busy)
             Button(faceChoice(face).wrappedValue == -1 ? "忽略人脸" : "保存人物确认") {
                 Task { if await store.confirm(face: face, mediaID: media.id) { onUpdated() } }
             }
@@ -425,11 +417,9 @@ struct NativeMemoryReviewView: View {
             }
             sourceButton(media, seconds: dog.frame_seconds)
             MemoryCandidateChoices(candidates: dog.candidates, choice: dogChoice(dog, mediaID: media.id), busy: store.busy)
-            Picker("关联宠物", selection: dogChoice(dog, mediaID: media.id)) {
-                Text("待确认").tag(0)
-                ForEach(store.dogs) { Text($0.name).tag($0.id) }
-                Text("忽略").tag(-1)
-            }.disabled(store.busy)
+            NativeSingleProfilePickerField(title: "关联宠物", session: store.session, profiles: store.dogs,
+                selection: dogChoice(dog, mediaID: media.id), emptyLabel: "待确认", ignoredLabel: "忽略这只宠物")
+                .disabled(store.busy)
             Button("确认宠物") { Task { await store.confirm(dog: dog, mediaID: media.id); onUpdated() } }
                 .buttonStyle(NativeActionStyle(kind: .primary)).disabled(store.busy || dogChoice(dog, mediaID: media.id).wrappedValue == dog.choice)
         }.padding(.vertical, 6)
@@ -440,7 +430,7 @@ struct NativeMemoryReviewView: View {
         } label: {
             Label(media.media_type == "video" || seconds != nil ? "查看来源视频" : "查看来源照片", systemImage: "photo.on.rectangle")
                 .frame(minHeight: 44)
-        }.disabled(store.busy)
+        }.buttonStyle(.borderless).disabled(store.busy)
     }
     private func faceChoice(_ face: MemoryReviewFace) -> Binding<Int> {
         Binding(get: { store.faceChoices[face.id] ?? face.choice }, set: { store.faceChoices[face.id] = $0 })
@@ -471,17 +461,19 @@ private struct MemoryCandidateChoices: View {
     var body: some View {
         if candidates.isEmpty { Text("没有足够相似的参考样本，请手动选择。").font(.caption).foregroundStyle(.secondary) }
         ForEach(candidates) { candidate in
-            Button { choice = candidate.child_id } label: {
-                HStack(spacing: 12) {
-                    MemoryReviewThumbnail(source: candidate.reference_thumbnail)
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("可能是 \(candidate.name)").font(.subheadline.weight(.semibold))
-                        Text("相似度 \(candidate.similarity, specifier: "%.2f")，供人工判断").font(.caption).foregroundStyle(.secondary)
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                    Image(systemName: choice == candidate.child_id ? "checkmark.circle.fill" : "circle")
-                }.foregroundStyle(NativeTheme.accent).padding(10)
-                    .background(NativeTheme.accent.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
-            }.buttonStyle(.plain).disabled(busy).accessibilityLabel("选择推荐档案 \(candidate.name)")
+            Button {
+                choice = candidate.child_id
+            } label: {
+                NativeProfileChoiceRow(title: "可能是 \(candidate.name)",
+                    detail: "相似度 \(candidate.similarity.formatted(.number.precision(.fractionLength(2))))，供人工判断",
+                    selected: choice == candidate.child_id) {
+                    MemoryReviewThumbnail(source: candidate.reference_thumbnail, width: 56, height: 64)
+                }
+                .padding(.horizontal, 10)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+            }
+            .buttonStyle(.plain).disabled(busy)
+            .accessibilityLabel("选择推荐档案 \(candidate.name)")
         }
     }
 }
@@ -556,7 +548,7 @@ private struct NativeOrganizationReviewSections: View {
             }
             ForEach(queue.items) { entry in
                 Section {
-                    NativeOrganizationReviewCard(entry: entry, profiles: store.profiles, busy: store.busy,
+                    NativeOrganizationReviewCard(entry: entry, session: store.session, profiles: store.profiles, busy: store.busy,
                         preview: { preview(entry.media, entry.frame_seconds) },
                         review: { action, remember, tags, person in Task {
                             await store.reviewOrganization(entry, action: action, remember: remember, tags: tags, childID: person)
@@ -572,6 +564,7 @@ private struct NativeOrganizationReviewSections: View {
 
 private struct NativeOrganizationReviewCard: View {
     let entry: MemoryOrganizationEntry
+    let session: NativeSession
     let profiles: [UploadProfile]
     let busy: Bool
     let preview: () -> Void
@@ -580,9 +573,9 @@ private struct NativeOrganizationReviewCard: View {
     @State private var selected: Set<String>
     @State private var person: Int
     @State private var remember = false
-    init(entry: MemoryOrganizationEntry, profiles: [UploadProfile], busy: Bool, preview: @escaping () -> Void,
+    init(entry: MemoryOrganizationEntry, session: NativeSession, profiles: [UploadProfile], busy: Bool, preview: @escaping () -> Void,
          review: @escaping (String, Bool, [String: String?], Int) -> Void) {
-        self.entry = entry; self.profiles = profiles; self.busy = busy; self.preview = preview; self.review = review
+        self.entry = entry; self.session = session; self.profiles = profiles; self.busy = busy; self.preview = preview; self.review = review
         _labels = State(initialValue: Dictionary(uniqueKeysWithValues: (entry.proposed.tags ?? []).map { tag in (tag, entry.current.decisions?[tag].flatMap { $0 } ?? tag) }))
         _selected = State(initialValue: Set((entry.proposed.tags ?? []).filter { tag in
             if let decisions = entry.current.decisions { return decisions[tag].flatMap { $0 } != nil }
@@ -614,10 +607,10 @@ private struct NativeOrganizationReviewCard: View {
                 Text("\(name(entry.before.child_id)) → \(name(entry.proposed.child_id))")
                 if let reason = entry.evidence.reason { Text(reason).font(.caption).foregroundStyle(.secondary) }
                 if let score = entry.evidence.similarity { Text("相似度 \(score, specifier: "%.2f")").font(.caption).foregroundStyle(.secondary) }
-                Picker("修改关联人物", selection: $person) {
-                    Text("未关联").tag(0)
-                    ForEach(profiles.filter { entry.kind == "pet" ? $0.profile_type == "pet" && $0.species == "狗" : $0.profile_type != "pet" }) { Text($0.name).tag($0.id) }
-                }.disabled(busy)
+                NativeSingleProfilePickerField(title: entry.kind == "pet" ? "修改关联宠物" : "修改关联人物",
+                    session: session, profiles: profiles.filter { entry.kind == "pet" ? $0.isPet && $0.species == "狗" : !$0.isPet },
+                    selection: $person, emptyLabel: "未关联")
+                    .disabled(busy)
             }
             if entry.status == "superseded" {
                 Text("此记录已有后续修改，可打开来源查看当前结果。").font(.caption).foregroundStyle(.secondary)
@@ -783,39 +776,31 @@ private struct NativeCurationView: View {
     }
     private var albumSheet: some View {
         NavigationStack {
-            List {
-                Section {
-                    Text("将 \(store.selected.count) 项照片和视频添加到哪些相册？").font(.headline)
-                    Text("可以选择多个家人或宠物。已有相册不会被替换。")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                }
-                Section("选择相册") {
-                    ForEach(store.profiles) { profile in
-                        Toggle(profile.name, isOn: Binding(get: { store.selectedProfiles.contains(profile.id) }, set: { value in
-                            if value { store.selectedProfiles.insert(profile.id) } else { store.selectedProfiles.remove(profile.id) }
-                        })).disabled(store.busy)
+            NativeProfilePicker(title: "选择相册", session: store.session, profiles: store.profiles,
+                selection: $store.selectedProfiles, showsDone: false,
+                hint: "将 \(store.selected.count) 项加入所选相册并标记为已整理。返回后可撤销。")
+                .disabled(store.busy)
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("返回选照片") { choosingAlbums = false }.disabled(store.busy) } }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if !store.error.isEmpty {
+                            Label(store.error, systemImage: "exclamationmark.circle")
+                                .font(.footnote).foregroundStyle(NativeTheme.inputError)
+                        }
+                        Button {
+                            Task { if await store.save(action: "add") { choosingAlbums = false; onUpdated() } }
+                        } label: {
+                            HStack {
+                                if store.busy { ProgressView().tint(NativeTheme.onAccent) }
+                                Text(store.busy ? "正在保存…" : "添加到相册")
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(NativeActionStyle(kind: .primary))
+                        .disabled(store.busy || store.selectedProfiles.isEmpty || store.selected.isEmpty)
                     }
-                    if store.profiles.isEmpty { Text("还没有家人或宠物档案，请先到“家人”页面添加。").foregroundStyle(.secondary) }
-                }
-                if !store.error.isEmpty { Section { Text(store.error).foregroundStyle(.red) } }
-                if !store.selectedProfiles.isEmpty {
-                    Section("保存后") {
-                        Text("\(store.selected.count) 项将加入：\(store.selectedAlbumNames)。")
-                        Text("同时标记为已整理。返回后可撤销这次操作。").font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .navigationTitle("选择相册").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("返回选照片") { choosingAlbums = false }.disabled(store.busy) } }
-            .safeAreaInset(edge: .bottom) {
-                Button {
-                    Task { if await store.save(action: "add") { choosingAlbums = false; onUpdated() } }
-                } label: {
-                    HStack { if store.busy { ProgressView() }; Text(store.busy ? "正在保存…" : "添加到相册") }.frame(maxWidth: .infinity)
-                }.buttonStyle(NativeActionStyle(kind: .primary))
-                    .disabled(store.busy || store.selectedProfiles.isEmpty || store.selected.isEmpty)
                     .padding(16).background(.bar)
-            }
+                }
         }.nativeInteractiveDismissDisabled(store.busy)
     }
 }

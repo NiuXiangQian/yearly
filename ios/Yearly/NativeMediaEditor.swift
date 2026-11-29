@@ -69,26 +69,26 @@ private struct NativeFaceReview: View {
                                     VStack(alignment: .leading) {
                                         Text("人脸 \(number + 1)")
                                         if let seconds = face.frame_seconds { Text("视频 \(seconds, specifier: "%.1f") 秒").font(.caption) }
-                                        Picker("人物", selection: Binding(get: { choices[face.id] ?? 0 }, set: { choices[face.id] = $0 })) {
-                                            Text("待确认").tag(0)
-                                            ForEach(profiles.filter { $0.profile_type != "pet" }) { person in Text(person.name).tag(person.id) }
-                                            Text("忽略这张脸").tag(-1)
-                                        }
                                     }
                                 }
+                                NativeSingleProfilePickerField(title: "选择人物", session: session, profiles: profiles.filter { !$0.isPet },
+                                    selection: Binding(get: { choices[face.id] ?? 0 }, set: { choices[face.id] = $0 }),
+                                    emptyLabel: "待确认", ignoredLabel: "忽略这张脸")
                                 if face.child_id == nil && !face.ignored && face.candidates.isEmpty {
                                     Text("没有足够相似的已确认样本，请手动选择。").font(.caption).foregroundStyle(.secondary)
                                 }
                                 ForEach(face.candidates) { candidate in
-                                    HStack {
-                                        NativeFaceThumbnail(source: candidate.reference_thumbnail).accessibilityLabel("\(candidate.name) 的参考样本")
-                                        VStack(alignment: .leading) {
-                                            Text("可能是 \(candidate.name)")
-                                            Text("相似度 \(candidate.similarity, specifier: "%.2f")，供人工判断").font(.caption).foregroundStyle(.secondary)
+                                    Button {
+                                        choices[face.id] = candidate.child_id
+                                    } label: {
+                                        NativeProfileChoiceRow(title: "可能是 \(candidate.name)",
+                                            detail: "相似度 \(candidate.similarity.formatted(.number.precision(.fractionLength(2))))，供人工判断",
+                                            selected: choices[face.id] == candidate.child_id) {
+                                            NativeFaceThumbnail(source: candidate.reference_thumbnail)
                                         }
-                                        Spacer()
-                                        Button("选择") { choices[face.id] = candidate.child_id }.buttonStyle(.borderless)
                                     }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("选择推荐档案 \(candidate.name)")
                                 }
                             }.padding(.vertical, 6)
                         }
@@ -245,14 +245,9 @@ struct NativeMediaInfo: View {
                                 Button("清除坐标") { latitude = ""; longitude = "" }
                             }
                         }
-                        Section("人物与宠物") {
-                            ForEach(profiles) { profile in
-                                Toggle(profile.label, isOn: Binding(get: { draft?.child_ids?.contains(profile.id) ?? false }, set: { enabled in
-                                    var ids = Set(draft?.child_ids ?? [])
-                                    if enabled { ids.insert(profile.id) } else { ids.remove(profile.id) }
-                                    draft?.child_ids = ids.sorted()
-                                }))
-                            }
+                        Section {
+                            NativeProfilePickerLink(title: "人物与宠物", session: session, profiles: profiles,
+                                selection: Binding(get: { Set(draft?.child_ids ?? []) }, set: { draft?.child_ids = $0.sorted() }))
                         }
                         if session.isAdmin {
                             NativeFaceReview(session: session, mediaID: item.id, profiles: profiles,
@@ -319,7 +314,7 @@ struct NativeMediaInfo: View {
                 }
             }
             .nativeInteractiveDismissDisabled(saving)
-            .task { await load() }
+            .task { if draft == nil { await load() } }
             .nativeSheet(isPresented: $moving) {
                 NativeFolderMove(session: session, items: [current]) { onSaved(nil) }
             }

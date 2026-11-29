@@ -69,17 +69,8 @@ struct NativeTimelineFilters: View {
                         if store.profilesLoading { ProgressView("正在读取档案…") }
                         else if store.profilesError.isEmpty { Text("暂无档案").foregroundStyle(NativeTheme.secondaryText) }
                     } else {
-                        DisclosureGroup {
-                            NativeFilterOption(title: "全部家人与宠物", selected: selected.isEmpty) { selected = [] }
-                            ForEach(store.profiles) { profile in
-                                NativeFilterOption(title: profile.label, selected: selected.contains(profile.id)) {
-                                    if selected.contains(profile.id) { selected.remove(profile.id) }
-                                    else { selected.insert(profile.id) }
-                                }
-                            }
-                        } label: {
-                            LabeledContent("影像中的家人", value: selected.isEmpty ? "全部" : "已选 \(selected.count) 位")
-                        }
+                        NativeProfilePickerLink(title: "影像中的家人", session: store.session, profiles: store.profiles,
+                            selection: $selected, emptyLabel: "全部家人与宠物", emptySymbol: "person.2")
                     }
                     if !store.profilesError.isEmpty {
                         Text(store.profilesError).font(.footnote).foregroundStyle(.red)

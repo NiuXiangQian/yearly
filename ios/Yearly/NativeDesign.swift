@@ -107,19 +107,21 @@ struct NativeActionStyle: ButtonStyle {
     enum Kind { case primary, secondary, quiet, destructive }
     var kind: Kind = .secondary
     var compact = false
+    var accent = NativeTheme.accent
+    var onAccent = NativeTheme.onAccent
     @Environment(\.isEnabled) private var enabled
 
     private var foreground: Color {
         switch kind {
-        case .primary: NativeTheme.onAccent
+        case .primary: onAccent
         case .destructive: .red
-        case .secondary, .quiet: NativeTheme.accent
+        case .secondary, .quiet: accent
         }
     }
     private var background: Color {
         switch kind {
-        case .primary: NativeTheme.accent
-        case .secondary: NativeTheme.accent.opacity(0.09)
+        case .primary: accent
+        case .secondary: accent.opacity(0.09)
         case .destructive: .red.opacity(0.08)
         case .quiet: .clear
         }
@@ -137,7 +139,7 @@ struct NativeActionStyle: ButtonStyle {
             .overlay {
                 if kind == .secondary {
                     RoundedRectangle(cornerRadius: 11)
-                        .strokeBorder(NativeTheme.accent.opacity(0.13), lineWidth: 1)
+                        .strokeBorder(accent.opacity(0.13), lineWidth: 1)
                 }
             }
             .contentShape(Rectangle())
