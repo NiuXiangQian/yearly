@@ -13,17 +13,26 @@ struct SessionCredential: Codable {
     let value: String
     let expires: Date
 }
+struct RememberedLogin: Codable, Equatable {
+    let username: String
+    let password: String
+}
 protocol SessionCredentialStore {
     func read(site: String) throws -> SessionCredential?
     func write(_ credential: SessionCredential?, site: String) throws
 }
-struct KeychainSessionStore: SessionCredentialStore {
+protocol RememberedLoginStore {
+    func read(site: String) throws -> RememberedLogin?
+    func write(_ login: RememberedLogin?, site: String) throws
+}
+private struct KeychainRecord<Value: Codable> {
+    let service: String
     private func query(_ site: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: "family.yearly.native-session",
+         kSecAttrService as String: service,
          kSecAttrAccount as String: site]
     }
-    func read(site: String) throws -> SessionCredential? {
+    func read(site: String) throws -> Value? {
         var query = query(site)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -33,9 +42,9 @@ struct KeychainSessionStore: SessionCredentialStore {
         guard status == errSecSuccess, let data = result as? Data else {
             throw UploadFailure(message: "无法读取安全登录状态，请解锁设备后重试。")
         }
-        return try JSONDecoder().decode(SessionCredential.self, from: data)
+        return try JSONDecoder().decode(Value.self, from: data)
     }
-    func write(_ credential: SessionCredential?, site: String) throws {
+    func write(_ credential: Value?, site: String) throws {
         let query = query(site)
         guard let credential else {
             let status = SecItemDelete(query as CFDictionary)
@@ -55,13 +64,32 @@ struct KeychainSessionStore: SessionCredentialStore {
     }
 }
 
+struct KeychainSessionStore: SessionCredentialStore {
+    private let record = KeychainRecord<SessionCredential>(service: "family.yearly.native-session")
+    func read(site: String) throws -> SessionCredential? { try record.read(site: site) }
+    func write(_ credential: SessionCredential?, site: String) throws { try record.write(credential, site: site) }
+}
+
+struct KeychainRememberedLoginStore: RememberedLoginStore {
+    private let record = KeychainRecord<RememberedLogin>(service: "family.yearly.native-login")
+    func read(site: String) throws -> RememberedLogin? { try record.read(site: site) }
+    func write(_ login: RememberedLogin?, site: String) throws { try record.write(login, site: site) }
+}
+
 struct LoginCaptcha: Decodable {
     let id: String
     let image: String
-    var png: Data? {
+    let piece: String
+    let width: Int
+    let height: Int
+    let piece_size: Int
+
+    var backgroundPNG: Data? { Self.png(image) }
+    var piecePNG: Data? { Self.png(piece) }
+    private static func png(_ value: String) -> Data? {
         let prefix = "data:image/png;base64,"
-        guard image.hasPrefix(prefix) else { return nil }
-        return Data(base64Encoded: String(image.dropFirst(prefix.count)))
+        guard value.hasPrefix(prefix) else { return nil }
+        return Data(base64Encoded: String(value.dropFirst(prefix.count)))
     }
 }
 
@@ -69,8 +97,11 @@ struct LoginCaptcha: Decodable {
     let site: SiteOrigin
     @Published private(set) var account: UploadAccount?
     @Published private(set) var restoring = true
+    @Published private(set) var remembersLogin: Bool
     @Published var error = ""
+    @Published var rememberError = ""
     private let store: SessionCredentialStore
+    private let loginStore: RememberedLoginStore
     private let defaults: UserDefaults
     private let transport: URLSession
     private var credential: SessionCredential?
@@ -81,16 +112,28 @@ struct LoginCaptcha: Decodable {
     var cacheScope: String? { account.map { "\(site.url.absoluteString)|\($0.id)" } }
     var isAdmin: Bool { account?.role == "admin" }
     var canEdit: Bool { ["admin", "member"].contains(account?.role ?? "") }
-    private var usernameKey: String { "yearly.login.username.\(site.url.absoluteString)" }
+    private var siteKey: String { site.url.absoluteString }
+    private var usernameKey: String { "yearly.login.username.\(siteKey)" }
+    private static func rememberKey(_ site: SiteOrigin) -> String { "yearly.login.remember.\(site.url.absoluteString)" }
     var rememberedUsername: String {
-        get { defaults.string(forKey: usernameKey) ?? "" }
-        set { defaults.set(newValue, forKey: usernameKey) }
+        get { remembersLogin ? (defaults.string(forKey: usernameKey) ?? "") : "" }
+        set { if remembersLogin { defaults.set(newValue, forKey: usernameKey) } }
+    }
+    var rememberedLogin: RememberedLogin? {
+        let username = rememberedUsername
+        guard remembersLogin, let login = try? loginStore.read(site: siteKey),
+              username.isEmpty || username == login.username else { return nil }
+        return login
     }
 
-    init(site: SiteOrigin, store: SessionCredentialStore = KeychainSessionStore(), transport: URLSession? = nil, cacheDirectory: URL? = nil, defaults: UserDefaults = .standard) {
+    init(site: SiteOrigin, store: SessionCredentialStore = KeychainSessionStore(),
+         loginStore: RememberedLoginStore = KeychainRememberedLoginStore(), transport: URLSession? = nil,
+         cacheDirectory: URL? = nil, defaults: UserDefaults = .standard) {
         self.site = site
         self.store = store
+        self.loginStore = loginStore
         self.defaults = defaults
+        self.remembersLogin = defaults.object(forKey: Self.rememberKey(site)) as? Bool ?? true
         self.localCache = NativeLocalCache(directory: cacheDirectory)
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
@@ -161,13 +204,35 @@ struct LoginCaptcha: Decodable {
     }
     func captcha() async throws -> LoginCaptcha {
         let (data, _) = try await send("/auth/captcha", authenticated: false)
-        return try JSONDecoder().decode(LoginCaptcha.self, from: data)
+        let challenge = try JSONDecoder().decode(LoginCaptcha.self, from: data)
+        guard challenge.width > challenge.piece_size, challenge.height >= challenge.piece_size,
+              challenge.piece_size > 0 else { throw UploadFailure(message: "拖动验证加载失败，请重试。") }
+        return challenge
     }
-    func login(username: String, password: String, captcha: LoginCaptcha, answer: String) async throws {
+    func setRememberLogin(_ remember: Bool) throws {
+        if !remember {
+            try loginStore.write(nil, site: siteKey)
+            defaults.removeObject(forKey: usernameKey)
+        }
+        defaults.set(remember, forKey: Self.rememberKey(site))
+        remembersLogin = remember
+    }
+    func login(username: String, password: String, captcha: LoginCaptcha, position: Int) async throws {
         generation += 1
+        rememberError = ""
         let current = generation
-        let body = try JSONSerialization.data(withJSONObject: ["username": username, "password": password, "captcha_id": captcha.id, "captcha": answer])
-        let (data, response) = try await send("/auth/login", method: "POST", body: body, authenticated: false)
+        let body = try JSONSerialization.data(withJSONObject: [
+            "username": username, "password": password, "captcha_id": captcha.id, "captcha_position": position,
+        ])
+        let (data, response): (Data, HTTPURLResponse)
+        do {
+            (data, response) = try await send("/auth/login", method: "POST", body: body, authenticated: false)
+        } catch let failure as NativeAPIError where failure.status == 401 {
+            if current == generation, rememberedLogin == RememberedLogin(username: username, password: password) {
+                try? loginStore.write(nil, site: siteKey)
+            }
+            throw failure
+        }
         guard current == generation else { throw CancellationError() }
         let fields = response.allHeaderFields.reduce(into: [String: String]()) { result, field in
             if let key = field.key as? String, let value = field.value as? String { result[key] = value }
@@ -180,8 +245,13 @@ struct LoginCaptcha: Decodable {
         }
         let account = try JSONDecoder().decode(UploadAccount.self, from: data)
         let saved = SessionCredential(value: cookie.value, expires: expires)
-        try store.write(saved, site: site.url.absoluteString)
-        if let username = account.username { rememberedUsername = username }
+        try store.write(saved, site: siteKey)
+        if remembersLogin {
+            let username = account.username ?? username
+            rememberedUsername = username
+            do { try loginStore.write(RememberedLogin(username: username, password: password), site: siteKey) }
+            catch { rememberError = "已登录，无法将账号密码保存到钥匙串。" }
+        }
         credential = saved; self.account = account; error = ""
     }
     func logout() async throws {
@@ -266,10 +336,23 @@ struct LoginCaptcha: Decodable {
         return try JSONDecoder().decode(UploadProfile.self, from: data)
     }
     func changePassword(current: String, new: String) async throws {
+        let username = account?.username
         _ = try await send("/auth/password", method: "POST", body: JSONSerialization.data(withJSONObject: [
             "old_password": current, "new_password": new,
         ]))
+        if let username { updateRememberedLogin(username: username, newPassword: new) }
         requireLogin(message: "密码已更新，请重新登录。")
+    }
+    func updateRememberedLogin(username: String, newPassword: String?) {
+        if let saved = rememberedLogin, saved.username == account?.username {
+            do {
+                try loginStore.write(RememberedLogin(username: username, password: newPassword ?? saved.password), site: siteKey)
+            } catch {
+                try? loginStore.write(nil, site: siteKey)
+                rememberError = "无法更新钥匙串中的账号密码。"
+            }
+        }
+        rememberedUsername = username
     }
     func requireLogin(message: String) {
         expire()

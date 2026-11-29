@@ -1,18 +1,22 @@
+import base64
+import io
 from datetime import timedelta
+from PIL import Image
 from app.config import Settings, settings
 from app.models import Captcha, UserSession
 from app.db import now
-from app.security import digest
+from app.security import CAPTCHA_TRAVEL, captcha_answer_hash, digest
 from conftest import upload
 
 
-def challenge(context, code="ABCDE"):
+def challenge(context, *, expires_in=5):
+    position = 580
     with context.db() as db:
         db.add(
             Captcha(
                 id="challenge",
-                answer_hash=digest(code),
-                expires_at=now() + timedelta(minutes=5),
+                answer_hash=captcha_answer_hash("challenge", round(position * CAPTCHA_TRAVEL / 1000)),
+                expires_at=now() + timedelta(minutes=expires_in),
             )
         )
         db.commit()
@@ -20,7 +24,7 @@ def challenge(context, code="ABCDE"):
         "username": "admin",
         "password": "testing-password-123",
         "captcha_id": "challenge",
-        "captcha": code,
+        "captcha_position": position,
     }
 
 
@@ -121,7 +125,7 @@ def test_csrf_origin_and_rate_limit(context):
                     "username": "wrong",
                     "password": "wrong",
                     "captcha_id": "missing",
-                    "captcha": "wrong",
+                    "captcha_position": 580,
                 },
             ).status_code
             == 400
@@ -133,7 +137,7 @@ def test_csrf_origin_and_rate_limit(context):
                 "username": "wrong",
                 "password": "wrong",
                 "captcha_id": "missing",
-                "captcha": "wrong",
+                "captcha_position": 580,
             },
         ).status_code
         == 429
@@ -164,16 +168,36 @@ def test_arbitrary_file_signing_denied(context):
     )
 
 
-def test_graphical_captcha_and_secure_cookie(context, monkeypatch):
-
+def test_slider_captcha_and_secure_cookie(context, monkeypatch):
+    monkeypatch.setattr("app.security.secrets.randbelow", lambda _: 70)
     result = context.client.get("/api/auth/captcha")
     assert result.status_code == 200
-    assert result.json()["image"].startswith("data:image/png;base64,")
+    assert result.headers["cache-control"] == "no-store"
+    data = result.json()
+    assert set(data) == {"id", "image", "piece", "width", "height", "piece_size", "environment"}
+    for key, size in (("image", (data["width"], data["height"])), ("piece", (data["piece_size"],) * 2)):
+        prefix, encoded = data[key].split(",", 1)
+        assert prefix == "data:image/png;base64"
+        assert Image.open(io.BytesIO(base64.b64decode(encoded))).size == size
     monkeypatch.setattr(settings(), "cookie_secure", True)
-    payload = challenge(context)
+    payload = {
+        "username": "admin", "password": "testing-password-123", "captcha_id": data["id"],
+        "captcha_position": round(150 * 1000 / CAPTCHA_TRAVEL),
+    }
     response = context.client.post("/api/auth/login", json=payload)
     assert response.status_code == 200
     assert "Secure" in response.headers["set-cookie"]
+
+
+def test_slider_rejects_expired_misaligned_and_malformed_submissions(context):
+    client = context.client
+    payload = challenge(context, expires_in=-1)
+    assert client.post("/api/auth/login", json=payload).status_code == 400
+    payload = challenge(context)
+    rejected = client.post("/api/auth/login", json={**payload, "captcha_position": 1001})
+    assert rejected.status_code == 422 and payload["password"] not in rejected.text
+    assert client.post("/api/auth/login", json={**payload, "captcha_position": 10}).status_code == 400
+    assert client.post("/api/auth/login", json=payload).status_code == 400
 
 
 def test_prefixed_session_is_secure_and_removed_on_logout(context, monkeypatch):

@@ -1,19 +1,25 @@
 import hashlib
 import hmac
 import io
+import random
 import secrets
 from datetime import timedelta
 from argon2 import PasswordHasher
 from argon2.exceptions import VerificationError
 from fastapi import Depends, HTTPException, Request
-from PIL import Image, ImageDraw, ImageFont
-from sqlalchemy import select
+from PIL import Image, ImageDraw
+from sqlalchemy import delete
 from .config import settings
 from .db import get_db, now
 from .models import User, UserSession, Captcha
 
 passwords = PasswordHasher(time_cost=3, memory_cost=32768, parallelism=2)
 DUMMY_HASH = passwords.hash("unused-timing-equalizer")
+CAPTCHA_WIDTH = 320
+CAPTCHA_HEIGHT = 80
+CAPTCHA_PIECE_SIZE = 52
+CAPTCHA_TRAVEL = CAPTCHA_WIDTH - CAPTCHA_PIECE_SIZE
+CAPTCHA_TOLERANCE = 5
 
 
 def digest(value: str):
@@ -54,32 +60,64 @@ def admin(user=Depends(current_user)):
     return user
 
 
+def captcha_answer_hash(key: str, left: int):
+    return digest(f"slider:{key}:{left}")
+
+
 def make_captcha(db):
-    code = "".join(secrets.choice("23456789ABCDEFGHJKLMNPQRSTUVWXYZ") for _ in range(5))
     key = secrets.token_urlsafe(24)
+    left = 80 + secrets.randbelow(CAPTCHA_TRAVEL - 96)
+    top = (CAPTCHA_HEIGHT - CAPTCHA_PIECE_SIZE) // 2
+    image = Image.new("RGB", (CAPTCHA_WIDTH, CAPTCHA_HEIGHT), "#314e45")
+    draw = ImageDraw.Draw(image)
+    rng = random.Random(secrets.randbits(64))
+    colors = ("#58786c", "#789383", "#a88e68", "#b6765a", "#dae1bc", "#223d37")
+    for x in range(-30, CAPTCHA_WIDTH, 36):
+        draw.polygon(
+            [(x, 0), (x + 47, 0), (x + 85, CAPTCHA_HEIGHT), (x + 26, CAPTCHA_HEIGHT)],
+            fill=rng.choice(colors),
+        )
+    for _ in range(32):
+        x, y = rng.randrange(CAPTCHA_WIDTH), rng.randrange(CAPTCHA_HEIGHT)
+        size = rng.randint(4, 24)
+        draw.ellipse((x, y, x + size, y + size), outline=rng.choice(colors), width=2)
+
+    piece = image.crop((left, top, left + CAPTCHA_PIECE_SIZE, top + CAPTCHA_PIECE_SIZE))
+    mask = Image.new("L", piece.size)
+    bounds = (0, 0, CAPTCHA_PIECE_SIZE - 1, CAPTCHA_PIECE_SIZE - 1)
+    ImageDraw.Draw(mask).rounded_rectangle(bounds, radius=10, fill=255)
+    inset = Image.blend(piece, Image.new("RGB", piece.size, "#152a23"), 0.75)
+    image.paste(inset, (left, top), mask)
+    draw.rounded_rectangle(
+        (left, top, left + CAPTCHA_PIECE_SIZE - 1, top + CAPTCHA_PIECE_SIZE - 1),
+        radius=10, outline="#e3e9da", width=2,
+    )
+    piece.putalpha(mask)
+    ImageDraw.Draw(piece).rounded_rectangle(bounds, radius=10, outline="#f9f7ed", width=2)
     db.add(
         Captcha(
-            id=key, answer_hash=digest(code), expires_at=now() + timedelta(minutes=5)
+            id=key, answer_hash=captcha_answer_hash(key, left), expires_at=now() + timedelta(minutes=5)
         )
     )
     db.commit()
-    image = Image.new("RGB", (180, 56), "#f6f2eb")
-    draw = ImageDraw.Draw(image)
-    font = ImageFont.load_default(size=30)
-    for i, char in enumerate(code):
-        draw.text(
-            (14 + i * 31, 8 + secrets.randbelow(7)), char, fill="#45534a", font=font
-        )
-    for _ in range(10):
-        draw.line(
-            (
-                secrets.randbelow(180),
-                secrets.randbelow(56),
-                secrets.randbelow(180),
-                secrets.randbelow(56),
-            ),
-            fill="#bfb9ab",
-        )
-    output = io.BytesIO()
-    image.save(output, "PNG")
-    return key, output.getvalue()
+    return key, png(image), png(piece)
+
+
+def png(image: Image.Image):
+    with io.BytesIO() as output:
+        image.save(output, "PNG")
+        return output.getvalue()
+
+
+def consume_captcha(db, key: str, position: int) -> bool:
+    challenge = db.get(Captcha, key)
+    if not challenge:
+        return False
+    left = round(position * CAPTCHA_TRAVEL / 1000)
+    valid = challenge.expires_at > now() and any(
+        secrets.compare_digest(challenge.answer_hash, captcha_answer_hash(key, candidate))
+        for candidate in range(left - CAPTCHA_TOLERANCE, left + CAPTCHA_TOLERANCE + 1)
+    )
+    consumed = db.execute(delete(Captcha).where(Captcha.id == key)).rowcount == 1
+    db.commit()
+    return consumed and valid

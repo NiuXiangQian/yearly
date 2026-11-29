@@ -5,12 +5,18 @@ private final class MemoryCredentials: SessionCredentialStore {
     func read(site: String) throws -> SessionCredential? { values[site] }
     func write(_ credential: SessionCredential?, site: String) throws { values[site] = credential }
 }
+private final class MemoryRememberedLogins: RememberedLoginStore {
+    var values: [String: RememberedLogin] = [:]
+    func read(site: String) throws -> RememberedLogin? { values[site] }
+    func write(_ login: RememberedLogin?, site: String) throws { values[site] = login }
+}
 private final class SessionHTTP: URLProtocol {
     private static let requestsLock = NSLock()
     static var requests: [URLRequest] = []
     static var role = "member"
     static var authorized = true
     static var secureCookie = true
+    static var loginUnauthorized = false
     static var timelineFails = false
     static var olderTimelineFails = false
     static var olderMediaTitle = ""
@@ -46,8 +52,10 @@ private final class SessionHTTP: URLProtocol {
         var headers = ["Content-Type": "application/json"]
         var body = "{}"
         switch request.url!.path {
-        case "/yearly/api/auth/captcha": body = "{\"id\":\"synthetic-captcha\",\"image\":\"data:image/png;base64,aGVsbG8=\"}"
+        case "/yearly/api/auth/captcha":
+            body = #"{"id":"synthetic-captcha","image":"data:image/png;base64,aGVsbG8=","piece":"data:image/png;base64,Y2FyZA==","width":320,"height":80,"piece_size":52}"#
         case "/yearly/api/auth/login":
+            if Self.loginUnauthorized { status = 401; body = #"{"detail":"用户名或密码不正确"}"#; break }
             body = "{\"id\":1,\"role\":\"\(Self.role)\",\"username\":\"synthetic\",\"nickname\":\"\(Self.nickname)\",\"csrf_token\":\"test-csrf\"}"
             headers["Set-Cookie"] = "yearly_session=test-native-session; Max-Age=2592000; Path=/yearly/; HttpOnly; SameSite=Strict" + (Self.secureCookie ? "; Secure" : "")
         case "/yearly/api/auth/me":
@@ -199,24 +207,28 @@ private final class SessionHTTP: URLProtocol {
         defer { transport.invalidateAndCancel() }
         let site = SiteOrigin("https://native.invalid/yearly/")!
         let store = MemoryCredentials()
+        let loginStore = MemoryRememberedLogins()
         let defaultsName = "YearlyNativeSessionTests.\(UUID())"
         let defaults = UserDefaults(suiteName: defaultsName)!
         defer { defaults.removePersistentDomain(forName: defaultsName) }
-        let session = NativeSession(site: site, store: store, transport: transport, cacheDirectory: cacheDirectory, defaults: defaults)
+        let session = NativeSession(site: site, store: store, loginStore: loginStore, transport: transport, cacheDirectory: cacheDirectory, defaults: defaults)
         await session.restore()
         precondition(!session.restoring && session.account == nil && session.rememberedUsername.isEmpty)
         let captcha = try await session.captcha()
-        precondition(captcha.png == Data("hello".utf8))
+        precondition(captcha.backgroundPNG == Data("hello".utf8) && captcha.piecePNG == Data("card".utf8))
         let loginStarted = Date()
-        try await session.login(username: "SYNTHETIC", password: "not-saved-password", captcha: captcha, answer: "ABCDE")
+        try await session.login(username: "SYNTHETIC", password: "not-saved-password", captcha: captcha, position: 580)
         precondition(session.account?.id == 1 && session.canEdit)
         precondition(session.rememberedUsername == "synthetic", "remember the canonical username returned by the server")
+        precondition(session.rememberedLogin == RememberedLogin(username: "synthetic", password: "not-saved-password"))
         precondition(store.values.count == 1 && store.values[site.url.absoluteString]?.value == "test-native-session")
         let cookieExpiry = store.values[site.url.absoluteString]!.expires
         precondition(cookieExpiry >= loginStarted.addingTimeInterval(2_591_999) && cookieExpiry <= Date().addingTimeInterval(2_592_000))
         precondition(defaults.persistentDomain(forName: defaultsName)?.values.compactMap { $0 as? String } == ["synthetic"])
         precondition(session.cookies().first?.path == "/yearly/" && session.cookies().first?.isSecure == true)
         let login = SessionHTTP.requests.first { $0.url?.path.hasSuffix("/auth/login") == true }!
+        let loginBody = try JSONSerialization.jsonObject(with: SessionHTTP.bodyData(login)) as! [String: Any]
+        precondition(loginBody["captcha_position"] as? Int == 580 && loginBody["captcha"] == nil)
         precondition(login.value(forHTTPHeaderField: "Origin") == "https://native.invalid")
         precondition(login.value(forHTTPHeaderField: "Cookie") == nil)
         try await session.write("/media/42", json: ["child_ids": [1, 2]])
@@ -618,28 +630,44 @@ private final class SessionHTTP: URLProtocol {
         SessionHTTP.writeFailure = nil
         try await session.changePassword(current: "not-saved-password", new: "synthetic-new-password")
         precondition(session.account == nil && store.values.isEmpty, "changing password removes local and persisted session")
-        try await session.login(username: "synthetic", password: "synthetic-new-password", captcha: captcha, answer: "ABCDE")
+        precondition(session.rememberedLogin?.password == "synthetic-new-password")
+        try await session.login(username: "synthetic", password: "synthetic-new-password", captcha: captcha, position: 580)
         let selfAccount = accounts.users[0]
         try await accounts.save(existing: selfAccount, username: "renamed-admin", password: "", role: "admin", active: true)
         precondition(session.account == nil && store.values.isEmpty, "editing current credentials requires login")
         precondition(session.rememberedUsername == "renamed-admin")
+        precondition(session.rememberedLogin?.username == "renamed-admin")
         SessionHTTP.role = "member"
-        try await session.login(username: "synthetic", password: "synthetic-new-password", captcha: captcha, answer: "ABCDE")
+        try await session.login(username: "synthetic", password: "synthetic-new-password", captcha: captcha, position: 580)
         defaults.removePersistentDomain(forName: defaultsName)
-        let restored = NativeSession(site: site, store: store, transport: transport, cacheDirectory: cacheDirectory, defaults: defaults)
+        let restored = NativeSession(site: site, store: store, loginStore: loginStore, transport: transport, cacheDirectory: cacheDirectory, defaults: defaults)
         await restored.restore()
         precondition(restored.account?.id == 1 && restored.rememberedUsername == "synthetic")
-        let otherSite = NativeSession(site: SiteOrigin("https://native.invalid/other/")!, store: store, transport: transport, cacheDirectory: cacheDirectory, defaults: defaults)
+        let otherSite = NativeSession(site: SiteOrigin("https://native.invalid/other/")!, store: store, loginStore: loginStore, transport: transport, cacheDirectory: cacheDirectory, defaults: defaults)
         await otherSite.restore()
-        precondition(otherSite.account == nil && otherSite.cookies().isEmpty && otherSite.rememberedUsername.isEmpty)
+        precondition(otherSite.account == nil && otherSite.cookies().isEmpty && otherSite.rememberedUsername.isEmpty && otherSite.rememberedLogin == nil)
         try await restored.logout()
         precondition(restored.cookies().isEmpty && restored.account == nil && store.values.isEmpty)
-        precondition(NativeSession(site: site, defaults: defaults).rememberedUsername == "synthetic")
+        let reopenedLogin = NativeSession(site: site, store: store, loginStore: loginStore, transport: transport, defaults: defaults)
+        precondition(reopenedLogin.rememberedLogin == RememberedLogin(username: "synthetic", password: "synthetic-new-password"))
         let logout = SessionHTTP.requests.last!
         precondition(logout.value(forHTTPHeaderField: "Origin") == "https://native.invalid")
         precondition(logout.value(forHTTPHeaderField: "X-CSRF-Token") == "test-csrf")
+        SessionHTTP.loginUnauthorized = true
+        do {
+            try await reopenedLogin.login(username: "synthetic", password: "synthetic-new-password", captcha: captcha, position: 580)
+            fatalError("rejected saved password accepted")
+        } catch {
+            precondition(reopenedLogin.rememberedLogin == nil && reopenedLogin.account == nil)
+        }
+        SessionHTTP.loginUnauthorized = false
+        try reopenedLogin.setRememberLogin(false)
+        try await reopenedLogin.login(username: "synthetic", password: "not-saved-password", captcha: captcha, position: 580)
+        precondition(reopenedLogin.rememberedLogin == nil && reopenedLogin.rememberedUsername.isEmpty && reopenedLogin.account != nil)
+        try await reopenedLogin.logout()
+        try session.setRememberLogin(true)
         SessionHTTP.role = "viewer"
-        try await session.login(username: "synthetic", password: "not-saved-password", captcha: captcha, answer: "ABCDE")
+        try await session.login(username: "synthetic", password: "not-saved-password", captcha: captcha, position: 580)
         precondition(!session.canEdit)
         let aiResult: NativeSearchPage = try await session.searchMemories(["query": "海边玩沙"])
         precondition(aiResult.items.first?.id == 42)
@@ -684,11 +712,11 @@ private final class SessionHTTP: URLProtocol {
         await readOnlySharing.create(title: "Denied", start: startDate, end: endDate, hours: 24)
         precondition(SessionHTTP.requests.count == beforeShare && readOnlySharing.created == nil && !readOnlySharing.error.isEmpty)
         SessionHTTP.authorized = false
-        let expired = NativeSession(site: site, store: store, transport: transport, cacheDirectory: cacheDirectory, defaults: defaults)
+        let expired = NativeSession(site: site, store: store, loginStore: loginStore, transport: transport, cacheDirectory: cacheDirectory, defaults: defaults)
         await expired.restore()
         precondition(expired.account == nil && store.values.isEmpty && expired.rememberedUsername == "synthetic")
         SessionHTTP.secureCookie = false
-        do { try await expired.login(username: "different", password: "not-saved-password", captcha: captcha, answer: "ABCDE"); fatalError("insecure cookie accepted") }
+        do { try await expired.login(username: "different", password: "not-saved-password", captcha: captcha, position: 580); fatalError("insecure cookie accepted") }
         catch { precondition(expired.account == nil && store.values.isEmpty && expired.rememberedUsername == "synthetic") }
         print("Native session mocks passed: captcha, login, Keychain boundary, app-path isolation, CSRF, role, expiry, logout, native semantic search and timeline date/type/order, account management/session invalidation, ownership, audit values, uploader filter/cache, share create/revoke/scope/role/expiry, HTTPS Cookie requirements; no live network.")
     }

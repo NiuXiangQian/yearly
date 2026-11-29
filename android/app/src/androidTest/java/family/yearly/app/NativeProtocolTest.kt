@@ -183,7 +183,7 @@ class NativeProtocolTest {
         val api = YearlyApi(queueContext, transport)
         try {
             api.configure(apiServer.url("/family/").toString())
-            api.login("test-member", "synthetic-password", "captcha", "1234")
+            api.login("test-member", "synthetic-password", "captcha", 543)
             assertEquals(7, api.account.value!!.id)
             assertTrue(api.getArray("/children").isEmpty())
             assertTrue(api.getArray("/children").isEmpty())

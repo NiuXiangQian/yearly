@@ -9,7 +9,7 @@ func nativeResponseDetail(_ data: Data) -> String? {
                   "title": "标题", "name": "名称", "content": "日记内容", "remark": "备注", "batch_name": "批次名称",
                   "location_name": "地点名称", "latitude": "纬度", "longitude": "经度", "tags": "标签",
                   "corrected_offset_minutes": "时区偏移", "child_ids": "人物与宠物", "media_ids": "影像",
-                  "description": "档案介绍", "nickname": "昵称", "captcha": "验证码", "hours": "有效期"]
+                  "description": "档案介绍", "nickname": "昵称", "captcha_position": "拖动验证", "hours": "有效期"]
     let messages = issues.prefix(3).map { issue -> String in
         let key = (issue["loc"] as? [Any])?.compactMap { $0 as? String }.last ?? ""
         let field = fields[key] ?? "输入内容"
@@ -88,7 +88,7 @@ struct UploadProfile: Decodable, Identifiable {
 }
 
 // No redirects, disk cookies, shared credential storage or response cache in native networking.
-// Native login stores only the session token in Keychain. Cookies are injected in memory.
+// Native session cookies are injected in memory using tokens from the Keychain.
 final class UploadRedirectPolicy: NSObject, URLSessionTaskDelegate {
     let progress: (@Sendable (Int64) -> Void)?
 

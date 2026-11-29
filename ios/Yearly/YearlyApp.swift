@@ -396,6 +396,14 @@ struct NativeAppShell: View {
                                     NavigationLink { NativePasswordView(session: session) } label: {
                                         NativeSettingsLabel(title: "修改密码", symbol: "lock.shield")
                                     }
+                                    if session.remembersLogin {
+                                        Button {
+                                            do { try session.setRememberLogin(false) }
+                                            catch { message = friendly(error) }
+                                        } label: {
+                                            NativeSettingsLabel(title: "清除已保存的账号密码", symbol: "key.slash")
+                                        }.buttonStyle(.plain)
+                                    }
                                     Button { queue.pauseAll(); editSite() } label: {
                                         HStack {
                                             NativeSettingsLabel(title: "站点与关于", symbol: "globe", detail: session.site.url.host)
@@ -434,6 +442,12 @@ struct NativeAppShell: View {
             }
         }
         .nativeSheet(isPresented: $showingShares) { NativeSharingView(session: session) }
+        .alert("账号与密码", isPresented: Binding(
+            get: { !session.rememberError.isEmpty },
+            set: { if !$0 { session.rememberError = "" } }
+        )) {
+            Button("好", role: .cancel) { session.rememberError = "" }
+        } message: { Text(session.rememberError) }
         .task {
             if session.account == nil { await session.restore() }
             queue.configure(session: session)
@@ -450,12 +464,14 @@ struct NativeAppShell: View {
 struct NativeLoginView: View {
     @ObservedObject var session: NativeSession
     let editSite: () -> Void
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var username: String
-    @State private var password = ""
-    @State private var answer = ""
+    @State private var password: String
+    @State private var autoFilledLogin: RememberedLogin?
+    @State private var position: Int?
     @State private var captcha: LoginCaptcha?
+    @State private var backdrop: UIImage?
+    @State private var card: UIImage?
     @State private var loading = false
     @State private var loadingCaptcha = false
     @State private var message = ""
@@ -464,7 +480,10 @@ struct NativeLoginView: View {
     init(session: NativeSession, editSite: @escaping () -> Void) {
         self.session = session
         self.editSite = editSite
-        _username = State(initialValue: session.rememberedUsername)
+        let saved = session.rememberedLogin
+        _username = State(initialValue: saved?.username ?? session.rememberedUsername)
+        _password = State(initialValue: saved?.password ?? "")
+        _autoFilledLogin = State(initialValue: saved)
     }
 
     var body: some View {
@@ -498,19 +517,33 @@ struct NativeLoginView: View {
                     NativeFormField(title: "密码") {
                         SecureField("", text: $password).textContentType(.password)
                     }
-                    captchaInputs
+                    Toggle(isOn: Binding(get: { session.remembersLogin }, set: setRememberLogin)) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("记住账号和密码")
+                            Text("保存在此 iPhone 的钥匙串")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                    .disabled(loading)
+                    captchaControl
                     if !captchaError.isEmpty {
                         Label(captchaError, systemImage: "exclamationmark.circle")
                             .font(.footnote).foregroundStyle(NativeTheme.inputError)
                     }
                     Button {
-                        guard let captcha, !loading, !loadingCaptcha else { return }
+                        guard let captcha, let position, !loading, !loadingCaptcha else { return }
                         loading = true; message = ""
                         Task {
                             do {
-                                try await session.login(username: username.trimmingCharacters(in: .whitespacesAndNewlines), password: password, captcha: captcha, answer: answer)
-                                password = ""; answer = ""
+                                try await session.login(username: username.trimmingCharacters(in: .whitespacesAndNewlines),
+                                                        password: password, captcha: captcha, position: position)
+                                password = ""
+                                autoFilledLogin = nil
                             } catch {
+                                if (error as? NativeAPIError)?.status == 401, password == autoFilledLogin?.password {
+                                    password = ""
+                                    autoFilledLogin = nil
+                                }
                                 message = friendly(error)
                                 await refreshCaptcha()
                             }
@@ -522,7 +555,8 @@ struct NativeLoginView: View {
                             if loading { ProgressView().tint(NativeTheme.onAccent) }
                         }.frame(maxWidth: .infinity)
                     }.buttonStyle(NativeActionStyle(kind: .primary))
-                    .disabled(loading || loadingCaptcha || captcha == nil || username.isEmpty || password.isEmpty || answer.isEmpty)
+                    .disabled(loading || loadingCaptcha || captcha == nil || position == nil
+                              || username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty)
                     if !message.isEmpty { Text(message).foregroundStyle(.red).font(.caption) }
                     if !session.error.isEmpty { Text(session.error).foregroundStyle(.secondary).font(.caption) }
                 }
@@ -535,55 +569,107 @@ struct NativeLoginView: View {
                 .background(NativeTheme.background)
                 .navigationTitle("yearly")
                 .navigationBarTitleDisplayMode(.inline)
+                .onChange(of: username) { value in
+                    if let saved = autoFilledLogin, value.trimmingCharacters(in: .whitespacesAndNewlines) != saved.username {
+                        if password == saved.password { password = "" }
+                        autoFilledLogin = nil
+                    }
+                }
                 .task { await refreshCaptcha() }
         }
     }
-    @ViewBuilder private var captchaInputs: some View {
-        if dynamicTypeSize.isAccessibilitySize {
-            stackedCaptchaInputs
-        } else {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .bottom, spacing: 12) {
-                    captchaField.frame(minWidth: 132)
-                    captchaControl.fixedSize(horizontal: true, vertical: false).padding(.bottom, 6)
-                }
-                stackedCaptchaInputs
-            }
-        }
+    private func setRememberLogin(_ remember: Bool) {
+        do {
+            try session.setRememberLogin(remember)
+            message = ""
+        } catch { message = friendly(error) }
     }
 
-    private var stackedCaptchaInputs: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            captchaField
-            captchaControl
-        }
-    }
-
-    private var captchaField: some View {
-        NativeFormField(title: "图片验证码") {
-            TextField("", text: $answer)
-                .textInputAutocapitalization(.characters).autocorrectionDisabled()
-        }
-    }
     private var captchaControl: some View {
-        Button { Task { await refreshCaptcha() } } label: {
-            if loadingCaptcha { ProgressView().frame(minHeight: 44) }
-            else if let data = captcha?.png, let image = UIImage(data: data) {
-                Image(uiImage: image).resizable().scaledToFit().frame(width: 126, height: 44)
-            } else {
-                Label("获取验证码", systemImage: "arrow.clockwise").frame(minHeight: 44)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("拖动卡片对准缺口").font(.subheadline.weight(.medium))
+                Spacer(minLength: 8)
+                Button { Task { await refreshCaptcha() } } label: {
+                    Image(systemName: "arrow.clockwise").frame(minWidth: 44, minHeight: 44)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("换一道拖动验证")
+                .disabled(loading || loadingCaptcha)
             }
-        }.buttonStyle(.borderless).accessibilityLabel("刷新图片验证码").disabled(loading || loadingCaptcha)
+            if loadingCaptcha {
+                ProgressView("正在加载验证…").frame(maxWidth: .infinity, minHeight: 64)
+            } else if let captcha, let backdrop, let card {
+                NativeCaptchaCard(captcha: captcha, backdrop: backdrop, card: card, position: $position)
+                    .disabled(loading)
+            } else {
+                Button("重新加载验证") { Task { await refreshCaptcha() } }
+                    .buttonStyle(.borderless).frame(minHeight: 44).disabled(loading)
+            }
+        }
     }
     private func refreshCaptcha() async {
         guard !loadingCaptcha else { return }
         loadingCaptcha = true
         captchaError = ""
-        answer = ""
+        position = nil
         captcha = nil
+        backdrop = nil
+        card = nil
         defer { loadingCaptcha = false }
-        do { captcha = try await session.captcha() }
+        do {
+            let challenge = try await session.captcha()
+            guard let backgroundData = challenge.backgroundPNG, let pieceData = challenge.piecePNG,
+                  let background = UIImage(data: backgroundData), let piece = UIImage(data: pieceData) else {
+                throw UploadFailure(message: "拖动验证加载失败，请重试。")
+            }
+            backdrop = background
+            card = piece
+            captcha = challenge
+        }
         catch { captchaError = friendly(error) }
+    }
+}
+
+private struct NativeCaptchaCard: View {
+    let captcha: LoginCaptcha
+    let backdrop: UIImage
+    let card: UIImage
+    @Binding var position: Int?
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            let cardWidth = width * CGFloat(captcha.piece_size) / CGFloat(captcha.width)
+            let travel = width - cardWidth
+            ZStack(alignment: .leading) {
+                Image(uiImage: backdrop).resizable().frame(width: width, height: geometry.size.height)
+                Image(uiImage: card).resizable().frame(width: cardWidth, height: cardWidth)
+                    .offset(x: travel * CGFloat(position ?? 0) / 1000)
+            }
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
+                guard enabled, travel > 0 else { return }
+                let fraction = min(1, max(0, (drag.location.x - cardWidth / 2) / travel))
+                position = Int((fraction * 1000).rounded())
+            })
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+        }
+        .aspectRatio(CGFloat(captcha.width) / CGFloat(captcha.height), contentMode: .fit)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("拖动验证卡片")
+        .accessibilityValue("\((position ?? 0) / 10)%")
+        .accessibilityHint("向上或向下轻扫，调整卡片位置")
+        .accessibilityAdjustableAction { direction in
+            guard enabled else { return }
+            let current = position ?? 0
+            switch direction {
+            case .increment: position = min(1000, current + 15)
+            case .decrement: position = max(0, current - 15)
+            @unknown default: break
+            }
+        }
     }
 }
 
@@ -630,7 +716,7 @@ struct SiteSettings: View {
                 }
                 Section("数据与隐私") {
                     Label("照片仅在你选择并上传后发送至家庭站点配置的存储。", systemImage: "photo.on.rectangle")
-                    Label("登录会话安全保存在 Keychain，可在 App 的“我的”页退出；密码不会保存。", systemImage: "lock.shield")
+                    Label("登录会话和你选择记住的账号密码分开保存在此设备的钥匙串。", systemImage: "lock.shield")
                     if let privacy = AppConfiguration.url(for: "YearlyPrivacyPolicyURL") {
                         Link("隐私政策", destination: privacy)
                     }

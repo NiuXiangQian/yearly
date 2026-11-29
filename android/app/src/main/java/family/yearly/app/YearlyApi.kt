@@ -139,7 +139,7 @@ class YearlyApi(private val context: Context, transport: OkHttpClient? = null) {
     suspend fun captcha(): JSONObject =
         JSONObject(send("/auth/captcha", authenticated = false).first)
 
-    suspend fun login(username: String, password: String, captcha: String, answer: String) {
+    suspend fun login(username: String, password: String, captcha: String, position: Int) {
         val configured = requireNotNull(site)
         val (body, cookies) =
             send(
@@ -149,7 +149,7 @@ class YearlyApi(private val context: Context, transport: OkHttpClient? = null) {
                     "username" to username,
                     "password" to password,
                     "captcha_id" to captcha,
-                    "captcha" to answer,
+                    "captcha_position" to position,
                 ),
                 authenticated = false,
             )

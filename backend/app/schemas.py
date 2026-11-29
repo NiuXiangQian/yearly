@@ -180,8 +180,8 @@ class MediaReorder(BaseModel):
 class LoginIn(BaseModel):
     username: str = Field(min_length=1, max_length=80)
     password: str = Field(min_length=1, max_length=256)
-    captcha_id: str = Field(max_length=64)
-    captcha: str = Field(max_length=8)
+    captcha_id: str = Field(min_length=1, max_length=64)
+    captcha_position: int = Field(strict=True, ge=0, le=1000)
 
 
 class UserIn(BaseModel):

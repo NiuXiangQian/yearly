@@ -21,9 +21,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -34,6 +38,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import org.json.JSONObject
+import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
     private val model: AppModel by viewModels()
@@ -217,7 +222,7 @@ fun LoginScreen(model: AppModel) {
     var site by rememberSaveable { mutableStateOf(model.api.savedSite) }
     var username by rememberSaveable { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    var answer by remember { mutableStateOf("") }
+    var position by remember { mutableStateOf<Int?>(null) }
     var captcha by remember { mutableStateOf<JSONObject?>(null) }
     Column(
         Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(28.dp),
@@ -246,6 +251,8 @@ fun LoginScreen(model: AppModel) {
             {
                 site = it
                 captcha = null
+                position = null
+                password = ""
             },
             label = { Text("家庭站点地址") },
             placeholder = { Text("https://example.com/yearly/") },
@@ -257,15 +264,16 @@ fun LoginScreen(model: AppModel) {
                 model.run {
                     model.api.configure(site)
                     captcha = model.api.captcha()
-                    answer = ""
+                    position = null
                 }
             },
             enabled = !model.busy && site.isNotBlank(),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text(if (captcha == null) "连接家庭站点" else "刷新验证码")
+            Text(if (captcha == null) "连接家庭站点" else "换一道验证")
         }
-        if (captcha != null) {
+        val challenge = captcha
+        if (challenge != null) {
             OutlinedTextField(
                 username,
                 { username = it },
@@ -281,35 +289,18 @@ fun LoginScreen(model: AppModel) {
                 visualTransformation = PasswordVisualTransformation(),
                 modifier = Modifier.fillMaxWidth(),
             )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                val captchaBytes =
-                    remember(captcha) {
-                        captcha?.text("image")?.substringAfter("base64,", "")?.let {
-                            android.util.Base64.decode(it, android.util.Base64.DEFAULT)
-                        }
-                    }
-                AsyncImage(captchaBytes, "图片验证码", Modifier.width(130.dp).height(50.dp))
-                OutlinedTextField(
-                    answer,
-                    { answer = it },
-                    label = { Text("验证码") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
-            }
+            LoginCaptchaCard(challenge, position, enabled = !model.busy) { position = it }
             Button(
                 onClick = {
+                    val submittedPosition = position ?: return@Button
                     model.run {
                         try {
-                            model.api.login(username, password, captcha!!.getString("id"), answer)
+                            model.api.login(username.trim(), password, challenge.getString("id"), submittedPosition)
                             password = ""
                             model.reload()
                         } catch (failure: Exception) {
+                            position = null
                             captcha = model.api.captcha()
-                            answer = ""
                             throw failure
                         }
                     }
@@ -318,7 +309,7 @@ fun LoginScreen(model: AppModel) {
                     !model.busy &&
                         username.isNotBlank() &&
                         password.isNotBlank() &&
-                        answer.isNotBlank(),
+                        position != null,
                 modifier = Modifier.fillMaxWidth().height(52.dp),
             ) {
                 Text("登录家庭时光")
@@ -330,6 +321,38 @@ fun LoginScreen(model: AppModel) {
             "原片、安全会话与未完成的上传任务，都由你掌控。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun LoginCaptchaCard(challenge: JSONObject, position: Int?, enabled: Boolean, onMove: (Int) -> Unit) {
+    val width = challenge.getInt("width").toFloat()
+    val height = challenge.getInt("height").toFloat()
+    val pieceWidth = challenge.getInt("piece_size").toFloat()
+    val images =
+        remember(challenge) {
+            listOf("image", "piece").map { key ->
+                android.util.Base64.decode(challenge.getString(key).substringAfter("base64,"), android.util.Base64.DEFAULT)
+            }
+        }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("拖动卡片对准缺口", style = MaterialTheme.typography.labelLarge)
+        BoxWithConstraints(
+            Modifier.fillMaxWidth().aspectRatio(width / height).clip(RoundedCornerShape(12.dp)),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            val size = maxWidth * (pieceWidth / width)
+            val offset = (maxWidth - size) * ((position ?: 0) / 1000f)
+            AsyncImage(images[0], null, Modifier.matchParentSize(), contentScale = ContentScale.FillBounds)
+            AsyncImage(images[1], null, Modifier.offset(x = offset).size(size), contentScale = ContentScale.FillBounds)
+        }
+        Slider(
+            value = (position ?: 0).toFloat(),
+            onValueChange = { onMove(it.roundToInt()) },
+            enabled = enabled,
+            valueRange = 0f..1000f,
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "拖动验证卡片" },
         )
     }
 }

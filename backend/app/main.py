@@ -8,6 +8,8 @@ from typing import Literal
 import oss2
 from fastapi import FastAPI, Depends, HTTPException, Request, Response, Query
 from fastapi.encoders import jsonable_encoder
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select, delete, update, func, and_, or_, case, literal_column, cast, String
@@ -19,7 +21,6 @@ from .models import (
     User,
     UserSession,
     LoginGuard,
-    Captcha,
     Child,
     Media,
     MediaFile,
@@ -48,9 +49,13 @@ from .schemas import (
     TimelineCursor,
 )
 from .security import (
+    CAPTCHA_HEIGHT,
+    CAPTCHA_PIECE_SIZE,
+    CAPTCHA_WIDTH,
     current_user,
     editor,
     admin,
+    consume_captcha,
     make_captcha,
     passwords,
     digest,
@@ -159,6 +164,13 @@ def conflict(request, exc):
     return JSONResponse({"detail": "记录冲突，请刷新后重试"}, status_code=409)
 
 
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, error: RequestValidationError):
+    if getattr(request.scope.get("route"), "path", None) == "/api/auth/login":
+        return JSONResponse({"detail": "请检查账号、密码和拖动验证。"}, status_code=422)
+    return await request_validation_exception_handler(request, error)
+
+
 @app.get("/api/health")
 def health(db=Depends(get_db)):
     db.execute(select(1))
@@ -183,10 +195,14 @@ def rate_guard(db, key, limit):
 @app.get("/api/auth/captcha")
 def captcha(request: Request, db=Depends(get_db)):
     rate_guard(db, digest("captcha:" + request.client.host), 60)
-    key, image = make_captcha(db)
+    key, image, piece = make_captcha(db)
     return {
         "id": key,
         "image": "data:image/png;base64," + base64.b64encode(image).decode(),
+        "piece": "data:image/png;base64," + base64.b64encode(piece).decode(),
+        "width": CAPTCHA_WIDTH,
+        "height": CAPTCHA_HEIGHT,
+        "piece_size": CAPTCHA_PIECE_SIZE,
         "environment": settings().app_env,
     }
 
@@ -196,19 +212,8 @@ def login(payload: LoginIn, request: Request, response: Response, db=Depends(get
     if request.headers.get("origin") != settings().allowed_origin:
         raise HTTPException(403, "请求来源校验失败")
     guard = rate_guard(db, digest("login:" + request.client.host), 10)
-    challenge = db.get(Captcha, payload.captcha_id)
-    valid = (
-        challenge
-        and challenge.expires_at > now()
-        and secrets.compare_digest(
-            challenge.answer_hash, digest(payload.captcha.upper())
-        )
-    )
-    if challenge:
-        db.delete(challenge)
-        db.commit()
-    if not valid:
-        raise HTTPException(400, "验证码不正确或已过期")
+    if not consume_captcha(db, payload.captcha_id, payload.captcha_position):
+        raise HTTPException(400, "卡片未对准缺口，或拖动验证已过期。")
     user = db.scalar(select(User).where(User.username == payload.username))
     try:
         passwords.verify(user.password_hash if user else DUMMY_HASH, payload.password)

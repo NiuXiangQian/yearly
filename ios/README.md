@@ -26,7 +26,7 @@
 3. 打开 `ios/Yearly.xcodeproj`，选择 **Yearly** scheme 和 target；在 **Signing & Capabilities** 勾选 **Automatically manage signing**，Team 选择自己的 **Personal Team**。
 4. 先保留 `family.yearly.app`。如果该标识不能由你的 Team 注册，将 target 的 Debug/Release Bundle Identifier 改为自己的唯一反向域名，例如 `me.yourname.yearly`。之后保持 Team 和 Bundle Identifier 稳定，以便覆盖安装、保留缓存。不要提交个人签名文件。更换 Bundle Identifier 会成为另一个 App，旧任务不会自动迁移。
 5. 用数据线连接 iPhone，在设备上选择“信任此电脑”。按系统提示启用“设置 → 隐私与安全性 → 开发者模式”，必要时重启。在指定签名 Mac 的 Xcode 中为全部在用设备准备描述文件，然后走下方的构建和安装流程。
-6. 如系统要求信任开发者，在“设置 → 通用 → VPN 与设备管理”中信任相应 Apple 账号。首次运行输入可访问且证书有效的家庭站点 **HTTPS 地址**，例如 `https://example.com/yearly/`，在原生登录页输入家庭账号、密码和图片验证码。
+6. 如系统要求信任开发者，在“设置 → 通用 → VPN 与设备管理”中信任相应 Apple 账号。首次运行填入可访问且证书有效的家庭站点 **HTTPS 地址**，例如 `https://example.com/yearly/`。输入账号密码，把卡片拖进缺口后登录。
 7. 免费 Personal Team 的 provisioning profile **从签发起 7 天有效**。多台 Mac 请按下面的共用签名流程续签。覆盖安装原 Bundle Identifier 可保留登录和未完成上传。
 
 Apple 官方依据：[Personal Team 与 7 天有效期](https://developer.apple.com/help/account/basics/about-your-developer-account)、[连接设备并运行](https://help.apple.com/xcode/mac/current/en.lproj/dev5a825a1ca.html)。免费账号还受 Apple 当时的 App/设备额度限制，Xcode 会显示具体错误。
@@ -85,7 +85,7 @@ OSS 路径包含 Team ID、主 Bundle ID 和证书 SHA-1。共用签名配置缺
 
 ## 手机上如何使用
 
-1. 在原生登录页登录家庭账号。下次登录会预填此站点上次使用的用户名，密码需手动输入或由系统自动填充。登录会话存入 Keychain，服务端默认签发 30 天。只读账户可以浏览，上传需要家庭编辑权限。
+1. 在原生登录页登录家庭账号。开启“记住账号和密码”并成功登录一次后，下次显示同一站点的登录页会自动填入两项。可在“账号 → 安全与设置”清除已保存的账号密码。已有有效会话时直接进入 App，服务端默认签发 30 天。只读账户可以浏览，上传需要家庭编辑权限。
 2. 底部提供 **时间线、上传、家人、账号**，管理员另有 **照片助手**。点击“上传”直接查看上传任务，可在“当前”和“已结束”之间切换。
 3. 点击“添加照片与视频”或右上角的加号。系统相册支持横向滑动多选。选完后自动回到“当前”，新任务出现在列表顶部。有限访问中不在授权范围内的资源会提示失败，可从右上角任务菜单打开“管理允许访问的照片”后重试。
 4. 当前队列显示缩略图、文件名和任务状态。点缩略图预览，点文件名展开查看准备进度、原始大小、拍摄日期和任务操作。iCloud 原件可联网下载，有进度数据时显示实际进度。缩略图只用于预览。
@@ -203,7 +203,9 @@ PhotoKit 的 `writeData` 能直接导出文件，但不返回可取消的 reques
 
 客户端使用当前仓库的上传接口，创建请求直接携带 `Idempotency-Key`，不再发送旧服务器能力预检。服务端仍持久化请求指纹并复用相同请求的任务，客户端继续校验账号、CSRF 与上传完整性。
 
-原生登录直接复用 `/api/auth/captcha`、`/api/auth/login`、`/api/auth/me`、`/api/auth/logout`。会话仅存 Keychain（解锁可访问、仅本设备），按完整站点路径隔离。登录页在本机 UserDefaults 记住各站点的用户名，密码、Cookie、CSRF 不存 UserDefaults、日志或队列 JSON。写请求保留 Origin/CSRF；401 清除会话并返回登录，原上传任务安全暂停。每次上传 API 校验原账号与编辑角色；切换账号不能操作其他账号的缓存任务。
+原生登录直接复用 `/api/auth/captcha`、`/api/auth/login`、`/api/auth/me`、`/api/auth/logout`。会话和已保存的账号密码使用两套 Keychain 条目，按完整 HTTPS 站点路径隔离，仅在本机解锁时可访问。UserDefaults 保存用户名提示和记住凭据的开关。写请求保留 Origin/CSRF 检查。会话失效后回到登录页，原上传任务安全暂停。每次上传 API 校验原账号与编辑角色。
+
+拖动验证沿用原验证码接口，返回背景 `image`、卡片 `piece`、`width`、`height` 和 `piece_size`。登录请求带 `captcha_id` 及 `captcha_position`，后者为卡片从初始到最右位置的整数千分比。服务端校验位置、五分钟有效期和一次性使用。部署时同步服务端、网页和客户端。
 
 API 网络使用 ephemeral URLSession，禁用共享 Cookie、凭据和响应缓存，拒绝重定向。OSS 上传与图片下载不附带账号凭据；AVPlayer 只接收签名预览 URL。站点地址兼容单域名子路径，如 `https://refblogs.com/yearly/`。无需关闭 CSRF 或放宽 Bucket。
 
