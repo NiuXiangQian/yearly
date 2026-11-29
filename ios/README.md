@@ -203,7 +203,9 @@ PhotoKit 的 `writeData` 能直接导出文件，但不返回可取消的 reques
 
 客户端使用当前仓库的上传接口，创建请求直接携带 `Idempotency-Key`，不再发送旧服务器能力预检。服务端仍持久化请求指纹并复用相同请求的任务，客户端继续校验账号、CSRF 与上传完整性。
 
-原生登录直接复用 `/api/auth/captcha`、`/api/auth/login`、`/api/auth/me`、`/api/auth/logout`。会话和已保存的账号密码使用两套 Keychain 条目，按完整 HTTPS 站点路径隔离，仅在本机解锁时可访问。UserDefaults 保存用户名提示。写请求保留 Origin/CSRF 检查。会话失效后回到登录页，原上传任务安全暂停。每次上传 API 校验原账号与编辑角色。
+原生登录页打开时聚焦用户名。开启 iOS 密码自动填充后，可点系统键盘上的「密码」，选择已保存的账号并同时填入用户名和密码。也可长按用户名输入框，从「自动填充」选择「密码」。账号密码须先存入系统「密码」或用户选用的密码管理器。
+
+原生登录复用 `/api/auth/captcha`、`/api/auth/login`、`/api/auth/me` 和 `/api/auth/logout`。App 将会话保存在按完整 HTTPS 站点路径隔离的 Keychain 条目。写请求继续校验 Origin 与 CSRF。会话失效后回到登录页，原上传任务安全暂停。每次上传 API 校验原账号与编辑角色。
 
 点击“登录”打开验证弹窗并获取本次题目，松开滑块后提交登录，验证失败时在弹窗里换题。交互参考天爱验证码的登录按钮、验证回调和换题流程。[开源登录示例](https://github.com/dromara/tianai-captcha)
 

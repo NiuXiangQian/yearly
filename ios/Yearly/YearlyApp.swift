@@ -396,17 +396,6 @@ struct NativeAppShell: View {
                                     NavigationLink { NativePasswordView(session: session) } label: {
                                         NativeSettingsLabel(title: "修改密码", symbol: "lock.shield")
                                     }
-                                    if session.rememberedLogin != nil || !session.rememberedUsername.isEmpty {
-                                        Button {
-                                            do {
-                                                try session.clearRememberedLogin()
-                                                session.credentialNotice = "已清除本机保存的账号和密码。"
-                                            }
-                                            catch { message = friendly(error) }
-                                        } label: {
-                                            NativeSettingsLabel(title: "清除已保存的账号密码", symbol: "key.slash")
-                                        }.buttonStyle(.plain)
-                                    }
                                     Button { queue.pauseAll(); editSite() } label: {
                                         HStack {
                                             NativeSettingsLabel(title: "站点与关于", symbol: "globe", detail: session.site.url.host)
@@ -445,12 +434,6 @@ struct NativeAppShell: View {
             }
         }
         .nativeSheet(isPresented: $showingShares) { NativeSharingView(session: session) }
-        .alert("账号与密码", isPresented: Binding(
-            get: { !session.credentialNotice.isEmpty },
-            set: { if !$0 { session.credentialNotice = "" } }
-        )) {
-            Button("好", role: .cancel) { session.credentialNotice = "" }
-        } message: { Text(session.credentialNotice) }
         .task {
             if session.account == nil { await session.restore() }
             queue.configure(session: session)
@@ -468,22 +451,14 @@ struct NativeLoginView: View {
     @ObservedObject var session: NativeSession
     let editSite: () -> Void
     @Environment(\.verticalSizeClass) private var verticalSizeClass
-    @State private var username: String
-    @State private var password: String
-    @State private var autoFilledLogin: RememberedLogin?
+    private enum Field { case username, password }
+    @FocusState private var focusedField: Field?
+    @State private var username = ""
+    @State private var password = ""
     @State private var showingVerification = false
     @State private var message = ""
 
     private var loginName: String { username.trimmingCharacters(in: .whitespacesAndNewlines) }
-
-    init(session: NativeSession, editSite: @escaping () -> Void) {
-        self.session = session
-        self.editSite = editSite
-        let saved = session.rememberedLogin
-        _username = State(initialValue: saved?.username ?? session.rememberedUsername)
-        _password = State(initialValue: saved?.password ?? "")
-        _autoFilledLogin = State(initialValue: saved)
-    }
 
     var body: some View {
         NavigationStack {
@@ -510,19 +485,25 @@ struct NativeLoginView: View {
                 }
                 Section("登录家庭账号") {
                     NativeFormField(title: "用户名") {
-                        TextField("", text: $username, prompt: NativeTheme.inputPrompt("家庭账户")).textContentType(.username)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        TextField("用户名", text: $username, prompt: NativeTheme.inputPrompt("家庭账户"))
+                            .textContentType(.username)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .focused($focusedField, equals: .username)
+                            .submitLabel(.next)
+                            .onSubmit { focusedField = .password }
                     }
                     NativeFormField(title: "密码") {
-                        SecureField("", text: $password).textContentType(.password)
+                        SecureField("密码", text: $password, prompt: NativeTheme.inputPrompt("输入密码"))
+                            .textContentType(.password)
+                            .focused($focusedField, equals: .password)
+                            .submitLabel(.go)
+                            .onSubmit(openVerification)
                     }
-                    Button {
-                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                        message = ""
-                        showingVerification = true
-                    } label: {
+                    Button(action: openVerification) {
                         Text("登录").frame(maxWidth: .infinity)
-                    }.buttonStyle(NativeActionStyle(kind: .primary))
+                    }
+                    .buttonStyle(NativeActionStyle(kind: .primary))
                     .disabled(showingVerification || loginName.isEmpty || password.isEmpty)
                     if !message.isEmpty { Text(message).foregroundStyle(NativeTheme.inputError).font(.footnote) }
                     if !session.error.isEmpty { Text(session.error).foregroundStyle(.secondary).font(.caption) }
@@ -536,27 +517,26 @@ struct NativeLoginView: View {
                 .background(NativeTheme.background)
                 .navigationTitle("yearly")
                 .navigationBarTitleDisplayMode(.inline)
-                .onChange(of: username) { value in
-                    if let saved = autoFilledLogin, value.trimmingCharacters(in: .whitespacesAndNewlines) != saved.username {
-                        if password == saved.password { password = "" }
-                        autoFilledLogin = nil
-                    }
-                }
-                .sheet(isPresented: $showingVerification) {
+                .task { focusedField = .username }
+                .sheet(isPresented: $showingVerification, onDismiss: {
+                    if !message.isEmpty { focusedField = .password }
+                }) {
                     NativeLoginVerificationSheet(session: session) { captcha, position in
                         try await session.login(username: loginName, password: password, captcha: captcha, position: position)
-                        password = ""
-                        autoFilledLogin = nil
                     } onInvalidCredentials: { failure in
-                        if failure.status == 401, password == autoFilledLogin?.password {
-                            password = ""
-                            autoFilledLogin = nil
-                        }
+                        if failure.status == 401 { password = "" }
                         message = friendly(failure)
                     }
                     .tint(NativeTheme.accent)
                 }
         }
+    }
+
+    private func openVerification() {
+        guard !showingVerification, !loginName.isEmpty, !password.isEmpty else { return }
+        focusedField = nil
+        message = ""
+        showingVerification = true
     }
 }
 
