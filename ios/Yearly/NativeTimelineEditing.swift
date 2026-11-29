@@ -714,81 +714,270 @@ struct NativeFolderMove: View {
 }
 
 struct NativeBatchMediaEditor: View {
+    private enum Page: Hashable { case archive, people }
+
+    private enum ArchiveChange: String, CaseIterable {
+        case keep = "保留原日期", setDate = "指定日期", captureDate = "按拍摄日期"
+    }
+
+    private enum BatchNameChange: String, CaseIterable {
+        case keep = "保留原名称", rename = "设为新名称", clear = "清除名称"
+    }
+
     private enum PeopleMode: String, CaseIterable {
         case add, remove, replace
+
         var label: String {
-            switch self { case .add: "追加"; case .remove: "移除"; case .replace: "替换" }
+            switch self {
+            case .add: "追加"
+            case .remove: "移除"
+            case .replace: "替换"
+            }
+        }
+
+        var detail: String {
+            switch self {
+            case .add: "在已有的关联上追加所选人物与宠物。"
+            case .remove: "解除所选人物与宠物的关联。"
+            case .replace: "用所选人物与宠物替换全部关联。"
+            }
         }
     }
+
     @ObservedObject var store: NativeTimelineStore
     let items: [NativeTimelineItem]
     let onSaved: () -> Void
     @NativeDismiss private var dismiss
-    @State private var editBatch = false
-    @State private var editArchive = false
-    @State private var clearArchive = false
+    @State private var archive = ArchiveChange.keep
+    @State private var batchName = BatchNameChange.keep
     @State private var date = Date()
-    @State private var batch = ""
+    @State private var newName = ""
     @State private var mode = PeopleMode.add
     @State private var people: Set<Int> = []
+    @State private var search = ""
     @State private var busy = false
     @State private var failure = ""
     @State private var moving = false
+    @State private var moved = false
     @State private var confirmingPeople = false
+
+    private var archiveChanged: Bool { archive != .keep || batchName != .keep }
+    private var batchError: String? { nativeRequiredNameError(newName, label: "批次名称") }
+    private var canSaveArchive: Bool {
+        archiveChanged && (batchName != .rename || (!newName.isEmpty && batchError == nil))
+    }
+
+    private var peopleAction: String {
+        mode == .replace && people.isEmpty ? "清空关联" : "\(mode.label)关联"
+    }
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section("归档与批次") {
-                    Toggle("修改批次名称", isOn: $editBatch)
-                    if editBatch {
-                        NativeFormField(
-                            title: "批次名称", hint: "留空可清除。",
-                            error: batch.unicodeScalars.count > 255 ? "批次名称最多 255 个字符。" : nil
-                        ) {
-                            TextField("", text: $batch)
+            List {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("已选 \(items.count) 项影像").font(.title3.weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
+                    HStack(spacing: 8) {
+                        ForEach(items.prefix(3)) { item in
+                            ZStack {
+                                Color.primary.opacity(0.06)
+                                if let file = item.primary {
+                                    NativeMediaImage(session: store.session, mediaID: item.id, fileID: file.id,
+                                                     contentMode: .fill, showsStatus: false)
+                                } else {
+                                    Image(systemName: "photo").foregroundStyle(.secondary)
+                                }
+                            }
+                            .frame(width: 50, height: 50)
+                            .clipShape(RoundedRectangle(cornerRadius: 9))
+                        }
+                        if items.count > 3 {
+                            Text("+\(items.count - 3)").font(.caption.weight(.semibold)).monospacedDigit()
+                                .minimumScaleFactor(0.75).lineLimit(1)
+                                .foregroundStyle(NativeTheme.secondaryText)
+                                .frame(width: 50, height: 50)
+                                .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 9))
                         }
                     }
-                    Toggle("修改归档日期", isOn: $editArchive)
-                    if editArchive {
-                        Toggle("清除指定归档日期", isOn: $clearArchive)
-                        if !clearArchive { DatePicker("归档日期", selection: $date, displayedComponents: .date) }
-                    }
-                    Button("保存归档与批次") { Task { await organize() } }
-                        .buttonStyle(NativeActionStyle(kind: .primary))
-                        .disabled((!editBatch && !editArchive) || (editBatch && batch.unicodeScalars.count > 255))
-                    if !editBatch && !editArchive { Text("请先选择要修改的批次名称或归档日期。").font(.caption).foregroundStyle(.secondary) }
+                    .accessibilityHidden(true)
                 }
-                Section("人物与宠物") {
-                    Picker("关联方式", selection: $mode) {
-                        ForEach(PeopleMode.allCases, id: \.self) { Text($0.label).tag($0) }
-                    }.pickerStyle(.segmented)
-                    ForEach(store.profiles) { profile in
-                        Toggle(profile.label, isOn: Binding(get: { people.contains(profile.id) }, set: {
-                            if $0 { people.insert(profile.id) } else { people.remove(profile.id) }
-                        }))
+                .padding(.vertical, 6)
+                .listRowBackground(Color.clear)
+                Section {
+                    NavigationLink(value: Page.archive) {
+                        NativeSettingsLabel(title: "归档与批次", symbol: "calendar", detail: "调整归档日期和批次名称")
                     }
-                    Button("保存关联") { confirmingPeople = true }.buttonStyle(NativeActionStyle(kind: .primary)).disabled(people.isEmpty && mode != .replace)
-                    if people.isEmpty && mode != .replace { Text("请选择要\(mode.label)的人物或宠物。").font(.caption).foregroundStyle(.secondary) }
+                    NavigationLink(value: Page.people) {
+                        NativeSettingsLabel(title: "人物与宠物", symbol: "person.2", detail: "追加、移除或替换关联")
+                    }
+                    Button { moving = true } label: {
+                        HStack {
+                            NativeSettingsLabel(title: "移动到文件夹", symbol: "folder", detail: "移入当天文件夹或移回时间线")
+                            Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
+                                .foregroundStyle(.tertiary).accessibilityHidden(true)
+                        }
+                    }
+                    .tint(Color.primary)
                 }
-                Section("文件夹") { Button("移动到文件夹", systemImage: "folder") { moving = true } }
-                if busy { ProgressView("正在保存…") }
-                if !failure.isEmpty { Text(failure).foregroundStyle(.red) }
             }
-            .disabled(busy)
-            .navigationTitle("整理 \(items.count) 项影像")
+            .listStyle(.insetGrouped)
+            .navigationTitle("批量整理")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.disabled(busy) } }
-            .nativeInteractiveDismissDisabled(busy)
-            .confirmationDialog("\(mode.label) \(items.count) 项影像的人物关联？", isPresented: $confirmingPeople, titleVisibility: .visible) {
-                Button("保存关联") { Task { await savePeople() } }
-            } message: { if mode == .replace && people.isEmpty { Text("将清空所选影像的人物关联。") } }
+            .navigationDestination(for: Page.self) { page in
+                Group {
+                    switch page {
+                    case .archive: archiveForm
+                    case .people: peopleForm
+                    }
+                }
+                .onAppear { failure = "" }
+                .navigationBarBackButtonHidden(busy)
+            }
             .nativeSheet(isPresented: $moving, onDismiss: finishFolderMove) {
                 NativeFolderMove(session: store.session, items: items) { moved = true }
             }
         }
+        .nativeInteractiveDismissDisabled(busy || archiveChanged || !people.isEmpty)
     }
 
-    @State private var moved = false
+    private var archiveForm: some View {
+        Form {
+            Section {
+                Picker("归档日期", selection: $archive) {
+                    ForEach(ArchiveChange.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.menu)
+                .accessibilityIdentifier("batch-archive-choice")
+                if archive == .setDate {
+                    DatePicker("指定日期", selection: $date, displayedComponents: .date)
+                } else if archive == .captureDate {
+                    Text("按各自的拍摄日期归档，缺少拍摄日期的影像归到「日期未知」。")
+                        .font(.footnote).foregroundStyle(NativeTheme.secondaryText)
+                }
+                Picker("批次名称", selection: $batchName) {
+                    ForEach(BatchNameChange.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.menu)
+                .accessibilityIdentifier("batch-name-choice")
+                if batchName == .rename {
+                    NativeFormField(title: "新批次名称", error: batchError) {
+                        TextField("", text: $newName, prompt: NativeTheme.inputPrompt("输入新名称"))
+                            .submitLabel(.done)
+                    }
+                }
+            } header: {
+                Text("应用于所选 \(items.count) 项影像")
+            } footer: {
+                if archive != .keep && items.contains(where: { $0.folder_id != nil }) {
+                    Text("归档日期变化后，影像会移出原日期的文件夹。")
+                }
+            }
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .disabled(busy)
+        .navigationTitle("归档与批次")
+        .navigationBarTitleDisplayMode(.inline)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            saveBar("保存更改", enabled: canSaveArchive) { Task { await organize() } }
+        }
+    }
+
+    private var peopleForm: some View {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = store.profiles.filter {
+            query.isEmpty || $0.label.localizedStandardContains(query) || $0.name.localizedStandardContains(query)
+        }
+        return VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 8) {
+                Picker("关联方式", selection: $mode) {
+                    ForEach(PeopleMode.allCases, id: \.self) { Text($0.label).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                Text(mode.detail).font(.footnote).foregroundStyle(NativeTheme.secondaryText)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            List {
+                Section {
+                    if store.profilesLoading && store.profiles.isEmpty {
+                        ProgressView("正在读取人物与宠物…")
+                    } else if !store.profilesError.isEmpty {
+                        Label(store.profilesError, systemImage: "exclamationmark.circle")
+                            .foregroundStyle(NativeTheme.inputError)
+                        Button("重新读取档案") { Task { await store.loadProfiles(refresh: true) } }
+                    } else if matches.isEmpty {
+                        Text(query.isEmpty ? "暂无人物与宠物档案" : "没有匹配的人物或宠物")
+                            .foregroundStyle(NativeTheme.secondaryText)
+                    } else {
+                        ForEach(matches) { profile in
+                            NativeFilterOption(title: profile.label, selected: people.contains(profile.id)) {
+                                if !people.insert(profile.id).inserted { people.remove(profile.id) }
+                            }
+                            .tint(Color.primary)
+                            .listRowInsets(EdgeInsets(top: 0, leading: 18, bottom: 0, trailing: 18))
+                        }
+                    }
+                } header: {
+                    Text("应用于所选 \(items.count) 项影像")
+                }
+            }
+            .listStyle(.insetGrouped)
+        }
+        .background(Color(uiColor: .systemGroupedBackground))
+        .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索人物或宠物")
+        .scrollDismissesKeyboard(.interactively)
+        .disabled(busy)
+        .navigationTitle("人物与宠物")
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            if store.profiles.isEmpty && store.profilesError.isEmpty { await store.loadProfiles() }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            saveBar(peopleAction, enabled: !store.profilesLoading && store.profilesError.isEmpty && (!people.isEmpty || mode == .replace),
+                    detail: "已选 \(people.count) 个档案", destructive: mode == .replace && people.isEmpty) {
+                if mode == .add { Task { await savePeople() } }
+                else { confirmingPeople = true }
+            }
+        }
+        .alert("\(peopleAction)？", isPresented: $confirmingPeople) {
+            Button(peopleAction, role: .destructive) { Task { await savePeople() } }
+            Button("取消", role: .cancel) { }
+        } message: {
+            if people.isEmpty {
+                Text("将清空所选 \(items.count) 项影像的人物与宠物关联。")
+            } else if mode == .replace {
+                Text("所选 \(items.count) 项影像将改为关联这 \(people.count) 个档案。")
+            } else {
+                Text("将从所选 \(items.count) 项影像移除这 \(people.count) 个档案的关联。")
+            }
+        }
+    }
+
+    private func saveBar(_ title: String, enabled: Bool, detail: String? = nil, destructive: Bool = false,
+                         action: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let detail { Text(detail).font(.footnote).foregroundStyle(NativeTheme.secondaryText) }
+            if !failure.isEmpty {
+                Label(failure, systemImage: "exclamationmark.circle")
+                    .font(.footnote).foregroundStyle(NativeTheme.inputError)
+            }
+            Button(role: destructive ? .destructive : nil, action: action) {
+                HStack {
+                    if busy { ProgressView().tint(destructive ? .red : NativeTheme.onAccent) }
+                    Text(busy ? "正在保存…" : title)
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(NativeActionStyle(kind: destructive ? .destructive : .primary))
+            .disabled(busy || !enabled)
+        }
+        .frame(maxWidth: 560)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity)
+        .background(.bar)
+    }
 
     private func finishFolderMove() {
         guard moved else { return }
@@ -799,8 +988,16 @@ struct NativeBatchMediaEditor: View {
 
     private func organize() async {
         var changes: [String: Any] = [:]
-        if editBatch { changes["batch_name"] = batch }
-        if editArchive { changes["timeline_date"] = clearArchive ? NSNull() as Any : NativeDay.string(date) }
+        switch batchName {
+        case .keep: break
+        case .rename: changes["batch_name"] = newName
+        case .clear: changes["batch_name"] = ""
+        }
+        switch archive {
+        case .keep: break
+        case .setDate: changes["timeline_date"] = NativeDay.string(date)
+        case .captureDate: changes["timeline_date"] = NSNull()
+        }
         await save("/media/batch-organize", changes: changes)
     }
 
@@ -809,8 +1006,13 @@ struct NativeBatchMediaEditor: View {
     }
 
     private func save(_ path: String, changes: [String: Any]) async {
-        guard !busy, !items.isEmpty, items.allSatisfy({ $0.editable(by: store.session.account) }) else { return }
-        busy = true; failure = ""
+        guard !busy, !items.isEmpty else { return }
+        guard items.allSatisfy({ $0.editable(by: store.session.account) }) else {
+            failure = "部分影像当前无法编辑，请返回时间线重新选择。"
+            return
+        }
+        busy = true
+        failure = ""
         defer { busy = false }
         var payload = changes
         payload["media_ids"] = items.map(\.id)
@@ -819,6 +1021,8 @@ struct NativeBatchMediaEditor: View {
             onSaved()
             dismiss()
             await store.load()
-        } catch { failure = friendly(error) }
+        } catch {
+            failure = friendly(error)
+        }
     }
 }
