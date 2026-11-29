@@ -14,6 +14,8 @@ import Photos
         var waitingPhase: UploadPhase { self == .upload ? .queued : .selected }
     }
 
+    private enum ResumeWhen { case executionAvailable, foreground }
+
     enum BackgroundUpdate: Equatable {
         case started(Int)
         case waiting(Int)
@@ -69,7 +71,7 @@ import Photos
     private var workers: [Work: Task<Void, Never>] = [:]
     private var activeIDs: [Work: UUID] = [:]
     private var suspended = true
-    private var waitingForExecution = false
+    private var resumeWhen: ResumeWhen?
     private var pendingResumes: Set<UUID> = []
     private var site: SiteOrigin?
     private weak var session: NativeSession?
@@ -179,7 +181,7 @@ import Photos
         guard !batch.isEmpty, batch.count == ids.count else { return .interrupted }
         let remaining = batch.filter { $0.phase != .complete && $0.phase != .skipped }
         guard !remaining.isEmpty else { return .complete }
-        guard (!suspended || waitingForExecution),
+        guard (!suspended || resumeWhen != nil),
               remaining.allSatisfy({ $0.confirmed && ($0.phase == .queued || $0.phase == .uploading) }) else { return .interrupted }
         // Close the system activity as a successful handoff only after the queue
         // can recover every unfinished item, including a create/sign request in flight.
@@ -347,7 +349,7 @@ import Photos
         do { try persist() } catch { }
     }
     func pauseAll() {
-        waitingForExecution = false
+        resumeWhen = nil
         pendingResumes.removeAll()
         suspended = true
         workers.values.forEach { $0.cancel() }
@@ -398,8 +400,8 @@ import Photos
     }
 
     func resumeDeferredWork() {
-        guard waitingForExecution else { return }
-        waitingForExecution = false
+        guard let resumeWhen, resumeWhen == .executionAvailable || !inBackground else { return }
+        self.resumeWhen = nil
         suspended = false
         start()
     }
@@ -428,27 +430,27 @@ import Photos
         backgroundExecution?.begin { [weak self] in
             guard let self, self.inBackground, !self.suspended, !self.hasContinuedExecution,
                   self.backgroundTransport?.hasPendingTransfers != true else { return }
-            self.deferWorkUntilNextWake()
+            self.deferWork(until: .executionAvailable)
         }
     }
 
-    private func deferWorkUntilNextWake() {
+    private func deferWork(until opportunity: ResumeWhen) {
         // The OS can suspend or terminate us immediately. Queue intent must survive
         // on disk, even if the cancelled worker never gets to run its catch block.
-        waitingForExecution = true
+        resumeWhen = opportunity
         suspended = true
         for (work, id) in activeIDs {
             guard let i = items.firstIndex(where: { $0.id == id }) else { continue }
             let resumeRequested = pendingResumes.remove(id) != nil
             if [.preparing, .uploading].contains(items[i].phase) || resumeRequested {
                 items[i].phase = work.waitingPhase
-                items[i].message = "进度已保存，等待自动继续。"
+                items[i].message = opportunity == .foreground ? "后台传输暂未完成，打开 App 将自动续传。" : "进度已保存，等待自动继续。"
             }
         }
         workers.values.forEach { $0.cancel() }
         transfer = nil
         preparation = nil
-        do { try persist() } catch { waitingForExecution = false; return }
+        do { try persist() } catch { resumeWhen = nil; return }
         let count = backgroundBatch.intersection(activeConfirmedUploadIDs).count
         if count > 0 { reportBackgroundUpdate(.waiting(count)) }
     }
@@ -508,6 +510,13 @@ import Photos
                             ? "已暂停读取原件；继续后重新准备。"
                             : "已安全暂停；继续时读取服务端分片状态。"
                     }
+                } else if work == .upload, inBackground, !hasContinuedExecution, let network = error as? URLError,
+                          [.unknown, .backgroundSessionWasDisconnected, .notConnectedToInternet, .networkConnectionLost,
+                           .timedOut, .dataNotAllowed, .cannotConnectToHost, .dnsLookupFailed].contains(network.code) {
+                    // The background session has already retried. Its own completion
+                    // event must not start the same failing transfer in a loop.
+                    deferWork(until: .foreground)
+                    return
                 } else {
                     items[index].phase = .failed
                     // Avoid exposing signed URLs carried by network errors.

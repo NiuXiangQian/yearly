@@ -11,6 +11,7 @@ private final class BackgroundHTTP: URLProtocol {
     static var parts: [String: [Int]] = [:]
     static var completed: Set<String> = []
     static var rejectPUT = false
+    static var putError: URLError.Code?
     private let state = NSLock()
     private var stopped = false
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -31,6 +32,11 @@ private final class BackgroundHTTP: URLProtocol {
         Self.lock.lock()
         var body: [String: Any] = [:], status = 200
         let path = request.url!.path
+        if request.httpMethod == "PUT", let code = Self.putError {
+            Self.lock.unlock()
+            client?.urlProtocol(self, didFailWithError: URLError(code))
+            return
+        }
         if path.hasSuffix("/auth/me") {
             body = ["id": 1, "role": "member", "csrf_token": "synthetic-csrf"]
         } else if path == "/yearly/api/uploads" {
@@ -86,7 +92,7 @@ private final class BackgroundHTTP: URLProtocol {
     }
     static func reset(hold: String? = nil) {
         lock.lock(); defer { lock.unlock() }
-        self.hold = hold; held = []; requests = []; tasks = [:]; parts = [:]; completed = []; rejectPUT = false
+        self.hold = hold; held = []; requests = []; tasks = [:]; parts = [:]; completed = []; rejectPUT = false; putError = nil
     }
     static func waiting() -> Bool { lock.lock(); defer { lock.unlock() }; return !held.isEmpty }
     static func captured() -> [URLRequest] { lock.lock(); defer { lock.unlock() }; return requests }
@@ -395,6 +401,23 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         try await wait("daemon completes both Live Photos after the system closes the activity") { !handoff.running }
         precondition(handoff.items.allSatisfy { $0.phase == .complete && $0.resources.count == 2 && $0.resources.allSatisfy(\.complete) })
         precondition(handoffUpdates == [.started(2), .finished(completed: 2, interrupted: 0)])
+
+        BackgroundHTTP.reset()
+        BackgroundHTTP.putError = .unknown // A real background URLSession can return NSURLErrorDomain -1.
+        var unavailableUpdates: [UploadQueue.BackgroundUpdate] = []
+        let unavailable = try queue("daemon-unavailable", count: 2, phases: [.queued, .paused],
+                                    updates: { unavailableUpdates.append($0) })
+        unavailable.enteredBackground()
+        try await wait("daemon retries finish and the queue is saved") { !unavailable.running }
+        precondition(unavailable.items.map(\.phase) == [.queued, .paused])
+        precondition(unavailableUpdates == [.started(1), .waiting(1)])
+        let attempts = BackgroundHTTP.captured().filter { $0.httpMethod == "PUT" }.count
+        unavailable.resumeDeferredWork()
+        precondition(attempts == 3 && !unavailable.running, "A completion wake cannot loop on daemon errors")
+        BackgroundHTTP.putError = nil
+        unavailable.enteredForeground()
+        try await wait("foreground resumes the saved item") { !unavailable.running }
+        precondition(unavailable.items.map(\.phase) == [.complete, .paused])
 
         BackgroundHTTP.reset(hold: "/parts/")
         let preparations = [UploadPhase.preparing, .selected, .paused].enumerated().map { index, phase in
