@@ -43,6 +43,7 @@ struct NativeUploadView: View {
         batchName.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.count > 255
             ? "批次名称最多 255 个字符，请缩短后上传。" : nil
     }
+    private var batchNameHistory: NativeInputHistory.Key { .account(.batchName, scope: session.cacheScope) }
     private var batchSettingsSummary: String {
         var details = [chosenNames]
         if useArchiveDate {
@@ -432,7 +433,9 @@ struct NativeUploadView: View {
         NavigationStack {
             Form {
                 Section {
-                    NativeFormField(title: "批次名称", error: batchNameError) {
+                    NativeFormField(title: "批次名称", error: batchNameError, accessory: {
+                        NativeHistoryMenu(key: batchNameHistory, label: "批次名称历史", text: $batchName)
+                    }) {
                         TextField("", text: $batchName, prompt: NativeTheme.inputPrompt("可留空"))
                     }
                     Toggle("设置本批归档日期", isOn: $useArchiveDate)
@@ -458,7 +461,10 @@ struct NativeUploadView: View {
             .scrollDismissesKeyboard(.interactively)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { showingBatchSettings = false }
+                    Button("完成") {
+                        if batchNameError == nil { NativeInputHistory.shared.record(batchName, for: batchNameHistory) }
+                        showingBatchSettings = false
+                    }
                 }
             }
         }
@@ -737,6 +743,7 @@ struct NativeUploadView: View {
 
     private func startUpload(_ ids: Set<UUID>) {
         guard account != nil, batchNameError == nil else { return }
+        NativeInputHistory.shared.record(batchName, for: batchNameHistory)
         IOSUploadNotifications.requestPermission()
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")

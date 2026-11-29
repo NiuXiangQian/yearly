@@ -388,11 +388,11 @@ private struct NativeFamilyEditor: View {
                         Text("宠物").tag("pet")
                     }
                     if pet {
-                        field("物种", "例如：猫", text: $species)
+                        field("物种", "例如：猫", text: $species, history: .species)
                         choices("选择常见物种", options: Self.animals, value: $species)
-                        field("品种", "例如：英短", text: $breed)
+                        field("品种", "例如：英短", text: $breed, history: .breed)
                     } else {
-                        field("家庭关系", "例如：爸爸、外婆", text: $relationship)
+                        field("家庭关系", "例如：爸爸、外婆", text: $relationship, history: .relationship)
                         choices("选择常见关系", options: Self.relationships, value: $relationship)
                     }
                     Picker("性别", selection: genderChoice) {
@@ -521,8 +521,13 @@ private struct NativeFamilyEditor: View {
         } label: { Label(title, systemImage: "list.bullet") }
     }
 
-    private func field(_ title: String, _ placeholder: String, text: Binding<String>) -> some View {
-        NativeFormField(title: title) {
+    private func field(_ title: String, _ placeholder: String, text: Binding<String>,
+                       history: NativeInputHistory.Field? = nil) -> some View {
+        NativeFormField(title: title, accessory: {
+            if let history {
+                NativeHistoryMenu(key: .account(history, scope: session.cacheScope), label: "\(title)历史", text: text)
+            }
+        }) {
             TextField("", text: text, prompt: NativeTheme.inputPrompt(placeholder))
         }
     }
@@ -568,6 +573,7 @@ private struct NativeFamilyEditor: View {
 
     private func save() async {
         guard profile.editable(by: session.account), !saving, !preparingAvatar, validation == nil, let displayOrder, let owner = session.account?.id else { return }
+        let scope = session.cacheScope
         saving = true
         error = ""
         defer { saving = false; avatarProgress = nil }
@@ -592,6 +598,12 @@ private struct NativeFamilyEditor: View {
                 "status": status, "avatar_media_id": avatarID as Any? ?? NSNull(),
             ]
             let updated = try await session.updateProfile(id: profile.id, json: data)
+            if updated.isPet {
+                if let species = updated.species { NativeInputHistory.shared.record(species, for: .account(.species, scope: scope)) }
+                if let breed = updated.breed { NativeInputHistory.shared.record(breed, for: .account(.breed, scope: scope)) }
+            } else if let relationship = updated.relationship {
+                NativeInputHistory.shared.record(relationship, for: .account(.relationship, scope: scope))
+            }
             onSaved(updated)
             dismiss()
         } catch { self.error = friendly(error) }

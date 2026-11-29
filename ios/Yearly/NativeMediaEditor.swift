@@ -295,7 +295,9 @@ struct NativeMediaInfo: View {
             }
         }
         Section("整理与分享") {
-            NativeFormField(title: "批次名称") {
+            NativeFormField(title: "批次名称", accessory: {
+                NativeHistoryMenu(key: .account(.batchName, scope: session.cacheScope), label: "批次名称历史", text: field(\.batch_name))
+            }) {
                 TextField("", text: field(\.batch_name))
             }
             NativeFormField(title: "标签", hint: "多个标签用逗号分隔。") {
@@ -311,7 +313,9 @@ struct NativeMediaInfo: View {
             }
         }
         Section("地点") {
-            NativeFormField(title: "地点名称") {
+            NativeFormField(title: "地点名称", accessory: {
+                NativeHistoryMenu(key: .account(.locationName, scope: session.cacheScope), label: "地点名称历史", text: field(\.location_name))
+            }) {
                 TextField("", text: field(\.location_name))
             }
             NativeFormField(title: "纬度") {
@@ -375,6 +379,7 @@ struct NativeMediaInfo: View {
 
     private func save() async {
         guard let draft, editable, !saving, !faceBusy else { return }
+        let scope = session.cacheScope
         saving = true
         message = ""
         defer { saving = false }
@@ -405,6 +410,8 @@ struct NativeMediaInfo: View {
                 "tags": labels, "child_ids": draft.child_ids ?? [],
             ]
             let saved: NativeTimelineItem = try await session.put("/media/\(item.id)", json: payload)
+            if let name = saved.batch_name { NativeInputHistory.shared.record(name, for: .account(.batchName, scope: scope)) }
+            if let place = saved.location_name { NativeInputHistory.shared.record(place, for: .account(.locationName, scope: scope)) }
             onSaved(saved.day == draft.day ? nil : saved)
             dismiss()
         } catch { message = friendly(error) }

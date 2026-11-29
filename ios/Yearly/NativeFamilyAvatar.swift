@@ -176,12 +176,21 @@ struct NativeFamilyPhotoSearch: View {
     @State private var error = ""
     @State private var generation = 0
     private var hasMore: Bool { page * 30 < total }
+    private var term: String { String(query.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200)) }
+    private var historyKey: NativeInputHistory.Key { .account(.avatarPhotoSearch, scope: session.cacheScope) }
 
     var body: some View {
         NavigationStack {
             List {
+                if queryFocused && term.isEmpty {
+                    NativeRecentSearches(key: historyKey) { value in
+                        query = value
+                        NativeInputHistory.shared.record(value, for: historyKey)
+                    }
+                }
                 ForEach(items) { item in
                     Button {
+                        if let loadedQuery { NativeInputHistory.shared.record(loadedQuery, for: historyKey) }
                         select(item.id)
                         dismiss()
                     } label: {
@@ -226,6 +235,10 @@ struct NativeFamilyPhotoSearch: View {
                         .textFieldStyle(.plain)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                         .focused($queryFocused).submitLabel(.search)
+                        .onSubmit {
+                            NativeInputHistory.shared.record(term, for: historyKey)
+                            queryFocused = false
+                        }
                         .padding(.trailing, 8)
                     if !query.isEmpty {
                         Button { query = "" } label: {
@@ -238,12 +251,12 @@ struct NativeFamilyPhotoSearch: View {
                 .nativeInputSurface(focused: queryFocused)
                 .padding(.horizontal).padding(.vertical, 8).background(.bar)
             }
-            .task(id: query) { await load(debounce: true) }
+            .task(id: term) { await load(debounce: true) }
         }
     }
 
     private func load(more: Bool = false, debounce: Bool = false) async {
-        let term = String(query.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))
+        let term = self.term
         if more && (loading || loadedQuery != term) { return }
         generation += 1
         let ticket = generation

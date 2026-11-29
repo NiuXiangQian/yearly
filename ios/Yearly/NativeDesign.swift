@@ -77,13 +77,23 @@ enum NativeTheme {
     }
 }
 
-struct NativeFormField<Input: View>: View {
+struct NativeFormField<Input: View, Accessory: View>: View {
     let title: String
-    var hint: String? = nil
-    var error: String? = nil
+    let hint: String?
+    let error: String?
+    let accessory: Accessory
     @ViewBuilder var input: () -> Input
     @Environment(\.isEnabled) private var enabled
     @FocusState private var focused: Bool
+
+    init(title: String, hint: String? = nil, error: String? = nil,
+         @ViewBuilder accessory: () -> Accessory, @ViewBuilder input: @escaping () -> Input) {
+        self.title = title
+        self.hint = hint
+        self.error = error
+        self.accessory = accessory()
+        self.input = input
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -91,23 +101,26 @@ struct NativeFormField<Input: View>: View {
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(enabled ? .primary : .secondary)
                 .accessibilityHidden(true)
-            input()
-                .textFieldStyle(.plain)
-                .font(.body)
-                .foregroundStyle(enabled ? .primary : .secondary)
-                .tint(NativeTheme.accent)
-                .accessibilityLabel(title)
-                .focused($focused)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 12)
-                .frame(minHeight: 48)
-                .background {
-                    Rectangle().fill(.clear)
-                        .contentShape(Rectangle())
-                        .onTapGesture { if enabled { focused = true } }
-                        .accessibilityHidden(true)
-                }
-                .nativeInputSurface(focused: focused, invalid: error != nil)
+            HStack(spacing: 0) {
+                input()
+                    .textFieldStyle(.plain)
+                    .font(.body)
+                    .foregroundStyle(enabled ? .primary : .secondary)
+                    .tint(NativeTheme.accent)
+                    .accessibilityLabel(title)
+                    .focused($focused)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 12)
+                    .frame(minHeight: 48)
+                    .background {
+                        Rectangle().fill(.clear)
+                            .contentShape(Rectangle())
+                            .onTapGesture { if enabled { focused = true } }
+                            .accessibilityHidden(true)
+                    }
+                accessory
+            }
+            .nativeInputSurface(focused: focused, invalid: error != nil)
             if let error {
                 Label(error, systemImage: "exclamationmark.circle")
                     .font(.footnote)
@@ -121,6 +134,83 @@ struct NativeFormField<Input: View>: View {
             }
         }
         .padding(.vertical, 4)
+    }
+}
+
+extension NativeFormField where Accessory == EmptyView {
+    init(title: String, hint: String? = nil, error: String? = nil, @ViewBuilder input: @escaping () -> Input) {
+        self.init(title: title, hint: hint, error: error, accessory: { EmptyView() }, input: input)
+    }
+}
+
+struct NativeHistoryMenu: View {
+    let key: NativeInputHistory.Key
+    let label: String
+    @Binding var text: String
+    @ObservedObject private var history = NativeInputHistory.shared
+
+    var body: some View {
+        let entries = history.entries(for: key)
+        if !entries.isEmpty {
+            Menu {
+                ForEach(entries, id: \.self) { value in
+                    Button(value) { text = value }
+                }
+                Divider()
+                Button("清空历史", role: .destructive) { history.clear(key) }
+            } label: {
+                Image(systemName: "clock.arrow.circlepath")
+                    .font(.body.weight(.medium))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(label)
+        }
+    }
+}
+
+struct NativeRecentSearches: View {
+    let key: NativeInputHistory.Key
+    var matching = ""
+    let select: (String) -> Void
+    @ObservedObject private var history = NativeInputHistory.shared
+
+    var body: some View {
+        let term = matching.trimmingCharacters(in: .whitespacesAndNewlines)
+        let entries = history.entries(for: key).filter {
+            term.isEmpty || ($0 != term && $0.localizedStandardContains(term))
+        }
+        if !entries.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 12) {
+                    Text("最近搜索").font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 0)
+                    Button("清空") { history.clear(key) }
+                        .font(.subheadline)
+                        .foregroundStyle(NativeTheme.accent)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                        .accessibilityLabel("清空搜索历史")
+                }
+                ForEach(entries, id: \.self) { value in
+                    Divider()
+                    Button { select(value) } label: {
+                        Label {
+                            Text(value).lineLimit(2)
+                        } icon: {
+                            Image(systemName: "clock").foregroundStyle(NativeTheme.secondaryText).accessibilityHidden(true)
+                        }
+                        .font(.subheadline)
+                        .foregroundStyle(.primary)
+                        .padding(.vertical, 6)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+        }
     }
 }
 

@@ -66,6 +66,9 @@ verify() {
   swiftc "$IOS_ROOT/Yearly/SiteOrigin.swift" "$IOS_ROOT/Yearly/UploadPreferences.swift" \
     "$IOS_ROOT/Tests/UploadPreferencesTests.swift" -o "$BUILD_ROOT/upload-preferences-tests"
   "$BUILD_ROOT/upload-preferences-tests"
+  swiftc "$IOS_ROOT/Yearly/NativeInputHistory.swift" \
+    "$IOS_ROOT/Tests/NativeInputHistoryTests.swift" -o "$BUILD_ROOT/input-history-tests"
+  "$BUILD_ROOT/input-history-tests"
   swiftc "$IOS_ROOT/Yearly/UploadCore.swift" "$IOS_ROOT/Yearly/SiteOrigin.swift" \
     "$IOS_ROOT/Yearly/OriginalMetadata.swift" "$IOS_ROOT/Yearly/PhotoOriginals.swift" "$IOS_ROOT/Yearly/SharedPhotoImport.swift" \
     "$IOS_ROOT/Tests/SharedMediaFixtures.swift" "$IOS_ROOT/Tests/SharedPhotoImportTests.swift" -o "$BUILD_ROOT/shared-photo-tests"

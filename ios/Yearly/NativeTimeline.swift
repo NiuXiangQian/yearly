@@ -1514,6 +1514,7 @@ private struct NativeAISearch: View {
     @State private var searchTask: Task<Void, Never>?
     @State private var searchStage = "waiting"
     @State private var didFocus = false
+    private var historyKey: NativeInputHistory.Key { .account(.sceneSearch, scope: store.session.cacheScope) }
     private var stageLabel: String {
         ["waiting": "正在提交搜索…", "understanding": "正在理解描述…", "matching": "正在找照片和视频…", "ranking": "正在核对画面并筛选结果…", "complete": "正在整理结果…"][searchStage] ?? "正在搜索…"
     }
@@ -1551,7 +1552,7 @@ private struct NativeAISearch: View {
                         }.buttonStyle(.plain).accessibilityLabel("清空搜索")
                     }
                     if !query.isEmpty {
-                        Button(action: performSearch) {
+                        Button { performSearch() } label: {
                             Image(systemName: "arrow.up.circle.fill").font(.title2)
                                 .foregroundStyle(canSearch ? NativeTheme.accent : NativeTheme.secondaryText)
                                 .frame(width: 44, height: 44).contentShape(Rectangle())
@@ -1564,7 +1565,13 @@ private struct NativeAISearch: View {
                     .font(.subheadline.weight(.medium)).frame(minHeight: 44)
             }.padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 16)
             ScrollView {
-                Group {
+                VStack(alignment: .leading, spacing: 16) {
+                    if queryFocused && !busy {
+                        NativeRecentSearches(key: historyKey, matching: query) { value in
+                            query = value
+                            performSearch()
+                        }
+                    }
                     if let results {
                         resultsGrid(results)
                     } else {
@@ -1786,12 +1793,13 @@ private struct NativeAISearch: View {
 
     private func repeatSearch(_ text: String) {
         query = text
-        performSearch()
+        performSearch(recordHistory: false)
     }
 
-    private func performSearch() {
+    private func performSearch(recordHistory: Bool = true) {
         guard canSearch else { return }
         let submittedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if recordHistory { NativeInputHistory.shared.record(submittedQuery, for: historyKey) }
         queryFocused = false
         cancelPageLoad()
         busy = true; results = nil; pageFailure = nil; message = ""

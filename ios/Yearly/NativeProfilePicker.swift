@@ -96,6 +96,7 @@ struct NativeProfilePicker: View {
     @Environment(\.dismiss) private var dismiss
     @ScaledMetric(relativeTo: .subheadline) private var chipHeight: CGFloat = 44
     @State private var search = ""
+    private var historyKey: NativeInputHistory.Key { .account(.profileSearch, scope: session.cacheScope) }
 
     var body: some View {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -151,6 +152,15 @@ struct NativeProfilePicker: View {
         }
         .background(Color(uiColor: .systemGroupedBackground))
         .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索姓名、昵称或关系")
+        .searchSuggestions {
+            if query.isEmpty {
+                NativeRecentSearches(key: historyKey) { value in
+                    search = value
+                    NativeInputHistory.shared.record(value, for: historyKey)
+                }
+            }
+        }
+        .onSubmit(of: .search) { NativeInputHistory.shared.record(query, for: historyKey) }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -215,6 +225,7 @@ struct NativeProfilePicker: View {
                 ForEach(profiles) { profile in
                     let selected = selection.contains(profile.id)
                     Button {
+                        NativeInputHistory.shared.record(search, for: historyKey)
                         if singleSelection {
                             selection = [profile.id]
                             dismiss()

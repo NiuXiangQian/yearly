@@ -23,7 +23,8 @@
         E0000000000000000000001F = {isa = "PBXBuildFile"; fileRef = "F00000000000000000000015";};
         E00000000000000000000020 = {isa = "PBXBuildFile"; fileRef = "A00000000000000000000038";};
         E00000000000000000000021 = {isa = "PBXBuildFile"; fileRef = "A00000000000000000000039";};
-        E00000000000000000000028 = {isa = "PBXSourcesBuildPhase"; buildActionMask = 2147483647; files = ("D10000000000000000000002", "E00000000000000000000014", "E00000000000000000000015", "E00000000000000000000016", "E00000000000000000000017", "E00000000000000000000018", "E00000000000000000000019", "E0000000000000000000001A", "E0000000000000000000001B", "E0000000000000000000001C", "E0000000000000000000001D", "E0000000000000000000001E", "E0000000000000000000001F", "E00000000000000000000020", "E00000000000000000000021"); runOnlyForDeploymentPostprocessing = 0;};
+        7D550805AD9A4E169149B163 = {isa = "PBXBuildFile"; fileRef = "909E85917534463CA4D9743A";};
+        E00000000000000000000028 = {isa = "PBXSourcesBuildPhase"; buildActionMask = 2147483647; files = ("D10000000000000000000002", "E00000000000000000000014", "E00000000000000000000015", "E00000000000000000000016", "E00000000000000000000017", "E00000000000000000000018", "E00000000000000000000019", "E0000000000000000000001A", "E0000000000000000000001B", "E0000000000000000000001C", "E0000000000000000000001D", "E0000000000000000000001E", "E0000000000000000000001F", "E00000000000000000000020", "E00000000000000000000021", "7D550805AD9A4E169149B163"); runOnlyForDeploymentPostprocessing = 0;};
         E00000000000000000000029 = {isa = "PBXFrameworksBuildPhase"; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;};
         E0000000000000000000002A = {isa = "PBXBuildFile"; fileRef = "F00000000000000000000019";};
         E0000000000000000000002B = {isa = "PBXResourcesBuildPhase"; buildActionMask = 2147483647; files = ("E0000000000000000000002A"); runOnlyForDeploymentPostprocessing = 0;};
@@ -65,6 +66,7 @@
 		B00000000000000000000019 /* NativeAccountsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000019 /* NativeAccountsView.swift */; };
 		B00000000000000000000020 /* NativeAuditView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000020 /* NativeAuditView.swift */; };
 		B00000000000000000000021 /* NativeDesign.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000021 /* NativeDesign.swift */; };
+		34AA8874DEE6441D89B376C8 /* NativeInputHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 909E85917534463CA4D9743A /* NativeInputHistory.swift */; };
 		B00000000000000000000039 /* NativeMediaPreviews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000039 /* NativeMediaPreviews.swift */; };
 		B0000000000000000000003A /* NativeBatchesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000003A /* NativeBatchesView.swift */; };
 		B00000000000000000000038 /* NativeProfilePicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000038 /* NativeProfilePicker.swift */; };
@@ -83,6 +85,7 @@
 		D00000000000000000000020 /* NativeProfilePicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000038 /* NativeProfilePicker.swift */; };
 		D00000000000000000000021 /* NativeMediaPreviews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000039 /* NativeMediaPreviews.swift */; };
 		D0000000000000000000001C /* NativeDesign.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000021 /* NativeDesign.swift */; };
+		F02B9A798F6140DDB007A4F2 /* NativeInputHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 909E85917534463CA4D9743A /* NativeInputHistory.swift */; };
 		D0000000000000000000001D /* ShareDestinationStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000032 /* ShareDestinationStore.swift */; };
 		D0000000000000000000001E /* SharedPhotoImport.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000033 /* SharedPhotoImport.swift */; };
 		D0000000000000000000001F /* SiteOrigin.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000015 /* SiteOrigin.swift */; };
@@ -148,6 +151,7 @@
 		A00000000000000000000019 /* NativeAccountsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeAccountsView.swift; sourceTree = "<group>"; };
 		A00000000000000000000020 /* NativeAuditView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeAuditView.swift; sourceTree = "<group>"; };
 		A00000000000000000000021 /* NativeDesign.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeDesign.swift; sourceTree = "<group>"; };
+		909E85917534463CA4D9743A /* NativeInputHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeInputHistory.swift; sourceTree = "<group>"; };
 		A00000000000000000000039 /* NativeMediaPreviews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeMediaPreviews.swift; sourceTree = "<group>"; };
 		A0000000000000000000003A /* NativeBatchesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeBatchesView.swift; sourceTree = "<group>"; };
 		A00000000000000000000038 /* NativeProfilePicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeProfilePicker.swift; sourceTree = "<group>"; };
@@ -220,6 +224,7 @@
 				A00000000000000000000036 /* NativeMemoryReviewView.swift */,
 				A00000000000000000000035 /* NativeMemoryReviewStore.swift */,
 				A00000000000000000000021 /* NativeDesign.swift */,
+				909E85917534463CA4D9743A /* NativeInputHistory.swift */,
 				A00000000000000000000020 /* NativeAuditView.swift */,
 				A00000000000000000000019 /* NativeAccountsView.swift */,
 				A00000000000000000000018 /* NativeAccountsStore.swift */,
@@ -363,6 +368,7 @@
 				D0000000000000000000001A /* NativeSession.swift in Sources */,
 				D0000000000000000000001B /* UploadPreferences.swift in Sources */,
 				D0000000000000000000001C /* NativeDesign.swift in Sources */,
+				F02B9A798F6140DDB007A4F2 /* NativeInputHistory.swift in Sources */,
 				D00000000000000000000020 /* NativeProfilePicker.swift in Sources */,
 				D00000000000000000000021 /* NativeMediaPreviews.swift in Sources */,
 				D0000000000000000000001D /* ShareDestinationStore.swift in Sources */,
@@ -386,6 +392,7 @@
 				B00000000000000000000036 /* NativeMemoryReviewView.swift in Sources */,
 				B00000000000000000000035 /* NativeMemoryReviewStore.swift in Sources */,
 				B00000000000000000000021 /* NativeDesign.swift in Sources */,
+				34AA8874DEE6441D89B376C8 /* NativeInputHistory.swift in Sources */,
 				B00000000000000000000020 /* NativeAuditView.swift in Sources */,
 				B00000000000000000000019 /* NativeAccountsView.swift in Sources */,
 				B00000000000000000000018 /* NativeAccountsStore.swift in Sources */,

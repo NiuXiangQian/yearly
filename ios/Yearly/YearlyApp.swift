@@ -871,11 +871,13 @@ private struct NativeCaptchaSlider: View {
 struct SiteSettings: View {
     @NativeDismiss private var dismiss
     @State private var draft: String
+    private let address: String
     let canCancel: Bool
     let onConnect: (String) -> Void
 
     init(address: String, canCancel: Bool, onConnect: @escaping (String) -> Void) {
         _draft = State(initialValue: address)
+        self.address = address
         self.canCancel = canCancel
         self.onConnect = onConnect
     }
@@ -900,7 +902,8 @@ struct SiteSettings: View {
                     NativeFormField(
                         title: "家庭站点 HTTPS 地址",
                         error: !draft.isEmpty && SiteOrigin(draft) == nil
-                            ? "请输入有效的 HTTPS 站点地址，并去掉查询参数和页面锚点。" : nil
+                            ? "请输入有效的 HTTPS 站点地址，并去掉查询参数和页面锚点。" : nil,
+                        accessory: { NativeHistoryMenu(key: .siteAddress, label: "站点地址历史", text: $draft) }
                     ) {
                         TextField("", text: $draft, prompt: NativeTheme.inputPrompt("https://example.com/yearly/"))
                             .textContentType(.URL).keyboardType(.URL)
@@ -908,6 +911,10 @@ struct SiteSettings: View {
                     }
                     Button("连接家庭站点") {
                         guard let site = SiteOrigin(draft) else { return }
+                        if let previous = SiteOrigin(address), previous.url != site.url {
+                            NativeInputHistory.shared.record(previous.url.absoluteString, for: .siteAddress)
+                        }
+                        NativeInputHistory.shared.record(site.url.absoluteString, for: .siteAddress)
                         onConnect(site.url.absoluteString)
                     }
                     .disabled(SiteOrigin(draft) == nil)

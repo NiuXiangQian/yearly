@@ -12,6 +12,8 @@ struct NativeTimelineFilters: View {
     @State private var end: Date
     @State private var uploaderSearch = ""
     @FocusState private var uploaderSearchFocused: Bool
+    private var uploaderTerm: String { uploaderSearch.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var historyKey: NativeInputHistory.Key { .account(.uploaderSearch, scope: store.session.cacheScope) }
 
     init(store: NativeTimelineStore) {
         self.store = store
@@ -41,19 +43,32 @@ struct NativeTimelineFilters: View {
                                 TextField("搜索上传人", text: $uploaderSearch, prompt: NativeTheme.inputPrompt("搜索上传人"))
                                     .textFieldStyle(.plain).autocorrectionDisabled()
                                     .focused($uploaderSearchFocused).submitLabel(.search)
+                                    .onSubmit {
+                                        NativeInputHistory.shared.record(uploaderTerm, for: historyKey)
+                                        uploaderSearchFocused = false
+                                    }
                             }
                             .padding(.horizontal, 12)
                             .frame(minHeight: 48)
                             .nativeInputSurface(focused: uploaderSearchFocused)
+                            if uploaderSearchFocused && uploaderTerm.isEmpty {
+                                NativeRecentSearches(key: historyKey) { value in
+                                    uploaderSearch = value
+                                    NativeInputHistory.shared.record(value, for: historyKey)
+                                }
+                            }
                         }
                         ForEach(store.uploaders.filter {
-                            uploaderSearch.isEmpty || $0.displayName.localizedCaseInsensitiveContains(uploaderSearch)
-                                || $0.username.localizedCaseInsensitiveContains(uploaderSearch)
+                            uploaderTerm.isEmpty || $0.displayName.localizedCaseInsensitiveContains(uploaderTerm)
+                                || $0.username.localizedCaseInsensitiveContains(uploaderTerm)
                         }) { uploader in
                             NativeFilterOption(
                                 title: uploader.displayName + (uploader.id == store.session.account?.id ? "（我）" : ""),
                                 selected: uploaderID == uploader.id
-                            ) { uploaderID = uploader.id }
+                            ) {
+                                NativeInputHistory.shared.record(uploaderTerm, for: historyKey)
+                                uploaderID = uploader.id
+                            }
                         }
                     } label: {
                         LabeledContent("上传人", value: store.uploaders.first { $0.id == uploaderID }?.displayName ?? "全部")

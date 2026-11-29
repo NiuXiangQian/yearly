@@ -90,6 +90,7 @@ struct NativeBatchesView: View {
     @State private var revision = 0
 
     private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var historyKey: NativeInputHistory.Key { .account(.batchSearch, scope: timeline.session.cacheScope) }
 
     var body: some View {
         List {
@@ -100,8 +101,10 @@ struct NativeBatchesView: View {
             }
             Section {
                 ForEach(pages.items) { batch in
+                    let searchedTerm = term
                     NavigationLink {
                         NativeBatchDetail(timeline: timeline, batch: batch, onChange: { revision += 1 })
+                            .onAppear { NativeInputHistory.shared.record(searchedTerm, for: historyKey) }
                     } label: { NativeBatchSummary(batch: batch, showsName: true) }
                 }
                 if pages.loading { ProgressView("正在读取批次…") }
@@ -120,6 +123,15 @@ struct NativeBatchesView: View {
         .navigationTitle("批次查询")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索批次名称")
+        .searchSuggestions {
+            if term.isEmpty {
+                NativeRecentSearches(key: historyKey) { value in
+                    query = value
+                    NativeInputHistory.shared.record(value, for: historyKey)
+                }
+            }
+        }
+        .onSubmit(of: .search) { NativeInputHistory.shared.record(term, for: historyKey) }
         .task(id: "\(visibility.rawValue)|\(revision)|\(term)") { await load(debounce: !term.isEmpty) }
         .refreshable { await load() }
     }

@@ -108,9 +108,11 @@ struct NativeSharingView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("链接设置").font(.headline).accessibilityAddTraits(.isHeader)
                         VStack(alignment: .leading, spacing: 8) {
-                            NativeShareDurationField(duration: $duration)
+                            NativeShareDurationField(duration: $duration, scope: store.session.cacheScope)
                             Divider()
-                            NativeFormField(title: "分享标题（选填）", error: titleError) {
+                            NativeFormField(title: "分享标题（选填）", error: titleError, accessory: {
+                                NativeHistoryMenu(key: .account(.shareTitle, scope: store.session.cacheScope), label: "分享标题历史", text: $title)
+                            }) {
                                 TextField("", text: $title, prompt: NativeTheme.inputPrompt("为这次分享取个名字"))
                                     .submitLabel(.done)
                             }
@@ -386,12 +388,20 @@ struct NativeSharingView: View {
     }
 
     private func createLink() async {
+        let scope = store.session.cacheScope
+        let previousID = store.created?.id
+        let submittedTitle = title
+        let submittedDuration = duration
         creating = true
         creationError = ""
         defer { creating = false }
-        await store.create(title: title, start: resolvedStart ?? start, end: end, hours: duration.hours,
+        await store.create(title: submittedTitle, start: resolvedStart ?? start, end: end, hours: submittedDuration.hours,
                            mediaIDs: selectedItems?.map(\.id), batchName: batch?.name, profileIDs: selectedProfiles.map(\.id))
         creationError = store.error
+        if let created = store.created, created.id != previousID {
+            NativeInputHistory.shared.record(submittedTitle, for: .account(.shareTitle, scope: scope))
+            submittedDuration.rememberCustomHours(scope: scope)
+        }
     }
 
     private func loadProfiles() async {
@@ -438,10 +448,16 @@ private struct NativeShareDuration {
     var customHours = "24"
     var hours: Int { preset == .custom ? (Int(customHours) ?? 0) : preset.rawValue }
     var valid: Bool { (1...168).contains(hours) }
+
+    @MainActor func rememberCustomHours(scope: String?) {
+        guard preset == .custom else { return }
+        NativeInputHistory.shared.record(String(hours), for: .account(.shareHours, scope: scope))
+    }
 }
 
 private struct NativeShareDurationField: View {
     @Binding var duration: NativeShareDuration
+    let scope: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -454,7 +470,9 @@ private struct NativeShareDurationField: View {
             }
             .frame(minHeight: 44)
             if duration.preset == .custom {
-                NativeFormField(title: "有效期（小时）", error: duration.valid ? nil : "请输入 1 至 168 的整数小时。") {
+                NativeFormField(title: "有效期（小时）", error: duration.valid ? nil : "请输入 1 至 168 的整数小时。", accessory: {
+                    NativeHistoryMenu(key: .account(.shareHours, scope: scope), label: "有效期历史", text: $duration.customHours)
+                }) {
                     TextField("", text: $duration.customHours, prompt: NativeTheme.inputPrompt("1 至 168"))
                         .keyboardType(.numberPad)
                 }
@@ -541,7 +559,7 @@ private struct NativeShareLinkView: View {
                         Label(actionError, systemImage: "exclamationmark.circle").font(.footnote).foregroundStyle(NativeTheme.inputError)
                     }
                     if share.can_copy == true && (share.link_available != true || !share.usable) {
-                        NativeShareDurationField(duration: $duration)
+                        NativeShareDurationField(duration: $duration, scope: store.session.cacheScope)
                         Button {
                             copying = true
                         } label: {
@@ -587,9 +605,15 @@ private struct NativeShareLinkView: View {
         .alert("按原范围创建新链接？", isPresented: $copying) {
             Button("创建新链接") {
                 Task {
+                    let scope = store.session.cacheScope
+                    let previousID = store.created?.id
+                    let submittedDuration = duration
                     actionError = ""
-                    await store.createCopy(of: share, hours: duration.hours)
+                    await store.createCopy(of: share, hours: submittedDuration.hours)
                     actionError = store.error
+                    if let created = store.created, created.id != previousID {
+                        submittedDuration.rememberCustomHours(scope: scope)
+                    }
                 }
             }
             Button("取消", role: .cancel) { }

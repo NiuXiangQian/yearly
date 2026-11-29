@@ -856,7 +856,9 @@ struct NativeBatchMediaEditor: View {
                 .pickerStyle(.menu)
                 .accessibilityIdentifier("batch-name-choice")
                 if batchName == .rename {
-                    NativeFormField(title: "新批次名称", error: batchError) {
+                    NativeFormField(title: "新批次名称", error: batchError, accessory: {
+                        NativeHistoryMenu(key: .account(.batchName, scope: store.session.cacheScope), label: "批次名称历史", text: $newName)
+                    }) {
                         TextField("", text: $newName, prompt: NativeTheme.inputPrompt("输入新名称"))
                             .submitLabel(.done)
                     }
@@ -978,6 +980,7 @@ struct NativeBatchMediaEditor: View {
             failure = "部分影像当前无法编辑，请返回时间线重新选择。"
             return
         }
+        let scope = store.session.cacheScope
         busy = true
         failure = ""
         defer { busy = false }
@@ -985,6 +988,9 @@ struct NativeBatchMediaEditor: View {
         payload["media_ids"] = items.map(\.id)
         do {
             try await store.session.write(path, method: "POST", json: payload)
+            if let name = changes["batch_name"] as? String {
+                NativeInputHistory.shared.record(name, for: .account(.batchName, scope: scope))
+            }
             onSaved()
             dismiss()
             await store.load()
