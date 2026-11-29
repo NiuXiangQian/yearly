@@ -474,6 +474,43 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         await gate.open(preparations[1].id)
         try await wait("preparation completes independently") { !concurrent.running }
         precondition(concurrent.items.map(\.phase) == [.complete, .ready, .paused, .complete, .complete])
+
+        BackgroundHTTP.reset(hold: "/sign?number=2")
+        let waitingOriginal = UploadItem(assetIdentifier: "waiting-original", site: site.url.absoluteString, ownerID: 1,
+                                         name: "waiting-original", mediaType: "photo", phase: .selected)
+        let pauseGate = PreparationGate()
+        let pausedUploads = try queue("pause-uploads-only", count: 3, phases: [.queued, .queued, .failed],
+                                      preparations: [waitingOriginal], prepareOriginals: { item, store, progress in
+            progress(4, 8, "Synthetic original")
+            try await pauseGate.wait(for: item.id)
+            var prepared = item
+            prepared.resources = [try original("original", data: Data(item.name.utf8), item: item, store: store)]
+            prepared.phase = .ready
+            return prepared
+        })
+        try await wait("preparation and the second part signature before pausing uploads") {
+            pausedUploads.preparation?.bytesRead == 4 && BackgroundHTTP.waiting()
+        }
+        precondition(pausedUploads.items[1].uploadedBytes == 4)
+        let firstUploadID = pausedUploads.items[1].id
+        pausedUploads.pauseUploads()
+        precondition(pausedUploads.activeConfirmedUploadIDs.isEmpty && pausedUploads.pausedConfirmedUploadIDs.count == 2)
+        precondition(pausedUploads.items.map(\.phase) == [.preparing, .paused, .paused, .failed])
+        let pauseStore = try UploadStore(directory: root.appendingPathComponent("pause-uploads-only"))
+        let persistedPause = try pauseStore.load(resumeActiveWork: true)
+        precondition(persistedPause.map(\.phase) == [.selected, .paused, .paused, .failed])
+        precondition(persistedPause[1].uploadedBytes == 4)
+        pausedUploads.enteredForeground()
+        BackgroundHTTP.release()
+        await pauseGate.open(waitingOriginal.id)
+        try await wait("preparation completes while uploads stay paused") { !pausedUploads.running }
+        precondition(pausedUploads.items.map(\.phase) == [.ready, .paused, .paused, .failed])
+        pausedUploads.resumePausedUploads()
+        try await wait("explicit resume uploads both paused files") { !pausedUploads.running }
+        precondition(pausedUploads.items.map(\.phase) == [.ready, .complete, .complete, .failed])
+        let firstPartPath = "/parts/\(firstUploadID.uuidString.lowercased())-original/1"
+        let firstPartPuts = BackgroundHTTP.captured().filter { $0.httpMethod == "PUT" && $0.url?.path == firstPartPath }
+        precondition(firstPartPuts.count == 1, "Pausing must preserve server-confirmed parts")
         print("Passed background upload checks: early daemon handoff, continued processing progress, file bytes, Live Photo multipart continuation, lease expiration/wake, credential isolation, pause/resume, relaunch recovery, background notices, extension lifetime, bulk retry, and independent preparation with sequential uploads.")
     }
 }

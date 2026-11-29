@@ -158,36 +158,66 @@ struct NativeUploadView: View {
     }
 
     @ViewBuilder private var uploadSummary: some View {
-        if uploadSize > 0 && batchResult == nil {
+        let canPause = !queue.activeConfirmedUploadIDs.isEmpty
+        let canResume = pending.contains { $0.confirmed && $0.phase == .paused }
+        let paused = !canPause && canResume
+        let hasProgress = uploadSize > 0 && batchResult == nil
+        if canPause || canResume || hasProgress {
             let active = uploadItems.filter { $0.phase == .queued || $0.phase == .uploading }
             let blocked = uploadItems.contains { [.paused, .failed].contains($0.phase) }
             let progress = ByteProgress(processed: sentBytes, total: uploadSize)
             let fraction = progress.fraction ?? 0
-            ProgressView(value: fraction) {
-                Text("上传进度 · \(fraction.formatted(.percent.precision(.fractionLength(0...1))))")
-                    .font(.subheadline.weight(.semibold))
-            } currentValueLabel: {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("已上传 \(progressLabel(progress))")
-                    if active.isEmpty && blocked { Text("上传已中断，继续后显示剩余时间") }
-                    else if !active.isEmpty && active.allSatisfy({ queue.bytesSent($0) == $0.size }) {
-                        Text(blocked ? "进行中任务已传完，正在校验" : "已传完，正在校验")
-                    } else if !active.isEmpty {
-                        let activeProgress = ByteProgress(processed: active.reduce(0) { $0 + queue.bytesSent($1) },
-                                                          total: active.reduce(0) { $0 + $1.size })
-                        let remaining = blocked ? "进行中任务预计剩余" : "预计剩余"
-                        TimelineView(.periodic(from: .now, by: 1)) { _ in
-                            if let rate = queue.uploadRate, let seconds = activeProgress.remainingTime(bytesPerSecond: rate) {
-                                Text("\(bytesLabel(Int64(rate)))/秒 · \(remaining) \(ByteProgress.remainingTimeLabel(seconds))")
-                                    .monospacedDigit()
-                            } else {
-                                Text("估算剩余时间…")
+            let title = paused ? "上传已暂停" : "上传进度"
+            let percent = fraction.formatted(.percent.precision(.fractionLength(0...1)))
+            let header = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+                : AnyLayout(HStackLayout(spacing: 12))
+            VStack(alignment: .leading, spacing: 6) {
+                header {
+                    Text(hasProgress ? "\(title) · \(percent)" : title)
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if canPause || canResume {
+                        Button {
+                            if canPause { queue.pauseUploads() }
+                            else {
+                                IOSUploadNotifications.requestPermission()
+                                queue.resumePausedUploads()
+                            }
+                        } label: {
+                            Label(canPause ? "暂停上传" : "继续上传", systemImage: canPause ? "pause.fill" : "play.fill")
+                        }
+                        .buttonStyle(NativeActionStyle(compact: true))
+                        .disabled(!session.canEdit)
+                        .accessibilityHint(canPause ? "暂停正在上传和排队的文件" : "继续所有已暂停的上传任务")
+                        .accessibilityIdentifier(canPause ? "upload-pause-queue" : "upload-resume-queue")
+                    }
+                }
+                if hasProgress {
+                    ProgressView(value: fraction)
+                        .accessibilityLabel("上传进度")
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("已上传 \(progressLabel(progress))")
+                        if active.isEmpty && blocked && !paused { Text("上传已中断，继续后显示剩余时间") }
+                        else if !active.isEmpty && active.allSatisfy({ queue.bytesSent($0) == $0.size }) {
+                            Text(blocked ? "进行中任务已传完，正在校验" : "已传完，正在校验")
+                        } else if !active.isEmpty {
+                            let activeProgress = ByteProgress(processed: active.reduce(0) { $0 + queue.bytesSent($1) },
+                                                              total: active.reduce(0) { $0 + $1.size })
+                            let remaining = blocked ? "进行中任务预计剩余" : "预计剩余"
+                            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                                if let rate = queue.uploadRate, let seconds = activeProgress.remainingTime(bytesPerSecond: rate) {
+                                    Text("\(bytesLabel(Int64(rate)))/秒 · \(remaining) \(ByteProgress.remainingTimeLabel(seconds))")
+                                        .monospacedDigit()
+                                } else {
+                                    Text("估算剩余时间…")
+                                }
                             }
                         }
                     }
+                    .font(.caption)
+                    .foregroundStyle(NativeTheme.secondaryText)
                 }
-                .font(.caption)
-                .foregroundStyle(NativeTheme.secondaryText)
             }
             .padding(.vertical, 6)
         }
@@ -258,7 +288,6 @@ struct NativeUploadView: View {
     }
 
     private var canPause: Bool { pending.contains { $0.phase.canPause } }
-    private var interruptedCount: Int { pending.filter { $0.phase == .paused || $0.phase == .failed }.count }
     private var hasLimitedAccess: Bool { PHPhotoLibrary.authorizationStatus(for: .readWrite) == .limited }
 
     private var taskMenu: some View {
@@ -279,7 +308,8 @@ struct NativeUploadView: View {
     }
 
     private var currentStatus: some View {
-        Section {
+        let interrupted = pending.filter { $0.phase == .failed || ($0.phase == .paused && !$0.confirmed) }
+        return Section {
             if addingCount > 0 {
                 ProgressView("正在加入 \(addingCount) 项…")
             } else if openingPicker {
@@ -292,12 +322,12 @@ struct NativeUploadView: View {
             if account == nil && !loadingAccount {
                 Button("刷新登录状态") { Task { await loadAccount() } }
             }
-            if interruptedCount > 0 {
+            if !interrupted.isEmpty {
                 Button {
                     IOSUploadNotifications.requestPermission()
-                    queue.retryInterrupted()
+                    queue.retryInterrupted(ids: Set(interrupted.map(\.id)))
                 } label: {
-                    Label("全部重试（\(interruptedCount) 项）", systemImage: "arrow.clockwise")
+                    Label("全部重试（\(interrupted.count) 项）", systemImage: "arrow.clockwise")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(NativeActionStyle(compact: true))

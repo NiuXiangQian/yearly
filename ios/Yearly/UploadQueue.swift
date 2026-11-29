@@ -132,12 +132,22 @@ import Photos
     }
 
     var activeConfirmedUploadIDs: Set<UUID> {
+        confirmedUploadIDs {
+            $0.phase == .queued || $0.phase == .uploading || pendingResumes.contains($0.id)
+        }
+    }
+
+    var pausedConfirmedUploadIDs: Set<UUID> {
+        confirmedUploadIDs { $0.phase == .paused && !pendingResumes.contains($0.id) }
+    }
+
+    private func confirmedUploadIDs(where matches: (UploadItem) -> Bool) -> Set<UUID> {
         guard let site, let ownerID = configuredOwnerID else { return [] }
         let address = site.url.absoluteString
-        return Set(items.lazy.filter {
-            $0.site == address && $0.ownerID == ownerID && $0.confirmed &&
-                ($0.phase == .queued || $0.phase == .uploading || self.pendingResumes.contains($0.id))
-        }.map(\.id))
+        return Set(items.compactMap { item in
+            guard item.site == address, item.ownerID == ownerID, item.confirmed, matches(item) else { return nil }
+            return item.id
+        })
     }
 
     func batchProgress(for ids: Set<UUID>) -> BatchProgress {
@@ -298,8 +308,12 @@ import Photos
         resume(phases: [.paused, .failed], ids: [id], userInitiated: true)
     }
 
-    func retryInterrupted() {
-        resume(phases: [.paused, .failed], userInitiated: true)
+    func retryInterrupted(ids: Set<UUID>? = nil) {
+        resume(phases: [.paused, .failed], ids: ids, userInitiated: true)
+    }
+
+    func resumePausedUploads() {
+        resume(phases: [.paused], ids: pausedConfirmedUploadIDs, userInitiated: true)
     }
 
     private func resume(phases: Set<UploadPhase>, ids: Set<UUID>? = nil, userInitiated: Bool = false) {
@@ -348,6 +362,21 @@ import Photos
         activeWorker(for: id)?.cancel()
         do { try persist() } catch { }
     }
+
+    func pauseUploads() {
+        let ids = activeConfirmedUploadIDs
+        guard !ids.isEmpty else { return }
+        pendingResumes.subtract(ids)
+        for i in items.indices where ids.contains(items[i].id) {
+            items[i].phase = .paused
+            items[i].message = ""
+        }
+        if let id = activeIDs[.upload], ids.contains(id) { workers[.upload]?.cancel() }
+        transfer = nil
+        uploadSpeed = UploadSpeed()
+        do { try persist() } catch { }
+    }
+
     func pauseAll() {
         resumeWhen = nil
         pendingResumes.removeAll()
