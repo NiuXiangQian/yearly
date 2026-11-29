@@ -40,7 +40,7 @@ type SharedDiary = { kind: "event"; id: number; title: string; content: string }
 type SharedItem = SharedMedia | SharedDiary;
 type SharedDay = { day: string; total: number; items: SharedItem[] };
 type Share = {
-  scope: "selection" | "date_range";
+  scope: "selection" | "date_range" | "batch";
   title: string;
   card_title: string;
   start_date: string;
@@ -63,7 +63,8 @@ watch([share, locale], () => {
 const dateIndex = ref<string[]>([]);
 const total = ref(0);
 const mediaCounts = ref<Record<string, number>>({});
-const showingSelection = computed(() => share.value?.scope === "selection");
+const showingBatch = computed(() => share.value?.scope === "batch");
+const flatShare = computed(() => showingBatch.value || share.value?.scope === "selection");
 const railDates = computed(() =>
   timelineOrder.value === "asc"
     ? dateIndex.value
@@ -122,7 +123,7 @@ const expandedDays = ref<Record<string, boolean>>({});
 const expandAllDays = ref(false);
 function dayExpanded(day: string) { return expandedDays.value[day] ?? expandAllDays.value; }
 function visibleDayItems(day: SharedDay) {
-  return showingSelection.value || dayExpanded(day.day) ? day.items : day.items.slice(0, dayLimit);
+  return flatShare.value || dayExpanded(day.day) ? day.items : day.items.slice(0, dayLimit);
 }
 async function toggleDay(day: string) {
   expandedDays.value[day] = !dayExpanded(day);
@@ -520,7 +521,7 @@ onBeforeUnmount(() => {
             <button type="button" :disabled="loading || !!busyDay" @click="runAction('refresh')">
               <RefreshCw :size="16" aria-hidden="true" />{{ t("刷新时间线") }}
             </button>
-            <template v-if="!showingSelection">
+            <template v-if="!flatShare">
               <button type="button" @click="runAction('expand')">
                 <ListRestart :size="16" aria-hidden="true" />{{ t("展开全部回忆") }}
               </button>
@@ -545,7 +546,7 @@ onBeforeUnmount(() => {
             class="shared-avatar" :class="{ 'group-avatar': share.profile_ids.length !== 1 }" />
           <div>
             <h1>{{ share.card_title || share.title || t("一起长大的日子") }}</h1>
-            <p v-if="showingSelection">{{ t("指定影像分享") }}</p>
+            <p v-if="flatShare">{{ t(showingBatch ? "批次分享" : "指定影像分享") }}</p>
             <p v-else><time :datetime="share.start_date">{{ share.start_date }}</time> — <time :datetime="share.end_date">{{ share.end_date }}</time></p>
           </div>
         </div>
@@ -555,14 +556,14 @@ onBeforeUnmount(() => {
           <p class="share-countdown">{{ t("链接剩余有效时间") }} <time :datetime="`PT${remainingSeconds}S`">{{ countdown }}</time></p>
         </div>
       </section>
-      <div class="shared-reader" :class="{ 'has-rail': !showingSelection && railDates.length > 1 }">
-        <TimelineRail v-if="!showingSelection" :dates="railDates" :current="currentDate"
+      <div class="shared-reader" :class="{ 'has-rail': !flatShare && railDates.length > 1 }">
+        <TimelineRail v-if="!flatShare" :dates="railDates" :current="currentDate"
           @hold="holdRail" @scrub="selectDate" @select="selectDate" @cancel="cancelRail" />
         <div ref="reading" class="shared-reading">
           <div class="reading-toolbar">
-            <span>{{ showingSelection ? t("所选影像") : t("所有回忆") }}</span>
+            <span>{{ t(showingBatch ? "批次影像" : flatShare ? "所选影像" : "所有回忆") }}</span>
             <span>{{ t("{p0} 项", { p0: total ?? days.reduce((count, day) => count + day.total, 0) }) }}</span>
-            <details v-if="!showingSelection" ref="sortMenu" class="shared-menu shared-sort" @toggle="toggleMenu(sortMenu, actionsMenu)" @keydown.esc="closeMenu(sortMenu)">
+            <details v-if="!flatShare" ref="sortMenu" class="shared-menu shared-sort" @toggle="toggleMenu(sortMenu, actionsMenu)" @keydown.esc="closeMenu(sortMenu)">
               <summary class="shared-sort-button" :aria-label="t('排序')" :title="t('时间顺序')">
                 <ArrowUp v-if="timelineOrder === 'asc'" :size="14" aria-hidden="true" />
                 <ArrowDown v-else :size="14" aria-hidden="true" />{{ t("归档") }}
@@ -580,9 +581,9 @@ onBeforeUnmount(() => {
             <ScrollLoader :loading="railHeld || loading || !!busyDay || !!selected" :has-more="!!previousDate"
               :error="previousError" @load="load('previous')" />
           </div>
-          <TimelineMonths ref="monthList" :days="days" :ungrouped="showingSelection" compact v-slot="{ day }">
+          <TimelineMonths ref="monthList" :days="days" :ungrouped="flatShare" compact v-slot="{ day }">
             <section class="shared-day" :id="`shared-day-${day.day}`" :data-day="day.day">
-              <header v-if="!showingSelection">
+              <header v-if="!flatShare">
                 <h2>{{ day.day.replaceAll("-", ".") }}</h2>
                 <span>{{ t("{p0} 项", { p0: day.total }) }}</span>
               </header>
@@ -597,7 +598,7 @@ onBeforeUnmount(() => {
                   <SharedMediaCardContent v-else :base="base" :media="item" />
                 </button>
               </div>
-              <button v-if="!showingSelection && day.items.length > dayLimit" type="button"
+              <button v-if="!flatShare && day.items.length > dayLimit" type="button"
                 class="day-toggle" :aria-expanded="dayExpanded(day.day)" @click="toggleDay(day.day)">
                 <ChevronUp v-if="dayExpanded(day.day)" :size="15" aria-hidden="true" />
                 <ChevronDown v-else :size="15" aria-hidden="true" />
@@ -653,9 +654,9 @@ onBeforeUnmount(() => {
             <ChevronLeft :size="22" aria-hidden="true" />
           </button>
           <div class="shared-preview-position" aria-live="polite">
-            <time v-if="!showingSelection" :datetime="previewPosition.day">{{ previewPosition.day.replaceAll("-", ".") }}</time>
+            <time v-if="!flatShare" :datetime="previewPosition.day">{{ previewPosition.day.replaceAll("-", ".") }}</time>
             <div>
-              <span v-if="!showingSelection">{{ t("当天 {p0} / {p1}", { p0: previewPosition.dayIndex, p1: previewPosition.dayTotal }) }}</span>
+              <span v-if="!flatShare">{{ t("当天 {p0} / {p1}", { p0: previewPosition.dayIndex, p1: previewPosition.dayTotal }) }}</span>
               <span v-if="previewPosition.total">{{ t("全部 {p0} / {p1}", { p0: previewPosition.index, p1: previewPosition.total }) }}</span>
             </div>
           </div>

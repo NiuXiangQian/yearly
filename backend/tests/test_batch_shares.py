@@ -1,0 +1,109 @@
+from app.models import Media
+from conftest import child, upload
+from test_folders import folder
+from test_shares import share
+
+
+def _public_items(client, link):
+    response = client.get(link)
+    assert response.status_code == 200, response.text
+    return {item["id"] for page in response.json()["days"] for item in page["items"]}
+
+
+def test_batch_scope_keeps_owner_and_profile_filters_as_membership_changes(context):
+    client = context.client
+    name = "野餐 + 100%"
+    profile = child(context)
+    administrator_photo = upload(context, [profile["id"]], batch_name=name)["media_id"]
+    client.cookies.set("yearly_session", "member")
+    client.headers["X-CSRF-Token"] = "csrf-member"
+    visible = upload(context, [profile["id"]], batch_name=name, taken=None)["media_id"]
+    untagged = upload(context, batch_name=name)["media_id"]
+    sibling = upload(context, [profile["id"]], batch_name=name + "补录")["media_id"]
+    response = client.post("/api/shares", json={"batch_name": name, "title": "野餐精选",
+                                              "profile_ids": [profile["id"]], "hours": 72})
+    assert response.status_code == 200, response.text
+    record = response.json()
+    assert record["scope"] == "batch" and record["batch_name"] == name
+    base = f"/api/public/shares/{record['token']}"
+    assert _public_items(client, base) == {visible}
+    assert "batch_name" not in client.get(base).json()["share"]
+    for mid in (administrator_photo, untagged, sibling):
+        assert client.get(f"{base}/media/{mid}/url").status_code == 404
+    future = upload(context, [profile["id"]], batch_name=name)["media_id"]
+    assert _public_items(client, base) == {visible, future}
+    client.put(f"/api/media/{visible}", json={"batch_name": "另一批", "child_ids": [profile["id"]]})
+    assert _public_items(client, base) == {future}
+    assert client.get(f"{base}/media/{visible}/url").status_code == 404
+
+    for scope in ({"media_ids": [future]}, {"start_date": "2024-03-31"}):
+        assert client.post("/api/shares", json={"batch_name": name, **scope}).status_code == 422
+    assert client.post("/api/shares", json={"batch_name": " "}).status_code == 422
+    client.cookies.set("yearly_session", "admin")
+    client.headers["X-CSRF-Token"] = "csrf-admin"
+    copied = client.post(f"/api/shares/{record['id']}/copy", json={"hours": 24}).json()
+    assert copied["batch_name"] == name and copied["profile_ids"] == [profile["id"]]
+    assert _public_items(client, f"/api/public/shares/{copied['token']}") == {future}
+
+
+def test_disabling_batch_links_filters_old_shares_and_keeps_family_access(context):
+    client = context.client
+    name = "家庭回忆"
+    profile = child(context)
+    mid = upload(context, batch_name=name)["media_id"]
+    other = upload(context)["media_id"]
+    parent = folder(context)
+    assert client.post("/api/folders/move-media", json={"folder_id": parent["id"], "media_ids": [mid]}).status_code == 200
+    assert client.put(f"/api/children/{profile['id']}", json={
+        "name": profile["name"], "birthday": profile["birthday"], "avatar_media_id": mid,
+    }).status_code == 200
+    dated = f"/api/public/shares/{share(context)['token']}"
+    avatar = f"/api/public/shares/{share(context, profile_ids=[profile['id']])['token']}/avatar"
+    selected = client.post("/api/shares", json={"media_ids": [mid, other]}).json()
+    selected_link = f"/api/public/shares/{selected['token']}"
+    batch_link = client.post("/api/shares", json={"batch_name": name, "title": "家庭分享"}).json()
+    link = f"/api/public/shares/{batch_link['token']}"
+    assert _public_items(client, link) == {mid}
+    assert client.get(avatar, follow_redirects=False).status_code == 302
+
+    settings = "/api/media-batches/settings"
+    query = {"name": name}
+    assert client.patch(settings, params=query, json={"share_allowed": False}).status_code == 200
+    media = client.get(f"/api/media/{mid}").json()
+    assert media["share_allowed"] is True and media["batch_share_allowed"] is False
+    for suffix in ("", "/page", "/dates", f"/media/{mid}/url"):
+        assert client.get(link + suffix).status_code == 404
+    assert client.get(avatar, follow_redirects=False).status_code == 404
+    assert _public_items(client, dated) == _public_items(client, selected_link) == {other}
+    assert client.get(f"{dated}/media/{mid}/url").status_code == 404
+    assert client.post("/api/shares", json={"batch_name": name}).status_code == 422
+
+    client.cookies.set("yearly_session", "member")
+    client.headers["X-CSRF-Token"] = "csrf-member"
+    assert client.patch(settings, params=query, json={"share_allowed": True}).status_code == 403
+    assert client.get(f"/api/media/{mid}").status_code == 200
+    summary = client.get("/api/media-batches/detail", params=query).json()
+    assert summary["hidden"] is False and summary["shareable_count"] == 0 and summary["photo_count"] == 1
+    assert client.get("/api/folders", params={"day": "2024-03-31"}).json()[0]["media_count"] == 1
+
+    client.cookies.set("yearly_session", "admin")
+    client.headers["X-CSRF-Token"] = "csrf-admin"
+    assert client.patch(settings, params=query, json={"share_allowed": True, "hidden": True}).status_code == 200
+    assert client.get(link).status_code == 404
+    assert client.patch(settings, params=query, json={"hidden": False}).status_code == 200
+    assert _public_items(client, link) == {mid}
+    assert _public_items(client, selected_link) == {mid, other}
+
+
+def test_batch_share_paginates_more_than_two_hundred_media(context):
+    with context.db() as db:
+        db.add_all([Media(owner_id=1, media_type="photo", batch_name="完整相册", status="active")
+                    for _ in range(205)])
+        db.commit()
+    response = context.client.post("/api/shares", json={"batch_name": "完整相册"})
+    assert response.status_code == 200, response.text
+    base = f"/api/public/shares/{response.json()['token']}"
+    index = context.client.get(base + "/dates").json()
+    assert index["total"] == 205 and len(index["dates"]) == 1
+    final = context.client.get(base + "/days/" + index["dates"][0], params={"offset": 200}).json()
+    assert final["total"] == 205 and len(final["items"]) == 5

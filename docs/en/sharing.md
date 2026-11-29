@@ -9,6 +9,7 @@ Set **Allow sharing** during normal content editing. When creating a link, choos
 - **Timeline day:** toggle **Allow sharing this day** in the date action bar. It saves immediately and controls all files, folders, and diaries on that day.
 - **Diary:** change **Allow sharing** in its editor and save.
 - Administrators can set a **named batch** to **Administrators only** in the iOS batch settings. This hides the whole batch from family members and existing share links, including media added later. Making the batch visible again restores access subject to each item's, folder's, and day's settings.
+- A named batch also has an independent **Allow link sharing** setting. Turning it off hides the batch from public links. Signed-in family members retain access under their existing permissions. Dedicated batch links become unavailable when no shareable media remains and resume if access is restored before expiry.
 
 Sharing is allowed by default. These persistent settings apply to **all existing and new links**. A file is hidden if its parent folder or day disallows sharing, even when the file itself allows it. Enabling this option does not publish a link. Disabled content is visible only to administrators. Regular editors and viewers cannot see it in the signed-in management interface, timeline, search, folders, or diaries, even when they uploaded it themselves. Folder and day restrictions apply to their contents. Direct detail, preview, download, and edit requests enforce the same restrictions. Administrators retain access and can allow sharing again.
 
@@ -21,6 +22,8 @@ Click **Share timeline**:
 5. Revoke links under **Manage recent shares**. Members manage their own links and can share their own content. Administrators manage all links and may share all authorized content. Day-wide sharing settings require an administrator. The list shows the latest 100. Viewers cannot create or modify sharing settings.
 
 Shares update with the timeline and saved permissions, including new content allowed for sharing. To change a link's date range, revoke it and create a new link.
+
+Open a batch in the iOS app and choose **Share this batch** to set a title, a lifetime, and optional people. The link follows eligible media as it joins or leaves the named batch. Selecting people limits the link to media associated with at least one selected profile.
 
 Media cards in both date-range and selected-media shares show each tagged child's display name and age at capture. Ages use the capture date, including any correction. A missing capture date, missing birthday, or disabled growth tracking omits the corresponding age.
 
@@ -70,5 +73,7 @@ Alembic revision `0008` adds `share_allowed` to media, folders, and diaries, and
 Submit multiple profiles as the `profile_ids` array in `POST /api/shares`. An empty array includes all content in the selected range. Deploy with migration `0027` to preserve existing link tokens and profile scopes. For selected-media shares, the server applies the media selection, profiles, and sharing permissions together.
 
 Migration `0029` adds batch settings to the database and portable backups. `GET /api/media-batches` searches and paginates named batches visible to the current account. `GET /api/media-batches/detail?name=…` returns the counts and dates, and `GET /api/media?batch_name=…` lists media in an exact named batch. Administrators can update `hidden`, `note`, or `timeline_date` with `PATCH /api/media-batches/settings?name=…`. A null archive date switches back to the capture date. Media responses expose the inherited `batch_hidden` restriction and retain `share_allowed` as the individual setting.
+
+Migration `0030` adds the batch-level `share_allowed` setting and the batch share scope. Send `batch_name`, `title`, `hours`, and `profile_ids` to `POST /api/shares` to create a share with `scope: batch`. A batch name, a date range, and `media_ids` are mutually exclusive. Batch details expose `shareable_count` for the current account. Media responses expose the batch link policy as `batch_share_allowed`.
 
 Deploy the backend, frontend build, and Nginx changes together. A link pointing to your own localhost is not reachable by external recipients; use a publicly reachable HTTPS deployment domain for real sharing.

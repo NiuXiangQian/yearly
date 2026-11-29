@@ -118,6 +118,7 @@ class MediaBatchSetting(Base, Timestamp, ModifiedBy):
     id: Mapped[int] = mapped_column(ID, primary_key=True)
     name: Mapped[str] = mapped_column(String(255), unique=True)
     hidden: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    share_allowed: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1")
     note: Mapped[str] = mapped_column(String(500), default="", server_default="")
 
 
@@ -147,6 +148,10 @@ class Media(Base, Timestamp, ModifiedBy):
             MediaBatchSetting.name == batch_name, MediaBatchSetting.hidden.is_(True),
         ).correlate_except(MediaBatchSetting).exists(),
     ))
+    batch_share_allowed = column_property(~select(MediaBatchSetting.id).where(
+        purpose == "memory", MediaBatchSetting.name == batch_name,
+        MediaBatchSetting.share_allowed.is_(False),
+    ).correlate_except(MediaBatchSetting).exists())
     timeline_date: Mapped[date | None] = mapped_column(Date)
     sort_order: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     remark: Mapped[str] = mapped_column(Text, default="")
@@ -418,6 +423,7 @@ class TimelineShare(Base):
     id: Mapped[int] = mapped_column(ID, primary_key=True)
     token_hash: Mapped[str] = mapped_column(String(64), unique=True)
     media_ids: Mapped[list[int] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    batch_name: Mapped[str | None] = mapped_column(String(255))
     created_by: Mapped[int] = mapped_column(ForeignKey("sys_user.id"), index=True)
     title: Mapped[str] = mapped_column(String(120))
     start_date: Mapped[date] = mapped_column(Date)

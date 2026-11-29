@@ -48,6 +48,11 @@ function showLink(id: number, token: string) {
   link.value = location.origin + sitePath(`/share/${token}`);
   activeLinkID.value = id;
 }
+function scopeLabel(item: { scope: string; batch_name?: string; selected_count?: number; start_date: string; end_date: string }) {
+  if (item.scope === "batch") return `${t("批次分享")} · ${item.batch_name}`;
+  if (item.scope === "selection") return `${t("指定影像分享")} · ${item.selected_count}`;
+  return `${item.start_date} — ${item.end_date}`;
+}
 const valid = computed(
   () =>
     profilesLoaded.value &&
@@ -291,7 +296,7 @@ async function copyRecord(item: any) {
       <div v-for="item in history" :key="item.id" class="history-row">
         <div>
           <b>{{ item.card_title || item.title || t("成长时间线") }}</b
-          ><small>{{ item.scope === "selection" ? t("指定影像分享") + " · " + item.selected_count : item.start_date + " — " + item.end_date }}</small
+          ><small>{{ scopeLabel(item) }}</small
           ><small
             >{{ t("到期时间") }}:
             {{ new Date(item.expires_at).toLocaleString(locale) }}</small

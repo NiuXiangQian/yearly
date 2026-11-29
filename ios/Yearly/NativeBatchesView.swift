@@ -9,6 +9,8 @@ private struct NativeBatch: Decodable, Identifiable {
     let undated_count: Int
     let last_uploaded_at: String
     let hidden: Bool
+    let share_allowed: Bool
+    let shareable_count: Int?
     let note: String
 
     var id: String { name }
@@ -145,6 +147,9 @@ private struct NativeBatchSummary: View {
             if batch.hidden {
                 Label("仅管理员可见", systemImage: "eye.slash")
                     .font(.footnote.weight(.medium)).foregroundStyle(NativeTheme.accent)
+            } else if !batch.share_allowed {
+                Label("禁止链接分享", systemImage: "lock")
+                    .font(.footnote.weight(.medium)).foregroundStyle(NativeTheme.secondaryText)
             }
         }
         .padding(.vertical, 5)
@@ -158,6 +163,7 @@ private struct NativeBatchDetail: View {
     let onChange: () -> Void
     @StateObject private var pages = NativeBatchPages<NativeTimelineItem>()
     @State private var showingSettings = false
+    @State private var showingShare = false
     @State private var summaryError = ""
     @State private var preview: NativeTimelineItem?
 
@@ -176,6 +182,16 @@ private struct NativeBatchDetail: View {
                 }
                 if session.isAdmin && summaryError.isEmpty {
                     Button("批次设置", systemImage: "slider.horizontal.3") { showingSettings = true }
+                }
+                if session.canEdit, let count = batch.shareable_count, summaryError.isEmpty {
+                    Button { showingShare = true } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Label("分享这个批次", systemImage: "square.and.arrow.up")
+                            Text(count > 0 ? "\(count) 项影像可分享" : "暂无可分享的影像")
+                                .font(.footnote).foregroundStyle(NativeTheme.secondaryText)
+                        }
+                    }
+                    .disabled(count == 0)
                 }
                 if !summaryError.isEmpty {
                     Text(summaryError).foregroundStyle(NativeTheme.inputError)
@@ -205,6 +221,12 @@ private struct NativeBatchDetail: View {
         .sheet(isPresented: $showingSettings) {
             NativeBatchSettings(session: session, batch: batch, onSaved: refreshAfterChange)
                 .tint(NativeTheme.accent)
+        }
+        .fullScreenCover(isPresented: $showingShare) {
+            if let count = batch.shareable_count {
+                NativeSharingView(session: session, batch: .init(name: batch.name, shareableCount: count))
+                    .tint(NativeTheme.accent)
+            }
         }
         .fullScreenCover(item: $preview) { item in
             NativeMediaDetail(session: session, initial: item, profiles: timeline.profiles,
@@ -277,6 +299,7 @@ private struct NativeBatchSettings: View {
     let onSaved: () -> Void
     @NativeDismiss private var dismiss
     @State private var hidden: Bool
+    @State private var shareAllowed: Bool
     @State private var note: String
     @State private var archive = ArchiveChange.keep
     @State private var date: Date
@@ -286,13 +309,16 @@ private struct NativeBatchSettings: View {
     init(session: NativeSession, batch: NativeBatch, onSaved: @escaping () -> Void) {
         self.session = session; self.batch = batch; self.onSaved = onSaved
         _hidden = State(initialValue: batch.hidden)
+        _shareAllowed = State(initialValue: batch.share_allowed)
         _note = State(initialValue: batch.note)
         _date = State(initialValue: batch.last_archive_date.flatMap(NativeDay.date) ?? Date())
     }
 
     private var cleanNote: String { note.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var noteError: String? { cleanNote.unicodeScalars.count > 500 ? "批次备注最多 500 个字符。" : nil }
-    private var hasChanges: Bool { hidden != batch.hidden || cleanNote != batch.note || archive != .keep }
+    private var hasChanges: Bool {
+        hidden != batch.hidden || shareAllowed != batch.share_allowed || cleanNote != batch.note || archive != .keep
+    }
 
     var body: some View {
         NavigationStack {
@@ -301,6 +327,11 @@ private struct NativeBatchSettings: View {
                     Toggle("仅管理员可见", isOn: $hidden)
                 } header: { Text(batch.name) } footer: {
                     Text("开启后，家庭成员和分享链接的访客将看不到这批影像，也适用于之后加入同名批次的影像。")
+                }
+                Section {
+                    Toggle("允许通过链接分享", isOn: $shareAllowed)
+                } header: { Text("分享") } footer: {
+                    Text("关闭后，新旧分享链接都会隐藏这批影像。设为仅管理员可见时，链接中的影像也会隐藏。")
                 }
                 Section("归档日期") {
                     Picker("批量归档", selection: $archive) {
@@ -345,6 +376,7 @@ private struct NativeBatchSettings: View {
         defer { saving = false }
         var changes: [String: Any] = [:]
         if hidden != batch.hidden { changes["hidden"] = hidden }
+        if shareAllowed != batch.share_allowed { changes["share_allowed"] = shareAllowed }
         if cleanNote != batch.note { changes["note"] = cleanNote }
         if archive == .setDate { changes["timeline_date"] = NativeDay.string(date) }
         if archive == .captureDate { changes["timeline_date"] = NSNull() }

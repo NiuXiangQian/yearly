@@ -4,7 +4,7 @@ from math import ceil, sqrt
 import oss2
 from fastapi import HTTPException
 from PIL import Image, ImageOps
-from sqlalchemy import or_, select
+from sqlalchemy import and_, or_, select
 
 from .models import Child, DisplayPreview, Media, MediaFile, TimelineFolder
 from .visibility import sharing_visibility
@@ -26,22 +26,26 @@ def share_avatar_ids(db, share, default_ids=None):
     return [profile.avatar_media_id for profile in profiles if profile.avatar_media_id][:9]
 
 
-def group_cover(db, storage, avatar_ids):
+def public_avatar_visibility():
     folders = select(TimelineFolder.id).where(
         TimelineFolder.status == "active", sharing_visibility(TimelineFolder),
+    ).correlate(None)
+    return and_(
+        Media.status == "active", Media.media_type == "photo", sharing_visibility(Media),
+        or_(Media.folder_id.is_(None), Media.folder_id.in_(folders)),
     )
+
+
+def group_cover(db, storage, avatar_ids):
     rows = db.execute(
         select(MediaFile, DisplayPreview)
         .join(Media, Media.id == MediaFile.media_id)
         .outerjoin(DisplayPreview, DisplayPreview.sha256 == MediaFile.sha256)
         .where(
             Media.id.in_(avatar_ids),
-            Media.status == "active",
-            Media.media_type == "photo",
+            public_avatar_visibility(),
             MediaFile.file_role == "original",
             MediaFile.upload_status == "complete",
-            sharing_visibility(Media),
-            or_(Media.folder_id.is_(None), Media.folder_id.in_(folders)),
         )
     )
     files = {file.media_id: (file, preview) for file, preview in rows}

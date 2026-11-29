@@ -34,7 +34,7 @@ from .models import (
 )
 from .security import editor, admin
 from .services import timeline_time, filter_children
-from .share_cover import default_share_avatar_ids, group_cover, share_avatar_ids
+from .share_cover import default_share_avatar_ids, group_cover, public_avatar_visibility, share_avatar_ids
 from .visibility import sharing_visibility
 from .storage import get_storage, preview_resource
 
@@ -47,12 +47,18 @@ class ShareCreate(BaseModel):
     start_date: date | None = None
     end_date: date | None = None
     media_ids: list[Annotated[int, Field(gt=0, strict=True)]] | None = Field(default=None, min_length=1, max_length=200)
+    batch_name: str | None = Field(default=None, min_length=1, max_length=255)
     hours: int = Field(default=24, ge=1, le=168)
     profile_ids: list[Annotated[int, Field(gt=0, strict=True)]] = Field(default_factory=list)
 
     @model_validator(mode="after")
-    def date_order(self):
-        if self.media_ids is not None:
+    def validate_scope(self):
+        if self.batch_name is not None:
+            if not self.batch_name.strip():
+                raise ValueError("请选择已命名的批次")
+            if any(value is not None for value in (self.start_date, self.end_date, self.media_ids)):
+                raise ValueError("批次分享不能同时指定影像或日期范围")
+        elif self.media_ids is not None:
             if self.start_date is not None or self.end_date is not None:
                 raise ValueError("指定影像分享不能同时设置日期范围")
             self.media_ids = list(dict.fromkeys(self.media_ids))
@@ -66,6 +72,7 @@ def share_info(db, share, default_avatar_ids=None):
     profiles = share.profiles
     profile = profiles[0] if len(profiles) == 1 else None
     is_selection = share.media_ids is not None
+    is_batch = share.batch_name is not None
     title = share.title
     if not title and profiles:
         names = "、".join(p.nickname or p.name for p in profiles[:2])
@@ -79,11 +86,11 @@ def share_info(db, share, default_avatar_ids=None):
         title = f"{names}的{album}"
     description = (
         "挑了些喜欢的瞬间，想和你分享。"
-        if is_selection else "一起翻翻这些日子里的回忆。"
+        if is_selection else "一起看看这批珍藏的回忆。" if is_batch else "一起翻翻这些日子里的回忆。"
     )
     return {
         "id": share.id,
-        "scope": "selection" if is_selection else "date_range",
+        "scope": "batch" if is_batch else "selection" if is_selection else "date_range",
         "selected_count": len(share.media_ids) if is_selection else None,
         "title": share.title,
         "profile_ids": share.profile_ids,
@@ -151,6 +158,11 @@ def save_share(data, response, db, user, owner_scope_id):
             selected, MediaChild, Media, data.profile_ids, "any",
         ).with_only_columns(Media.id).limit(1)) is None:
             raise HTTPException(422, "所选影像没有关联任何已勾选的人物")
+    elif data.batch_name is not None:
+        eligible = shareable_batch_media(data.batch_name, owner_scope_id, data.profile_ids)
+        if db.scalar(eligible.with_only_columns(Media.id).limit(1)) is None:
+            raise HTTPException(422, "这个批次没有符合条件且允许分享的影像")
+    today = now().date()
     share = TimelineShare(
         token_hash=secrets.token_hex(32),
         created_by=user.id,
@@ -158,9 +170,10 @@ def save_share(data, response, db, user, owner_scope_id):
         title=data.title.strip(),
         profiles=profiles,
         media_ids=data.media_ids,
-        # Selection shares use a single virtual page, not a capture/archive date.
-        start_date=data.start_date if data.media_ids is None else now().date(),
-        end_date=data.end_date if data.media_ids is None else now().date(),
+        batch_name=data.batch_name,
+        # Selection and batch shares use a single virtual page.
+        start_date=data.start_date or today,
+        end_date=data.end_date or today,
         expires_at=now() + timedelta(hours=data.hours),
     )
     db.add(share)
@@ -171,7 +184,7 @@ def save_share(data, response, db, user, owner_scope_id):
     db.commit()
     response.headers["Cache-Control"] = "no-store"
     return {
-        **share_info(db, share), "token": token, "link_available": True,
+        **share_info(db, share), "batch_name": share.batch_name, "token": token, "link_available": True,
         "can_copy": True, "visit_count": 0, "visitor_count": 0,
     }
 
@@ -198,6 +211,7 @@ def list_shares(db=Depends(get_db), user=Depends(editor)):
     return [
         {
             **share_info(db, s, default_avatar_ids),
+            "batch_name": s.batch_name,
             **counts.get(s.id, {"visit_count": 0, "visitor_count": 0}),
             "link_available": saved_token(s) is not None,
             "can_copy": True,
@@ -225,10 +239,12 @@ class ShareCopy(BaseModel):
 @router.post("/shares/{sid}/copy")
 def copy_share(sid: int, data: ShareCopy, response: Response, db=Depends(get_db), user=Depends(editor)):
     share = managed_share(sid, db, user)
-    scope = (
-        {"media_ids": share.media_ids} if share.media_ids is not None
-        else {"start_date": share.start_date, "end_date": share.end_date}
-    )
+    if share.batch_name is not None:
+        scope = {"batch_name": share.batch_name}
+    elif share.media_ids is not None:
+        scope = {"media_ids": share.media_ids}
+    else:
+        scope = {"start_date": share.start_date, "end_date": share.end_date}
     return save_share(ShareCreate(title=share.title, profile_ids=share.profile_ids, hours=data.hours, **scope), response, db, user, share.owner_scope_id)
 
 
@@ -254,6 +270,10 @@ def public_share(token: str, response: Response, db=Depends(get_db)):
         raise HTTPException(404, "分享已失效或不存在")
     if any(profile.status == "deleted" for profile in share.profiles):
         raise HTTPException(404, "分享已失效或不存在")
+    if share.batch_name is not None:
+        media, _ = shared_queries(share)
+        if db.scalar(media.with_only_columns(Media.id).limit(1)) is None:
+            raise HTTPException(404, "分享已失效或不存在")
     return share
 
 
@@ -355,8 +375,8 @@ def share_avatar(
         if cover is None:
             return RedirectResponse(f"{site}/share-logo.png", status_code=302, headers=headers)
         return Response(content=cover, media_type="image/png", headers=headers)
-    avatar = db.get(Media, avatar_ids[0])
-    if not avatar or avatar.status != "active":
+    avatar = db.scalar(select(Media).where(Media.id == avatar_ids[0], public_avatar_visibility()))
+    if avatar is None:
         raise HTTPException(404, "分享头像不存在")
     file = next(
         (f for f in avatar.files if f.file_role == "original" and f.upload_status == "complete"),
@@ -420,10 +440,14 @@ def shared_queries(share):
     day = func.date(timeline_time())
 
     selection = share is not None and share.media_ids is not None
+    batch_name = getattr(share, "batch_name", None)
+    flat = selection or batch_name is not None
 
     def in_range(column):
-        limits = (column >= share.start_date, column <= share.end_date) if share and not selection else ()
-        return limits if selection else (*limits, column.is_not(None))
+        if flat:
+            return ()
+        limits = (column >= share.start_date, column <= share.end_date) if share else ()
+        return (*limits, column.is_not(None))
 
     folders = select(TimelineFolder).where(
         TimelineFolder.status == "active",
@@ -454,17 +478,29 @@ def shared_queries(share):
         events = filter_children(events, EventChild, Event, profile_ids, "any")
     if selection:
         media = media.where(Media.id.in_(share.media_ids))
+    if batch_name is not None:
+        media = media.where(Media.batch_name == batch_name, Media.batch_name != "")
+    if flat:
         events = events.where(literal(False))
     return media, events
 
 
+def shareable_batch_media(name, owner_scope_id, profile_ids=()):
+    scope = SimpleNamespace(media_ids=None, batch_name=name, owner_scope_id=owner_scope_id, profile_ids=profile_ids)
+    media, _ = shared_queries(scope)
+    return media
+
+
 def root_query(share):
     media, events = shared_queries(share)
-    if share is not None and share.media_ids is not None:
+    if share is not None and (share.media_ids is not None or share.batch_name is not None):
+        position = Media.sort_order
+        if share.media_ids is not None:
+            position = -case({mid: index for index, mid in enumerate(share.media_ids)}, value=Media.id, else_=0)
         return media.with_only_columns(
             literal("media").label("kind"), Media.id.label("id"),
             literal(share.start_date).label("day"),
-            (-case({mid: index for index, mid in enumerate(share.media_ids)}, value=Media.id, else_=0)).label("position"),
+            position.label("position"),
             Media.taken_at_local.label("taken"),
         ).subquery()
     return union_all(

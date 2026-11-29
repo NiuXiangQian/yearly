@@ -31,6 +31,7 @@ struct NativeShare: Decodable, Identifiable {
     let expired: Bool
     let token: String?
     let scope: String?
+    let batch_name: String?
     let selected_count: Int?
     let link_available: Bool?
     let can_copy: Bool?
@@ -74,12 +75,16 @@ struct NativeShare: Decodable, Identifiable {
             if !Task.isCancelled { historyError = friendly(error) }
         }
     }
-    func create(title: String, start: Date, end: Date, hours: Int, mediaIDs: [Int]? = nil, profileIDs: [Int] = []) async {
+    func create(title: String, start: Date, end: Date, hours: Int, mediaIDs: [Int]? = nil,
+                batchName: String? = nil, profileIDs: [Int] = []) async {
         guard !busy else { return }
+        if let batchName, mediaIDs != nil || batchName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || batchName.unicodeScalars.count > 255 {
+            error = "请选择一个已命名的批次。"; return
+        }
         if let mediaIDs, mediaIDs.isEmpty || mediaIDs.count > 200 || mediaIDs.contains(where: { $0 <= 0 }) {
             error = "请选择 1 至 200 项影像。"; return
         }
-        guard (mediaIDs != nil || NativeDay.string(start) <= NativeDay.string(end)), (1...168).contains(hours) else {
+        guard (mediaIDs != nil || batchName != nil || NativeDay.string(start) <= NativeDay.string(end)), (1...168).contains(hours) else {
             error = "请检查起止日期和有效期（1 至 168 小时）。"; return
         }
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -88,10 +93,12 @@ struct NativeShare: Decodable, Identifiable {
         defer { busy = false }
         do {
             var payload: [String: Any] = ["title": title, "hours": hours, "profile_ids": profileIDs]
-            if let mediaIDs { payload["media_ids"] = mediaIDs }
+            if let batchName { payload["batch_name"] = batchName }
+            else if let mediaIDs { payload["media_ids"] = mediaIDs }
             else { payload["start_date"] = NativeDay.string(start); payload["end_date"] = NativeDay.string(end) }
             let result: NativeShare = try await session.post("/shares", json: payload)
-            if Set(result.profile_ids) != Set(profileIDs) || mediaIDs.map({
+            let batchMismatch = batchName.map { result.scope != "batch" || result.batch_name != $0 } ?? false
+            if Set(result.profile_ids) != Set(profileIDs) || batchMismatch || mediaIDs.map({
                 result.scope != "selection" || result.selected_count != Set($0).count
             }) == true {
                 try? await session.write("/shares/\(result.id)", method: "DELETE", json: [:])

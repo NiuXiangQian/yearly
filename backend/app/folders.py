@@ -8,7 +8,7 @@ from .models import TimelineFolder, Media
 from .security import current_user, editor
 from .services import timeline_time
 from .accounts import require_editable, modification_data
-from .visibility import sharing_visibility, visible_query, visible_row
+from .visibility import family_visibility, visible_query, visible_row
 
 router = APIRouter(prefix="/api/folders", tags=["folders"])
 
@@ -71,7 +71,7 @@ def folders(day: date, db=Depends(get_db), user=Depends(current_user)):
         visible_query(select(TimelineFolder, func.count(Media.id)), TimelineFolder, user)
         .outerjoin(
             Media, (Media.folder_id == TimelineFolder.id) & (Media.status == "active")
-            & (sharing_visibility(Media) if user.role != "admin" else literal(True))
+            & (family_visibility(Media) if user.role != "admin" else literal(True))
         )
         .where(TimelineFolder.status == "active", TimelineFolder.timeline_date == day)
         .group_by(TimelineFolder.id)

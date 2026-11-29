@@ -305,6 +305,9 @@ struct NativeMediaInfo: View {
             if current.batch_hidden == true {
                 Label("所属批次仅管理员可见", systemImage: "eye.slash")
                     .font(.footnote).foregroundStyle(NativeTheme.secondaryText)
+            } else if current.batch_share_allowed == false {
+                Label("所属批次已关闭链接分享", systemImage: "lock")
+                    .font(.footnote).foregroundStyle(NativeTheme.secondaryText)
             }
         }
         Section("地点") {

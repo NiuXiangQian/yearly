@@ -103,8 +103,11 @@ fun SharesScreen(model: AppModel, selection: Set<Int>, close: () -> Unit) {
                     style = MaterialTheme.typography.titleMedium,
                 )
                 Text(
-                    if (row.text("scope") == "selection") "指定影像 · ${row.optInt("selected_count")} 项"
-                    else "${row.text("start_date")} 至 ${row.text("end_date")}"
+                    when (row.text("scope")) {
+                        "batch" -> "批次 · ${row.text("batch_name")}"
+                        "selection" -> "指定影像 · ${row.optInt("selected_count")} 项"
+                        else -> "${row.text("start_date")} 至 ${row.text("end_date")}"
+                    },
                 )
                 Text(
                     "${if (usable) "有效" else if (row.optBoolean("revoked")) "已撤销" else "已过期"} · 到期 ${row.text("expires_at")}",

@@ -27,10 +27,10 @@ def test_batch_search_counts_archive_dates_and_exact_media_page(context):
         "name": name, "photo_count": 2, "video_count": 1,
         "first_archive_date": "2024-03-31", "last_archive_date": "2024-04-02",
         "undated_count": 1, "last_uploaded_at": batch["last_uploaded_at"],
-        "hidden": False, "note": "",
+        "hidden": False, "share_allowed": True, "note": "",
     }
     assert "T" in batch["last_uploaded_at"]
-    assert client.get("/api/media-batches/detail", params={"name": name}).json() == batch
+    assert client.get("/api/media-batches/detail", params={"name": name}).json() == {**batch, "shareable_count": 3}
     members = client.get("/api/media", params=location).json()
     assert members["total"] == 3
     assert {row["id"] for row in members["items"]} == {photo, video, live}

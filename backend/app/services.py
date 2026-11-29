@@ -73,6 +73,7 @@ def child_data(child):
 def media_data(media, child_ids=None, detail=False):
     data = {**{c.name: getattr(media, c.name) for c in Media.__table__.columns}, **modification_data(media)}
     data["batch_hidden"] = media.batch_hidden
+    data["batch_share_allowed"] = media.batch_share_allowed
     data["timeline_day"] = media.timeline_date or (
         media.taken_at_local.date() if media.taken_at_local else None
     )

@@ -18,6 +18,11 @@ struct NativeShareLockBadge: View {
 }
 
 struct NativeSharingView: View {
+    struct BatchScope {
+        let name: String
+        let shareableCount: Int
+    }
+
     private enum StartMode: String, CaseIterable {
         case earliest = "从最早的回忆", year = "最近一年", halfYear = "最近半年", custom = "自定义"
     }
@@ -28,6 +33,7 @@ struct NativeSharingView: View {
     private struct Bounds: Decodable { let earliest: String?; let latest: String? }
 
     let selectedItems: [NativeTimelineItem]?
+    let batch: BatchScope?
     @StateObject private var store: NativeSharingStore
     @NativeDismiss private var dismiss
     @State private var path: [Route] = []
@@ -49,9 +55,11 @@ struct NativeSharingView: View {
     @State private var creating = false
     @State private var creationError = ""
 
-    init(session: NativeSession, day: String? = nil, selectedItems: [NativeTimelineItem]? = nil) {
+    init(session: NativeSession, day: String? = nil, selectedItems: [NativeTimelineItem]? = nil, batch: BatchScope? = nil) {
         self.selectedItems = selectedItems
+        self.batch = batch
         _store = StateObject(wrappedValue: NativeSharingStore(session: session))
+        if let batch, batch.name.unicodeScalars.count <= 120 { _title = State(initialValue: batch.name) }
         let day = day.flatMap(NativeDay.date)
         let date = day ?? Date()
         _start = State(initialValue: date)
@@ -87,6 +95,7 @@ struct NativeSharingView: View {
     private var valid: Bool {
         guard duration.valid, titleError == nil, !store.busy, store.session.canEdit,
               profilesLoaded, allProfiles || !profileIDs.isEmpty else { return false }
+        if let batch { return batch.shareableCount > 0 }
         if selectedItems != nil { return selectionError == nil }
         return resolvedStart.map { NativeDay.string($0) <= NativeDay.string(end) } == true
     }
@@ -155,7 +164,8 @@ struct NativeSharingView: View {
                 Button("创建链接") { Task { await createLink() } }
                 Button("返回检查", role: .cancel) { }
             } message: {
-                let scope = selectedItems.map { "所选 \($0.count) 项影像" }
+                let scope = batch.map { "「\($0.name)」批次中获准分享的影像" }
+                    ?? selectedItems.map { "所选 \($0.count) 项影像" }
                     ?? "\(NativeDay.string(resolvedStart ?? start)) 至 \(NativeDay.string(end)) 的回忆"
                 let people = allProfiles ? "全部内容" : "关联 \(profileNames) 中任一人物的内容"
                 Text("\(scope)\n\(people)\n链接有效期 \(duration.hours) 小时，持链接者可查看。")
@@ -177,7 +187,7 @@ struct NativeSharingView: View {
         }
         .nativeInteractiveDismissDisabled(creating)
         .task { await loadProfiles() }
-        .task { if selectedItems == nil { await loadBounds() } }
+        .task { if selectedItems == nil && batch == nil { await loadBounds() } }
         .onChange(of: store.created?.id) { id in
             if let id { path.append(.link(id, newlyCreated: true)) }
         }
@@ -187,7 +197,11 @@ struct NativeSharingView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("分享内容").font(.headline).accessibilityAddTraits(.isHeader)
             VStack(alignment: .leading, spacing: 10) {
-                if let selectedItems {
+                if let batch {
+                    Text(batch.name).font(.title3.weight(.semibold))
+                    Text("目前有 \(batch.shareableCount) 项可分享。链接也会展示后来加入批次且符合分享条件的影像。")
+                        .font(.footnote).foregroundStyle(NativeTheme.secondaryText)
+                } else if let selectedItems {
                     NavigationLink(value: Route.selection) {
                         VStack(alignment: .leading, spacing: 12) {
                             HStack(spacing: 8) {
@@ -376,7 +390,7 @@ struct NativeSharingView: View {
         creationError = ""
         defer { creating = false }
         await store.create(title: title, start: resolvedStart ?? start, end: end, hours: duration.hours,
-                           mediaIDs: selectedItems?.map(\.id), profileIDs: selectedProfiles.map(\.id))
+                           mediaIDs: selectedItems?.map(\.id), batchName: batch?.name, profileIDs: selectedProfiles.map(\.id))
         creationError = store.error
     }
 
@@ -384,7 +398,7 @@ struct NativeSharingView: View {
         profilesError = ""
         do {
             profiles = try await store.session.get("/children")
-            profileIDs = Set(profiles.filter(\.isChild).map(\.id))
+            profileIDs = batch == nil ? Set(profiles.filter(\.isChild).map(\.id)) : []
             allProfiles = profileIDs.isEmpty
             profilesLoaded = true
         } catch {
@@ -452,7 +466,9 @@ private struct NativeShareDurationField: View {
 private extension NativeShare {
     var status: String { revoked ? "已撤销" : usable ? "生效中" : "已到期" }
     var scopeDescription: String {
-        scope == "selection" ? "指定影像（\(selected_count ?? 0) 项）" : "\(start_date) 至 \(end_date)"
+        if scope == "batch" { return batch_name.map { "批次 · \($0)" } ?? "批次分享" }
+        if scope == "selection" { return "指定影像（\(selected_count ?? 0) 项）" }
+        return "\(start_date) 至 \(end_date)"
     }
     var visitDescription: String { "访问 \(visit_count ?? 0) 次，访客 \(visitor_count ?? 0) 人" }
 }

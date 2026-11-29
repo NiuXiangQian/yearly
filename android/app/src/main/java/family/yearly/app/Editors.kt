@@ -102,6 +102,8 @@ fun MediaEditor(model: AppModel, memory: Memory, close: () -> Unit) {
         ToggleRow("允许分享", share) { share = it }
         if (row.optBoolean("batch_hidden")) {
             Text("所属批次仅管理员可见", style = MaterialTheme.typography.bodySmall)
+        } else if (!row.optBoolean("batch_share_allowed", true)) {
+            Text("所属批次已关闭链接分享", style = MaterialTheme.typography.bodySmall)
         }
         SectionTitle("关联人物与宠物")
         PeoplePicker(model.profiles, children) { children = it }

@@ -11,6 +11,7 @@ from .db import get_db
 from .models import Media, MediaBatchSetting
 from .security import admin, current_user
 from .services import set_archive_date, timeline_time
+from .shares import shareable_batch_media
 from .visibility import visible_query
 
 router = APIRouter(prefix="/api/media-batches")
@@ -35,6 +36,7 @@ def batch_summaries(user, *filters):
     return select(
         groups,
         func.coalesce(MediaBatchSetting.hidden, False).label("hidden"),
+        func.coalesce(MediaBatchSetting.share_allowed, True).label("share_allowed"),
         func.coalesce(MediaBatchSetting.note, "").label("note"),
     ).outerjoin(MediaBatchSetting, MediaBatchSetting.name == groups.c.name)
 
@@ -63,12 +65,18 @@ def batch_detail(name: BatchName, db=Depends(get_db), user=Depends(current_user)
     row = db.execute(batch_summaries(user, Media.batch_name == name)).mappings().one_or_none()
     if row is None:
         raise HTTPException(404, "批次不存在")
-    return dict(row)
+    shareable_count = 0
+    if user.role in ("admin", "member"):
+        owner_scope_id = None if user.role == "admin" else user.id
+        eligible = shareable_batch_media(name, owner_scope_id).with_only_columns(Media.id)
+        shareable_count = db.scalar(select(func.count()).select_from(eligible.subquery()))
+    return {**row, "shareable_count": shareable_count}
 
 
 class BatchSettingsPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
     hidden: bool = False
+    share_allowed: bool = True
     note: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] = ""
     timeline_date: date | None = None
 
@@ -83,12 +91,13 @@ def update_batch_settings(name: BatchName, data: BatchSettingsPatch, db=Depends(
     if canonical_name is None:
         raise HTTPException(404, "批次不存在")
 
-    if {"hidden", "note"} & changes.keys():
+    batch_fields = ("hidden", "share_allowed", "note")
+    if changes.keys() & set(batch_fields):
         # The unique key serializes concurrent edits while preserving fields omitted by the caller.
         stmt = insert(MediaBatchSetting).values(name=canonical_name)
         db.execute(stmt.on_duplicate_key_update(name=MediaBatchSetting.name))
         setting = db.scalar(select(MediaBatchSetting).where(MediaBatchSetting.name == name).with_for_update())
-        for field in ("hidden", "note"):
+        for field in batch_fields:
             if field in changes:
                 setattr(setting, field, changes[field])
 

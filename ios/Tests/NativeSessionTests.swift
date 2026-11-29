@@ -82,8 +82,10 @@ private final class SessionHTTP: URLProtocol {
                 Self.lastShareBody = (try? JSONSerialization.jsonObject(with: Self.bodyData(request))) as? [String: Any] ?? [:]
             }
             let selected = Self.ignoreSelection ? nil : Self.lastShareBody["media_ids"] as? [Int]
-            let scope = selected == nil ? "date_range" : "selection"
-            let scopeJSON = ",\"scope\":\"\(scope)\",\"selected_count\":\(selected.map { String(Set($0).count) } ?? "null")"
+            let batchName = Self.ignoreSelection ? nil : Self.lastShareBody["batch_name"] as? String
+            let scope = batchName != nil ? "batch" : selected == nil ? "date_range" : "selection"
+            let batchJSON = batchName.map { String(decoding: try! JSONEncoder().encode($0), as: UTF8.self) } ?? "null"
+            let scopeJSON = ",\"scope\":\"\(scope)\",\"selected_count\":\(selected.map { String(Set($0).count) } ?? "null"),\"batch_name\":\(batchJSON)"
             let profileIDs = Self.lastShareBody["profile_ids"] as? [Int] ?? []
             let record = "{\"id\":42,\"title\":\"synthetic share\",\"start_date\":\"2026-11-08\",\"end_date\":\"2026-11-09\",\"expires_at\":\"2099-01-01T12:00:00.123456Z\",\"revoked\":\(Self.shareRevoked),\"expired\":false,\"profile_ids\":\(profileIDs)"
             body = request.httpMethod == "POST" ? record + scopeJSON + ",\"token\":\"synthetic_share_token\"}" : "[" + record + "}]"
@@ -535,9 +537,18 @@ private final class SessionHTTP: URLProtocol {
         precondition(SessionHTTP.lastShareBody["media_ids"] as? [Int] == [7, 8])
         precondition(SessionHTTP.lastShareBody["profile_ids"] as? [Int] == [1, 3])
         precondition(SessionHTTP.lastShareBody["start_date"] == nil && SessionHTTP.lastShareBody["end_date"] == nil)
+        let batchShare = NativeSharingStore(session: session)
+        await batchShare.create(title: "Named batch", start: endDate, end: startDate, hours: 72,
+                                batchName: "野餐 + 100%", profileIDs: [3])
+        precondition(batchShare.created?.scope == "batch" && batchShare.created?.batch_name == "野餐 + 100%")
+        precondition(SessionHTTP.lastShareBody["batch_name"] as? String == "野餐 + 100%")
+        precondition(SessionHTTP.lastShareBody["hours"] as? Int == 72 && SessionHTTP.lastShareBody["profile_ids"] as? [Int] == [3])
+        precondition(SessionHTTP.lastShareBody["media_ids"] == nil && SessionHTTP.lastShareBody["start_date"] == nil && SessionHTTP.lastShareBody["end_date"] == nil)
         SessionHTTP.ignoreSelection = true
         let incompatible = NativeSharingStore(session: session)
         await incompatible.create(title: "Must not broaden", start: startDate, end: endDate, hours: 24, mediaIDs: [7])
+        precondition(incompatible.created == nil && !incompatible.error.isEmpty && SessionHTTP.shareRevoked)
+        await incompatible.create(title: "Must keep batch scope", start: startDate, end: endDate, hours: 24, batchName: "野餐")
         precondition(incompatible.created == nil && !incompatible.error.isEmpty && SessionHTTP.shareRevoked)
         SessionHTTP.ignoreSelection = false
         let unsafe = try JSONDecoder().decode(NativeShare.self, from: Data(#"{"id":1,"title":"","start_date":"2026-11-08","end_date":"2026-11-09","expires_at":"2099-01-01T00:00:00Z","expired":false,"revoked":false,"token":"../../outside?secret","profile_ids":[]}"#.utf8))
