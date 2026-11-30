@@ -147,14 +147,15 @@ struct NativeAISearch: View {
             .task { await store.loadUploaders() }
         }
         .fullScreenCover(item: $selected) { item in
-            NativeMediaDetail(session: store.session, initial: item, profiles: store.profiles,
-                pagePosition: nil, previous: nil, next: nil, onSaved: {
+            NativeMediaCollection(session: store.session, initial: item, items: (results?.items ?? []) + streamedItems,
+                profiles: store.profiles, onSaved: {
                     onUpdated()
                     if let results { repeatSearch(results) }
-                }, onDeleted: {
+                }, onDeleted: { deleted in
+                    selected = nil
                     onUpdated()
-                    streamedItems.removeAll { $0.id == item.id }
-                    results?.remove(item.id)
+                    streamedItems.removeAll { $0.id == deleted.id }
+                    results?.remove(deleted.id)
                     cancelPageLoad()
                     if let page = results?.page { loadPage(page) }
                 }, onLocate: { current in selected = nil; onLocate(current) })

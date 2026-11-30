@@ -749,8 +749,10 @@ private struct NativeCurationView: View {
             Text(pendingAction == "done" ? "所选 \(store.selected.count) 项会移出待整理列表，不改变所属相册。可以撤销。" : "所选 \(store.selected.count) 项会移出待整理列表，照片仍在时间线和原相册中。可以撤销。")
         }
         .nativeSheet(item: $previewing) { media in
-            NativeMediaDetail(session: store.session, initial: media, profiles: store.profiles, pagePosition: nil, previous: nil, next: nil,
-                onSaved: { Task { await store.load(); onUpdated() } }, onDeleted: { previewing = nil; Task { await store.load(); onUpdated() } }, onLocate: nil, initialPlaybackSeconds: seconds)
+            let group = store.queue?.items.first { $0.items.contains { $0.id == media.id } }
+            NativeMediaCollection(session: store.session, initial: media, items: group?.items.map(\.media) ?? [], profiles: store.profiles,
+                onSaved: { Task { await store.load(); onUpdated() } },
+                onDeleted: { _ in previewing = nil; Task { await store.load(); onUpdated() } }, initialPlaybackSeconds: seconds)
         }
     }
     private var selectionBar: some View {

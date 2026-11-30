@@ -39,6 +39,7 @@
 
 /* Begin PBXBuildFile section */
 		FB2D1427BCC340CC86179BD6 /* NativePhotoMap.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9150787B56D54EF8AE7A1850 /* NativePhotoMap.swift */; };
+		55E2E33F0CD4435CBD0772FD /* NativeMediaPaging.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1DD08A84809A43648DB42EBA /* NativeMediaPaging.swift */; };
 		B00000000000000000000036 /* NativeMemoryReviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000036 /* NativeMemoryReviewView.swift */; };
 		B00000000000000000000035 /* NativeMemoryReviewStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000035 /* NativeMemoryReviewStore.swift */; };
         D10000000000000000000001 /* SharedLivePhoto.m in Sources */ = {isa = PBXBuildFile; fileRef = D10000000000000000000003; };
@@ -125,6 +126,7 @@
 
 /* Begin PBXFileReference section */
 		9150787B56D54EF8AE7A1850 /* NativePhotoMap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativePhotoMap.swift; sourceTree = "<group>"; };
+		1DD08A84809A43648DB42EBA /* NativeMediaPaging.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeMediaPaging.swift; sourceTree = "<group>"; };
 		A00000000000000000000036 /* NativeMemoryReviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeMemoryReviewView.swift; sourceTree = "<group>"; };
 		A00000000000000000000035 /* NativeMemoryReviewStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeMemoryReviewStore.swift; sourceTree = "<group>"; };
         D10000000000000000000003 /* SharedLivePhoto.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = SharedLivePhoto.m; sourceTree = "<group>"; };
@@ -220,6 +222,7 @@
 				A00000000000000000000022 /* NativeTimelineFilters.swift */,
 				A00000000000000000000038 /* NativeProfilePicker.swift */,
 				A00000000000000000000039 /* NativeMediaPreviews.swift */,
+				1DD08A84809A43648DB42EBA /* NativeMediaPaging.swift */,
 				A0000000000000000000003A /* NativeBatchesView.swift */,
 				A0000000000000000000003B /* NativeAISearch.swift */,
 				9150787B56D54EF8AE7A1850 /* NativePhotoMap.swift */,
@@ -392,6 +395,7 @@
 				B0000000000000000000003A /* NativeBatchesView.swift in Sources */,
 				B0000000000000000000003B /* NativeAISearch.swift in Sources */,
 				FB2D1427BCC340CC86179BD6 /* NativePhotoMap.swift in Sources */,
+				55E2E33F0CD4435CBD0772FD /* NativeMediaPaging.swift in Sources */,
 				B00000000000000000000031 /* NativeMotion.swift in Sources */,
 				B00000000000000000000036 /* NativeMemoryReviewView.swift in Sources */,
 				B00000000000000000000035 /* NativeMemoryReviewStore.swift in Sources */,

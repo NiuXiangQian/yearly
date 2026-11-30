@@ -241,10 +241,9 @@ private struct NativeBatchDetail: View {
             }
         }
         .fullScreenCover(item: $preview) { item in
-            NativeMediaDetail(session: session, initial: item, profiles: timeline.profiles,
-                              pagePosition: nil, previous: nil, next: nil,
-                              onSaved: refreshAfterChange, onDeleted: refreshAfterChange,
-                              onLocate: nil, onArchiveMoved: { _ in refreshAfterChange() })
+            NativeMediaCollection(session: session, initial: item, items: pages.items, profiles: timeline.profiles,
+                                  onSaved: refreshAfterChange, onDeleted: { _ in preview = nil; refreshAfterChange() },
+                                  onArchiveMoved: { _ in refreshAfterChange() })
         }
     }
 

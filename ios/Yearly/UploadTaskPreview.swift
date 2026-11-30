@@ -211,10 +211,54 @@ struct UploadTaskThumbnail: View {
 }
 
 struct UploadTaskPreview: View {
-    let item: UploadItem
+    let initial: UploadItem
+    let items: [UploadItem]
     let queue: UploadQueue
     @ObservedObject var session: NativeSession
     @NativeDismiss private var dismiss
+    @State private var selection: UploadItem?
+
+    var body: some View {
+        let selected = selection ?? initial
+        let index = items.firstIndex { $0.id == selected.id }
+        let item = index.map { items[$0] } ?? selected
+        let previousItem = index.flatMap { $0 > 0 ? items[$0 - 1] : nil }
+        let nextItem = index.flatMap { $0 + 1 < items.count ? items[$0 + 1] : nil }
+        let previous: (() -> Void)? = previousItem.map { page in { selection = page } }
+        let next: (() -> Void)? = nextItem.map { page in { selection = page } }
+        NavigationStack {
+            VStack(spacing: 8) {
+                NativePreviewPager(item: item, previousItem: previousItem, nextItem: nextItem,
+                                   previous: previous, next: next, swipeEnabled: previous != nil || next != nil) { page, active in
+                    UploadTaskMedia(item: page, queue: queue, session: session, active: active)
+                }
+                if let index, items.count > 1 {
+                    NativePreviewControls(previous: previous, next: next) {
+                        Text("\(index + 1) / \(items.count)").font(.caption)
+                    }
+                    .padding(.bottom, 8)
+                }
+            }
+            .background { Color.black.ignoresSafeArea() }
+            .foregroundStyle(.white)
+            .tint(.white)
+            .navigationTitle(item.name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarColorScheme(.dark, for: .navigationBar)
+            .toolbarBackground(.black, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
+        }
+        .onChange(of: session.account?.id) { owner in if owner != item.ownerID { dismiss() } }
+    }
+}
+
+private struct UploadTaskMedia: View {
+    let item: UploadItem
+    let queue: UploadQueue
+    @ObservedObject var session: NativeSession
+    let active: Bool
+    @State private var thumbnail: UIImage?
     @State private var content: UploadPreviewSource.Content?
     @State private var player: AVPlayer?
     @State private var playerStatus: NSKeyValueObservation?
@@ -223,23 +267,21 @@ struct UploadTaskPreview: View {
     @State private var livePlayback = 0
 
     var body: some View {
-        NavigationStack {
-            Color.black
-                .overlay { previewContent }
-                .clipped()
-                .background { Color.black.ignoresSafeArea() }
-                .foregroundStyle(.white)
-                .tint(.white)
-                .navigationTitle(item.name)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbarColorScheme(.dark, for: .navigationBar)
-                .toolbarBackground(.black, for: .navigationBar)
-                .toolbarBackground(.visible, for: .navigationBar)
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
-        }
-        .task(id: attempt) {
+        Color.black.overlay { previewContent }
+        .task(id: active ? attempt : nil) {
+            let source = UploadPreviewSource(item: item, queue: queue, session: session)
+            guard active else {
+                stopPlayback()
+                if thumbnail == nil, case let .image(image) = content { thumbnail = image }
+                content = nil
+                if thumbnail == nil {
+                    let image = await source.thumbnail(pixels: 512)
+                    if !Task.isCancelled { thumbnail = image }
+                }
+                return
+            }
             loading = true
-            let loaded = await UploadPreviewSource(item: item, queue: queue, session: session).content()
+            let loaded = await source.content()
             guard !Task.isCancelled, item.ownerID == session.account?.id else { return }
             content = loaded
             if case let .video(playback) = loaded {
@@ -257,9 +299,6 @@ struct UploadTaskPreview: View {
             loading = false
         }
         .onDisappear(perform: stopPlayback)
-        .onChange(of: session.account?.id) { owner in
-            if owner != item.ownerID { stopPlayback(); dismiss() }
-        }
     }
 
     @ViewBuilder private var previewContent: some View {
@@ -280,8 +319,12 @@ struct UploadTaskPreview: View {
                     }
                     .padding(12)
                 }
-        } else if loading {
-            ProgressView("正在载入预览…")
+        } else if !active || loading {
+            if let thumbnail {
+                Image(uiImage: thumbnail).resizable().scaledToFit().accessibilityLabel("影像预览")
+            } else if active {
+                ProgressView("正在载入预览…")
+            }
         } else {
             VStack(spacing: 16) {
                 Text("暂时无法查看这项影像").multilineTextAlignment(.center)

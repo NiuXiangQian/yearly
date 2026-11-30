@@ -60,6 +60,15 @@ struct NativeUploadView: View {
     private var finished: [UploadItem] { items.filter(\.isTerminal) }
     private var preparing: [UploadItem] { pending.filter { $0.phase == .selected || $0.phase == .preparing } }
     private var readyItems: [UploadItem] { pending.filter { $0.phase == .ready } }
+    private var uploadingTasks: [UploadItem] { pending.filter { $0.phase == .uploading } }
+    private var preparationTasks: [UploadItem] {
+        guard showingPreparationTasks else { return [] }
+        return preparing.filter { $0.phase == .preparing } + preparing.filter { $0.phase == .selected } + readyItems
+    }
+    private var queuedTasks: [UploadItem] { pending.filter { $0.phase == .queued } }
+    private var remainingTasks: [UploadItem] {
+        pending.filter { $0.phase == .paused || $0.phase == .failed || ($0.phase == .ready && !showingPreparationTasks) }
+    }
     private var canAdd: Bool { account != nil && !openingPicker && addingCount == 0 }
     private var canUpload: Bool { account != nil && addingCount == 0 && !ready.isEmpty && batchNameError == nil }
     private var preparation: UploadQueue.Preparation? {
@@ -145,11 +154,7 @@ struct NativeUploadView: View {
                 .accessibilityValue("\(count)，\(read)，\(showingPreparationTasks ? "已展开" : "已收起")")
                 .accessibilityHint(showingPreparationTasks ? "收起准备任务列表" : "展开准备任务列表")
                 .accessibilityIdentifier("upload-preparation-tasks")
-                if showingPreparationTasks {
-                    let active = preparingItems.filter { $0.phase == .preparing }
-                    let waiting = preparingItems.filter { $0.phase == .selected }
-                    ForEach(active + waiting + ready) { taskRow($0) }
-                }
+                ForEach(preparationTasks) { taskRow($0) }
             }
             .listRowBackground(NativeTheme.background)
         }
@@ -636,12 +641,10 @@ struct NativeUploadView: View {
                     emptyQueue
                 }
                 uploadSummary.listRowBackground(NativeTheme.background)
-                ForEach(current.filter { $0.phase == .uploading }) { taskRow($0) }
+                ForEach(uploadingTasks) { taskRow($0) }
                 preparationSection
-                ForEach(current.filter { $0.phase == .queued }) { taskRow($0) }
-                ForEach(current.filter {
-                    $0.phase == .paused || $0.phase == .failed || ($0.phase == .ready && !showingPreparationTasks)
-                }) { taskRow($0) }
+                ForEach(queuedTasks) { taskRow($0) }
+                ForEach(remainingTasks) { taskRow($0) }
             }
         }
         .id(listRevision)
@@ -674,7 +677,9 @@ struct NativeUploadView: View {
                 }
             }
             .fullScreenCover(item: $previewItem) { item in
-                UploadTaskPreview(item: items.first { $0.id == item.id } ?? item, queue: queue, session: session)
+                let active = items.first { $0.id == item.id } ?? item
+                let pages = showFinished ? Array(finished.reversed()) : uploadingTasks + preparationTasks + queuedTasks + remainingTasks
+                UploadTaskPreview(initial: active, items: pages, queue: queue, session: session)
             }
             .nativeSheet(isPresented: $showingBatchSettings) {
                 batchSettings
@@ -820,8 +825,9 @@ private struct UploadDuplicateList: View {
     var body: some View {
         let items = queue.items(for: session)
         let byID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+        let duplicates = items.reversed().filter(\.hasDuplicateResult)
         return NavigationStack {
-            List(items.reversed().filter(\.hasDuplicateResult)) { item in
+            List(duplicates) { item in
                 UploadDuplicateRow(item: item, original: item.originalTask(in: byID), queue: queue, session: session,
                                    onPreview: { previewItem = $0 }, onLocate: onLocate)
                     .listRowBackground(NativeTheme.background)
@@ -834,7 +840,12 @@ private struct UploadDuplicateList: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
             .fullScreenCover(item: $previewItem) { item in
-                UploadTaskPreview(item: item, queue: queue, session: session)
+                let pages = duplicates.map { duplicate in
+                    var preview = duplicate
+                    preview.mediaID = duplicate.originalTask(in: byID).archivedMediaID
+                    return preview
+                }
+                UploadTaskPreview(initial: item, items: pages, queue: queue, session: session)
             }
         }
         .tint(NativeTheme.accent)

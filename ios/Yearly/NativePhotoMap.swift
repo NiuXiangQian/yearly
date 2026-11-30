@@ -769,12 +769,13 @@ private struct NativeMapMediaPreview: View {
 
     var body: some View {
         let item = items[index]
-        let position = NativePreviewPosition(day: item.day, withinDay: "地图影像", overall: "\(index + 1) / \(max(total, items.count))")
+        let position = NativePreviewPosition(withinDay: "地图影像", overall: "\(index + 1) / \(max(total, items.count))")
         NativeMediaDetail(session: session, initial: item, profiles: profiles, pagePosition: position,
                           previous: index > 0 ? { index -= 1 } : nil,
                           next: index + 1 < items.count || hasMore ? advance : nil,
-                          onSaved: onChanged, onDeleted: { onChanged(); dismiss() }, onLocate: nil)
-            .id(item.stableID)
+                          onSaved: onChanged, onDeleted: { onChanged(); dismiss() }, onLocate: nil,
+                          previousItem: index > 0 ? items[index - 1] : nil,
+                          nextItem: index + 1 < items.count ? items[index + 1] : nil)
             .preferredColorScheme(.dark)
             .task(id: item.id) {
                 if index >= items.count - 3, hasMore { await loadMore() }

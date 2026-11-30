@@ -135,14 +135,13 @@ struct NativeDiaryPreview: View {
             }
         }
         .fullScreenCover(item: $selectedMedia) { selected in
-            NativeMediaDetail(session: session, initial: selected, profiles: profiles,
-                              pagePosition: nil, previous: nil, next: nil, onSaved: onChanged,
-                              onDeleted: {
-                                  selectedMedia = nil
-                                  media?.removeAll { $0.id == selected.id }
-                                  onChanged()
-                                  Task { await load(refresh: true) }
-                              }, onLocate: nil)
+            NativeMediaCollection(session: session, initial: selected, items: media ?? [], profiles: profiles,
+                                  onSaved: onChanged, onDeleted: { deleted in
+                selectedMedia = nil
+                media?.removeAll { $0.id == deleted.id }
+                onChanged()
+                Task { await load(refresh: true) }
+            })
         }
     }
 

@@ -495,9 +495,8 @@ struct NativeMediaTrash: View {
                     NativeDiaryPreview(session: store.session, initial: item, profiles: store.profiles,
                                        onChanged: {}, restoreFromTrash: { try await restore(item) })
                 } else {
-                    NativeMediaDetail(session: store.session, initial: item, profiles: store.profiles,
-                                      pagePosition: nil, previous: nil, next: nil, onSaved: {}, onDeleted: {},
-                                      onLocate: nil, restoreFromTrash: { try await restore(item) })
+                    NativeMediaCollection(session: store.session, initial: item, items: items.filter { $0.kind != "event" },
+                                          profiles: store.profiles, onSaved: {}, onDeleted: { _ in }, restore: restore)
                 }
             }
         }

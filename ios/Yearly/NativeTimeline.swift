@@ -22,25 +22,38 @@ struct NativeMediaImage: View {
     var body: some View {
         ZStack {
             background
-            if let image { Image(uiImage: image).resizable().aspectRatio(contentMode: contentMode) }
-            else if !showsStatus {
+            if let image {
+                Image(uiImage: image).resizable().aspectRatio(contentMode: contentMode)
+                    .accessibilityLabel("影像预览")
+            } else if !showsStatus {
                 Image(systemName: "photo").font(.caption).foregroundStyle(.secondary)
+                    .accessibilityLabel("影像预览")
             } else if !failure.isEmpty {
-                VStack(spacing: 8) {
-                    Image(systemName: "photo.badge.exclamationmark")
-                    Button("重试预览") { attempt += 1 }
+                VStack(spacing: 0) {
+                    Image(systemName: "photo.badge.exclamationmark").accessibilityHidden(true)
+                    Button { attempt += 1 } label: { Text("重试预览").frame(minWidth: 44, minHeight: 44) }
+                        .accessibilityHint(failure)
                 }.font(.caption)
-            } else { ProgressView() }
+            } else {
+                ProgressView().accessibilityLabel("正在载入预览")
+            }
         }
         .task(id: "\(mediaID)-\(fileID)-\(purpose)-\(attempt)") {
             let owner = session.account?.id
-            let cacheKey = "\(session.site.url.absoluteString)|\(owner ?? -1)|\(mediaID)|\(fileID)|\(purpose)"
+            let cachePrefix = "\(session.site.url.absoluteString)|\(owner ?? -1)|\(mediaID)|\(fileID)|"
+            let cacheKey = cachePrefix + purpose
+            let scope = session.cacheScope
             failure = ""
-            if !inTrash, attempt == 0, let cached = await NativeImageCache.image(for: cacheKey, scope: session.cacheScope) {
+            if !inTrash, attempt == 0, let cached = await NativeImageCache.image(for: cacheKey, scope: scope) {
                 guard !Task.isCancelled, session.account?.id == owner else { return }
                 image = cached; return
             }
             image = nil
+            if purpose == "preview", !inTrash, attempt == 0 {
+                let thumbnail = await NativeImageCache.image(for: cachePrefix + "thumbnail", scope: scope)
+                guard !Task.isCancelled, session.account?.id == owner else { return }
+                image = thumbnail
+            }
             do {
                 let path = nativePreviewPath(mediaID: mediaID, fileID: fileID, purpose: purpose, inTrash: inTrash)
                 let resource: NativeMediaResource = try await session.get(path)
@@ -50,12 +63,13 @@ struct NativeMediaImage: View {
                 let result = try await NativeMediaNetwork.image(url, maximumDimension: purpose == "thumbnail" ? 512 : 2048)
                 try Task.checkCancellation()
                 guard session.account?.id == owner else { return }
-                if !inTrash { NativeImageCache.insert(result, for: cacheKey, scope: session.cacheScope) }
+                if !inTrash { NativeImageCache.insert(result, for: cacheKey, scope: scope) }
                 image = result
-            } catch { if !Task.isCancelled { failure = friendly(error) } }
+            } catch {
+                if !Task.isCancelled { image = nil; failure = friendly(error) }
+            }
         }
         .onDisappear { image = nil }
-        .accessibilityLabel(failure.isEmpty ? "影像预览" : failure)
     }
 }
 
@@ -894,7 +908,7 @@ struct NativeTimelineView: View {
                     NativeDiaryPreview(session: store.session, initial: item, profiles: store.profiles,
                                        onChanged: { Task { await store.reloadAfterEdit() } })
                 } else {
-                    NativeMediaPager(store: store, initial: item) { pendingArchiveLocation = $0 }
+                    NativeTimelineMediaPager(store: store, initial: item) { pendingArchiveLocation = $0 }
                 }
             }
         }
@@ -992,13 +1006,7 @@ private struct MediaReorderGesture: ViewModifier {
     }
 }
 
-struct NativePreviewPosition {
-    let day: String
-    let withinDay: String
-    let overall: String
-}
-
-private struct NativeMediaPager: View {
+private struct NativeTimelineMediaPager: View {
     @ObservedObject var store: NativeTimelineStore
     let onArchiveMoved: (NativeTimelineItem) -> Void
     @NativeDismiss private var dismiss
@@ -1031,8 +1039,10 @@ private struct NativeMediaPager: View {
                     onSaved: { Task { await store.reloadAfterEdit() } },
                     onDeleted: { remove(item) },
                     onLocate: store.usesUploadOrder ? { current in dismiss(); store.locate(current) } : nil,
-                    onArchiveMoved: onArchiveMoved
-                ).id(item.stableID)
+                    onArchiveMoved: onArchiveMoved,
+                    previousItem: activeIndex > 0 ? pages[activeIndex - 1] : nil,
+                    nextItem: activeIndex + 1 < pages.count ? pages[activeIndex + 1] : nil
+                )
             }
         }
         .background(.black)
@@ -1057,8 +1067,7 @@ private struct NativeMediaPager: View {
         let day = store.groupDay(item)
         let heading = day.replacingOccurrences(of: "-", with: ".")
         if let position = item.media_position {
-            return NativePreviewPosition(day: heading,
-                                         withinDay: "当天 \(position.day_index) / \(position.day_total)",
+            return NativePreviewPosition(withinDay: "当天 \(position.day_index) / \(position.day_total)",
                                          overall: "全部 \(position.index) / \(position.total)")
         }
         let sameDay = pages.filter { store.groupDay($0) == day }
@@ -1070,7 +1079,7 @@ private struct NativeMediaPager: View {
         let overall = store.usesUploadOrder && uploadTotal >= pages.count
             ? "全部 \(index + 1) / \(uploadTotal)"
             : "\(completeBefore && store.cursor == nil ? "全部" : "已加载") \(index + 1) / \(pages.count)"
-        return NativePreviewPosition(day: store.usesUploadOrder ? "上传 · \(heading)" : heading,
+        return NativePreviewPosition(uploadDay: store.usesUploadOrder ? "上传 · \(heading)" : nil,
                                      withinDay: dayTotal.map { "当天 \(dayIndex) / \($0)" } ?? "当天已加载 \(dayIndex) / \(sameDay.count)",
                                      overall: overall)
     }
@@ -1151,10 +1160,13 @@ struct NativeMediaDetail: View {
     var onArchiveMoved: ((NativeTimelineItem) -> Void)? = nil
     var initialPlaybackSeconds: Double? = nil
     var restoreFromTrash: (() async throws -> Void)? = nil
+    var previousItem: NativeTimelineItem? = nil
+    var nextItem: NativeTimelineItem? = nil
     @NativeDismiss private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @State private var detail: NativeTimelineItem?
     @State private var player: AVPlayer?
+    @State private var playingID: Int?
     @State private var loading = false
     @State private var message = ""
     @State private var observation: NSKeyValueObservation?
@@ -1172,53 +1184,17 @@ struct NativeMediaDetail: View {
     @State private var savingToPhotos = false
     @State private var deleting = false
     @State private var restoring = false
-    private var item: NativeTimelineItem { detail ?? initial }
+    private var item: NativeTimelineItem { detail.flatMap { $0.id == initial.id ? $0 : nil } ?? initial }
     private var inTrash: Bool { restoreFromTrash != nil }
     var body: some View {
         NavigationStack {
             ZStack {
                 Color.black.ignoresSafeArea()
                 VStack(spacing: 12) {
-                    if let player {
-                        VideoPlayer(player: player).onDisappear { player.pause() }
-                            .overlay {
-                                if item.media_type == "live_photo" {
-                                    Button(action: play) { Color.clear.contentShape(Rectangle()) }
-                                        .buttonStyle(.plain).accessibilityLabel("从头播放实况照片")
-                                }
-                            }
-                            .overlay(alignment: .topLeading) {
-                                if item.media_type == "live_photo" { liveBadge }
-                            }
-                    } else if let file = item.primary {
-                        NativeMediaImage(session: session, mediaID: item.id, fileID: file.id,
-                                         purpose: item.media_type == "video" ? "thumbnail" : "preview",
-                                         inTrash: inTrash, background: .black)
-                            .foregroundStyle(.white)
-                            .tint(.white)
-                            .scaleEffect(zoom).offset(offset)
-                            .gesture(DragGesture().onChanged { value in
-                                offset = CGSize(width: dragOrigin.width + value.translation.width, height: dragOrigin.height + value.translation.height)
-                            }.onEnded { _ in dragOrigin = offset }, including: zoom > 1 ? .all : .subviews)
-                            .simultaneousGesture(MagnificationGesture().onChanged { zoom = min(4, max(1, imageScale * $0)) }.onEnded { _ in
-                                imageScale = zoom
-                                if zoom == 1 { offset = .zero; dragOrigin = .zero }
-                            })
-                            .clipped()
-                            .onTapGesture { if item.media_type == "live_photo" { play() } }
-                            .overlay(alignment: .topLeading) {
-                                if item.media_type == "live_photo" { liveBadge }
-                            }
-                            .overlay {
-                                if item.media_type == "video" { videoPlayControl }
-                            }
-                    } else if item.media_type == "video" {
-                        Color.black.overlay { videoPlayControl }
-                    } else if inTrash {
-                        Text("影像预览暂时不可用").foregroundStyle(.white)
-                            .frame(maxHeight: .infinity)
-                    } else {
-                        Spacer(minLength: 0)
+                    NativePreviewPager(item: item, previousItem: previousItem, nextItem: nextItem,
+                                       previous: previous, next: next,
+                                       swipeEnabled: pagePosition != nil && zoom == 1 && !savingToPhotos && !deleting && !restoring) { page, active in
+                        mediaSurface(page, active: active)
                     }
                     if !message.isEmpty { Text(message).font(.caption).foregroundStyle(.white).padding(.horizontal) }
                     if loading && item.media_type != "video" {
@@ -1244,25 +1220,26 @@ struct NativeMediaDetail: View {
                         .padding([.horizontal, .bottom])
                     }
                     if let pagePosition {
-                        HStack(spacing: 16) {
-                            Button(action: { if let previous { stop(); previous() } }) { Image(systemName: "chevron.left").padding(8) }
-                                .accessibilityLabel("上一项").disabled(previous == nil || savingToPhotos)
+                        NativePreviewControls(previous: previous, next: next) {
                             VStack(spacing: 4) {
                                 Text(item.previewDateTime).font(.headline)
                                     .multilineTextAlignment(.center)
-                                if pagePosition.day.hasPrefix("上传") {
-                                    Text(pagePosition.day).font(.caption).foregroundStyle(.white.opacity(0.75))
+                                if let uploadDay = pagePosition.uploadDay {
+                                    Text(uploadDay).font(.caption).foregroundStyle(.white.opacity(0.75))
                                 }
-                                ViewThatFits {
-                                    HStack(spacing: 12) { Text(pagePosition.withinDay); Text(pagePosition.overall) }
-                                    VStack(spacing: 2) { Text(pagePosition.withinDay); Text(pagePosition.overall) }
+                                Group {
+                                    if let withinDay = pagePosition.withinDay {
+                                        ViewThatFits(in: .horizontal) {
+                                            HStack(spacing: 12) { Text(withinDay); Text(pagePosition.overall) }
+                                            VStack(spacing: 2) { Text(withinDay); Text(pagePosition.overall) }
+                                        }
+                                    } else {
+                                        Text(pagePosition.overall)
+                                    }
                                 }.font(.caption).foregroundStyle(.white.opacity(0.75))
                             }
-                            .monospacedDigit().accessibilityElement(children: .combine)
-                            Button(action: { if let next { stop(); next() } }) { Image(systemName: "chevron.right").padding(8) }
-                                .accessibilityLabel("下一项").disabled(next == nil || savingToPhotos)
                         }
-                        .foregroundStyle(.white)
+                        .disabled(savingToPhotos)
                         .padding(.bottom, zoom != 1 ? 0 : 8)
                     }
                     if zoom != 1 {
@@ -1270,14 +1247,6 @@ struct NativeMediaDetail: View {
                     }
                 }
             }
-            .contentShape(Rectangle())
-            .simultaneousGesture(DragGesture(minimumDistance: 28).onEnded { value in
-                let x = value.translation.width
-                let y = value.translation.height
-                guard zoom == 1, !savingToPhotos, !deleting,
-                      abs(x) > 48, abs(x) > abs(y) * 1.5 else { return }
-                if let navigate = x < 0 ? next : previous { stop(); navigate() }
-            })
             .disabled(deleting || restoring)
             .navigationTitle(item.label).navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1318,7 +1287,12 @@ struct NativeMediaDetail: View {
                 }
             }
             .nativeInteractiveDismissDisabled(restoring)
-            .task {
+            .task(id: initial.id) {
+                stop()
+                detail = nil
+                message = ""
+                resetZoom()
+                startedAutomaticPlayback = false
                 startAutomaticPlaybackIfNeeded()
                 guard !inTrash else { return }
                 do {
@@ -1356,6 +1330,49 @@ struct NativeMediaDetail: View {
             .onChange(of: scenePhase) { if $0 != .active { stop() } }
         }
     }
+
+    private func mediaSurface(_ page: NativeTimelineItem, active: Bool) -> some View {
+        Color.black
+            .overlay {
+                if let file = page.primary {
+                    NativeMediaImage(session: session, mediaID: page.id, fileID: file.id,
+                                     purpose: page.media_type == "video" ? "thumbnail" : "preview",
+                                     inTrash: inTrash, background: .black, showsStatus: active)
+                        .foregroundStyle(.white).tint(.white)
+                        .scaleEffect(active ? zoom : 1).offset(active ? offset : .zero)
+                        .gesture(DragGesture().onChanged { value in
+                            offset = CGSize(width: dragOrigin.width + value.translation.width, height: dragOrigin.height + value.translation.height)
+                        }.onEnded { _ in dragOrigin = offset }, including: active && zoom > 1 ? .all : .subviews)
+                        .simultaneousGesture(MagnificationGesture().onChanged {
+                            zoom = min(4, max(1, imageScale * $0))
+                        }.onEnded { _ in
+                            imageScale = zoom
+                            if zoom == 1 { offset = .zero; dragOrigin = .zero }
+                        }, including: active && page.media_type != "video" ? .all : .subviews)
+                        .clipped()
+                        .onTapGesture { if page.media_type == "live_photo" { play() } }
+                } else if inTrash && page.media_type != "video" {
+                    Text("影像预览暂时不可用").foregroundStyle(.white)
+                }
+            }
+            .overlay {
+                if let player, playingID == page.id {
+                    VideoPlayer(player: player).onDisappear { player.pause() }
+                        .overlay {
+                            if page.media_type == "live_photo" {
+                                Button(action: play) { Color.clear.contentShape(Rectangle()) }
+                                    .buttonStyle(.plain).accessibilityLabel("从头播放实况照片")
+                            }
+                        }
+                } else if page.media_type == "video" {
+                    videoPlayControl
+                }
+            }
+            .overlay(alignment: .topLeading) {
+                if page.media_type == "live_photo" { liveBadge }
+            }
+    }
+
     private func openMovedArchive() {
         guard let movedArchiveItem, let onArchiveMoved else { return }
         self.movedArchiveItem = nil
@@ -1445,6 +1462,7 @@ struct NativeMediaDetail: View {
         playbackTask?.cancel(); playbackTask = nil
         let hadPlayer = player != nil
         player?.pause(); player?.replaceCurrentItem(with: nil); player = nil; loading = false
+        playingID = nil
         if hadPlayer { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
     }
     private func play() {
@@ -1479,6 +1497,7 @@ struct NativeMediaDetail: View {
                     try Task.checkCancellation()
                 }
                 player = value
+                playingID = item.id
                 observation = value.currentItem?.observe(\.status, options: [.new]) { playbackItem, _ in
                     if playbackItem.status == .failed {
                         Task { @MainActor in
