@@ -15,17 +15,20 @@ const stage = ref("waiting"), elapsed = ref(0);
 const stageLabels: Record<string, string> = { waiting: "正在提交搜索…", understanding: "正在理解描述…", matching: "正在查找候选影像…", ranking: "正在核对画面并筛选结果…", complete: "正在整理结果…" };
 let activeRequestID: string | undefined;
 let progressTimer: ReturnType<typeof setInterval> | undefined;
-onUnmounted(() => clearInterval(progressTimer));
+let mounted = true;
+onUnmounted(() => { mounted = false; clearInterval(progressTimer); });
 interface SearchPage {
   items: any[];
   search_id: string;
   page: number;
   total: number;
   page_size: number;
+  next_batch: number | null;
 }
 const results = ref<SearchPage>();
 const pageCount = computed(() => results.value ? Math.ceil(results.value.total / results.value.page_size) : 0);
-const paging = ref(false);
+const pending = ref<"page" | "more">();
+const paging = computed(() => pending.value !== undefined);
 const detail = ref<number | null>(null);
 const status = ref<{ enabled: boolean; indexed: number; total: number; failed: number }>();
 const interpreted = ref<{ start?: string; end?: string; media_type?: string }>();
@@ -64,11 +67,28 @@ async function search() {
 }
 async function changePage(page: number) {
   if (!results.value || paging.value || busy.value || page < 1 || page > pageCount.value) return;
-  paging.value = true;
+  pending.value = "page";
   error.value = "";
   try { results.value = await api<SearchPage>(`/ai-search/results/${results.value.search_id}?page=${page}`); }
   catch (e) { error.value = (e as Error).message; }
-  finally { paging.value = false; }
+  finally { pending.value = undefined; }
+}
+async function continueSearch() {
+  const current = results.value;
+  if (!current || current.next_batch == null || paging.value || busy.value) return;
+  pending.value = "more";
+  error.value = "";
+  try {
+    let next = current.next_batch;
+    while (mounted) {
+      const result = await post<SearchPage>("/ai-search", { search_id: current.search_id, next_batch: next });
+      if (!mounted) return;
+      results.value = result;
+      if (result.total > current.total || result.next_batch == null) break;
+      next = result.next_batch;
+    }
+  } catch (e) { error.value = (e as Error).message; }
+  finally { pending.value = undefined; }
 }
 onMounted(loadStatus);
 </script>
@@ -93,7 +113,7 @@ onMounted(loadStatus);
     <p v-if="interpreted?.start || interpreted?.end" class="ai-search-note">{{ t("识别到的归档日期") }}：{{ interpreted?.start || '…' }} — {{ interpreted?.end || '…' }}{{ t("（含起止日）") }}</p>
     <p v-if="busy" role="status">{{ t(stageLabels[stage]) }} · {{ t("已等待") }} {{ elapsed }} {{ t("秒") }}</p>
     <template v-else-if="results">
-      <p class="ai-search-count" role="status">{{ results.total }} {{ t("项相关回忆") }} · {{ t("按相关程度排列") }}</p>
+      <p class="ai-search-count" role="status">{{ t("已找到 {count} 项相关回忆", {count: results.total}) }}</p>
       <nav v-if="pageCount > 1" class="ai-search-pages" :aria-label="t('搜索结果分页')" :aria-busy="paging">
         <button class="chip" :disabled="paging || results.page === 1" @click="changePage(results.page - 1)">{{ t("上一页") }}</button>
         <span role="status">{{ t("第 {page} / {pages} 页", { page: results.page, pages: pageCount }) }}</span>
@@ -107,7 +127,10 @@ onMounted(loadStatus);
           <p>{{ item.search_description }}</p>
         </div>
       </div>
-      <div v-else class="ai-search-empty">{{ t("没有找到相关影像，试试描述场景、物体或动作，或放宽时间线筛选。") }}</div>
+      <div v-else class="ai-search-empty">{{ t(results.next_batch != null ? "这批暂未找到匹配，可以继续查找。" : "没有找到相关影像，试试描述场景、物体或动作，或放宽时间线筛选。") }}</div>
+      <button v-if="results.next_batch != null && results.page >= pageCount" type="button" class="chip ai-search-more" :disabled="paging" @click="continueSearch">
+        {{ t(pending === "more" ? "正在继续查找…" : "继续查找") }}
+      </button>
     </template>
     <div v-else-if="!busy" class="ai-search-examples">
       <span>{{ t("试着找找") }}</span>
@@ -139,5 +162,6 @@ onMounted(loadStatus);
 .ai-search-examples { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 24px 0; }
 .ai-search-examples .chip { min-height: 40px; white-space: normal; text-align: left; }
 .ai-search-empty { padding: 32px 0; line-height: 1.8; color: var(--muted); }
+.ai-search-more { margin-top: 16px; min-height: 44px; }
 @media (max-width: 600px) { .ai-search-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .ai-search-form { flex-wrap: wrap; } .ai-search-form input { flex-basis: 100%; } .ai-search-form button { width: 100%; } }
 </style>

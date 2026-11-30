@@ -60,7 +60,7 @@ export async function api<T = any>(
   }
   const value = await response.json();
   if ((path === "/auth/me" || path === "/auth/login") && value.id) setCacheAccount(value.id, value.role);
-  if (method !== "GET") invalidateCachedLists();
+  if (method !== "GET" && path !== "/ai-search") invalidateCachedLists();
   if (path === "/auth/logout") {
     if (scope) await clearCachedScope(scope);
     setCacheAccount(null);

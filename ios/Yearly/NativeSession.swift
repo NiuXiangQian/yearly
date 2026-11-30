@@ -258,8 +258,11 @@ struct LoginCaptcha: Decodable {
     }
     func searchMemories<T: Decodable>(_ json: [String: Any]) async throws -> T {
         let (data, _) = try await send("/ai-search", method: "POST", body: JSONSerialization.data(withJSONObject: json))
+        let page = try await Task.detached(priority: .userInitiated) {
+            try JSONDecoder().decode(T.self, from: data)
+        }.value
         try Task.checkCancellation()
-        return try JSONDecoder().decode(T.self, from: data)
+        return page
     }
     func restoreOriginal(mediaID: Int, fileID: Int) async throws {
         _ = try await send("/media/\(mediaID)/files/\(fileID)/restore", method: "POST", body: Data("{}".utf8))

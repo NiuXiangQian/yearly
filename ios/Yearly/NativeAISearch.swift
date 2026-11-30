@@ -1,0 +1,445 @@
+import SwiftUI
+
+struct NativeAISearch: View {
+    private enum PageFailure {
+        case page(Int, String)
+        case more(String)
+        case expired
+    }
+
+    @ObservedObject var store: NativeTimelineStore
+    let onUpdated: () -> Void
+    let onLocate: (NativeTimelineItem) -> Void
+    @NativeDismiss private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @FocusState private var queryFocused: Bool
+    @State private var query = ""
+    @State private var filters: NativeTimelineFilterSelection
+    @State private var showingFilters = false
+    @State private var status: NativeSearchStatus?
+    @State private var statusRefresh = 0
+    @State private var results: NativeSearchResults?
+    @State private var resultScope: NativeTimelineFilterSelection?
+    @State private var selected: NativeTimelineItem?
+    @State private var searchTask: Task<Void, Never>?
+    @State private var progressRequestID: String?
+    @State private var stage = "waiting"
+    @State private var searchFailure: String?
+    @State private var pageTask: Task<Void, Never>?
+    @State private var pageFailure: PageFailure?
+    @State private var didFocus = false
+
+    init(store: NativeTimelineStore, onUpdated: @escaping () -> Void, onLocate: @escaping (NativeTimelineItem) -> Void) {
+        self.store = store
+        self.onUpdated = onUpdated
+        self.onLocate = onLocate
+        _filters = State(initialValue: NativeTimelineFilterSelection(store: store))
+    }
+
+    private static let mediaNames = ["photo": "照片", "video": "视频", "live_photo": "实况"]
+    private var historyKey: NativeInputHistory.Key { .account(.sceneSearch, scope: store.session.cacheScope) }
+    private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var tooLong: Bool { term.unicodeScalars.count > 200 }
+    private var busy: Bool { searchTask != nil }
+    private var canSearch: Bool { !busy && !term.isEmpty && !tooLong }
+    private var stageLabel: String {
+        switch stage {
+        case "understanding": "正在理解描述…"
+        case "matching": "正在查找候选影像…"
+        case "ranking", "complete": "正在核对候选画面…"
+        default: "正在查找…"
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("智能找回忆").font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 8)
+                    Button("关闭") { dismiss() }.buttonStyle(NativeActionStyle(kind: .quiet, compact: true))
+                }
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .trailing, spacing: 8) { searchField; searchButton }
+                } else {
+                    HStack(spacing: 8) { searchField; searchButton }
+                }
+                if tooLong {
+                    Text("搜索描述最多 200 字。").font(.footnote).foregroundStyle(NativeTheme.inputError)
+                }
+                Button {
+                    queryFocused = false
+                    showingFilters = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "line.3.horizontal.decrease").foregroundStyle(NativeTheme.accent)
+                        Text(scopeText(filters)).foregroundStyle(NativeTheme.secondaryText)
+                            .lineLimit(2).multilineTextAlignment(.leading)
+                        Spacer(minLength: 8)
+                        Text("筛选").fontWeight(.semibold).foregroundStyle(NativeTheme.accent)
+                    }
+                    .font(.subheadline)
+                    .frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless).disabled(busy)
+                .accessibilityLabel("搜索筛选").accessibilityValue(scopeText(filters))
+                if busy && stage != "more" {
+                    ProgressView(stageLabel).tint(NativeTheme.accent).font(.subheadline)
+                        .padding(.bottom, 8)
+                }
+            }
+            .frame(maxWidth: 720).padding(.horizontal, 16).padding(.top, 2)
+            .frame(maxWidth: .infinity).background(NativeTheme.surface)
+            Divider()
+
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 16) {
+                    if !busy && searchFailure == nil && (queryFocused || results == nil) {
+                        NativeRecentSearches(key: historyKey, matching: query) { value in
+                            query = value
+                            submit()
+                        }
+                    }
+                    if let searchFailure {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label(searchFailure, systemImage: "exclamationmark.circle")
+                                .foregroundStyle(NativeTheme.inputError).font(.subheadline)
+                            Button("重试搜索") { submit() }.buttonStyle(NativeActionStyle(compact: true))
+                                .disabled(!canSearch)
+                        }
+                    }
+                    if let results {
+                        resultsContent(results)
+                    } else if !busy && searchFailure == nil {
+                        suggestions
+                    }
+                }
+                .frame(maxWidth: 720, alignment: .leading)
+                .padding(.horizontal, 16).padding(.vertical, 16)
+                .frame(maxWidth: .infinity)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .id(results?.searchID)
+        }
+        .background(NativeTheme.background)
+        .task {
+            guard !didFocus else { return }
+            // Wait for the presentation to attach the field to its window.
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            didFocus = true
+            queryFocused = true
+        }
+        .task(id: statusRefresh) {
+            if let value: NativeSearchStatus = try? await store.session.get("/ai-search/status", refresh: true) {
+                status = value
+            }
+        }
+        .task(id: progressRequestID) {
+            guard let requestID = progressRequestID else { return }
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(for: .seconds(1))
+                    let progress: NativeSearchProgress = try await store.session.get("/ai-search/progress/\(requestID)", refresh: true)
+                    try Task.checkCancellation()
+                    stage = progress.stage
+                } catch { break }
+            }
+        }
+        .onDisappear { stopSearch(); cancelPageLoad() }
+        .nativeSheet(isPresented: $showingFilters) {
+            NativeTimelineFilters(store: store, filters: filters, dateTitle: "归档日期") { selection in
+                guard filters != selection else { return }
+                filters = selection
+                if canSearch { submit(recordHistory: false) }
+            }
+            .task { await store.loadProfiles() }
+            .task { await store.loadUploaders() }
+        }
+        .fullScreenCover(item: $selected) { item in
+            NativeMediaDetail(session: store.session, initial: item, profiles: store.profiles,
+                pagePosition: nil, previous: nil, next: nil, onSaved: {
+                    onUpdated()
+                    if let results { repeatSearch(results) }
+                }, onDeleted: {
+                    onUpdated()
+                    results?.remove(item.id)
+                    cancelPageLoad()
+                    if let page = results?.page { loadPage(page) }
+                }, onLocate: { current in selected = nil; onLocate(current) })
+        }
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(NativeTheme.secondaryText).accessibilityHidden(true)
+                .padding(.leading, 12)
+            TextField("描述想找的画面", text: $query, prompt: NativeTheme.inputPrompt("描述想找的画面"))
+                .textFieldStyle(.plain).focused($queryFocused).submitLabel(.search)
+                .autocorrectionDisabled().onSubmit { submit() }
+                .onChange(of: query) { _ in searchFailure = nil }
+                .frame(maxWidth: .infinity, minHeight: 48)
+            if !query.isEmpty {
+                Button {
+                    stopSearch(); cancelPageLoad()
+                    query = ""; results = nil; pageFailure = nil; queryFocused = true
+                } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(NativeTheme.secondaryText)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }.buttonStyle(.borderless).accessibilityLabel("清空搜索")
+            }
+        }
+        .padding(.trailing, query.isEmpty ? 12 : 0)
+        .nativeInputSurface(focused: queryFocused, invalid: tooLong)
+    }
+
+    @ViewBuilder private var searchButton: some View {
+        if busy {
+            Button("停止") { stopSearch() }.buttonStyle(NativeActionStyle(compact: true))
+        } else {
+            Button("搜索") { submit() }.buttonStyle(NativeActionStyle(kind: .primary, compact: true))
+                .disabled(!canSearch)
+        }
+    }
+
+    private var suggestions: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            if let status, !status.enabled || status.indexed == 0 {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(status.enabled ? "影像正在准备中" : "智能搜索尚未开启").font(.headline)
+                    Text(status.enabled ? "已分析的影像会陆续加入搜索。" : "请联系家庭管理员开启智能搜索。")
+                        .font(.subheadline).foregroundStyle(NativeTheme.secondaryText)
+                    Button("重新检查") { statusRefresh += 1 }.buttonStyle(NativeActionStyle(compact: true))
+                }
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                Text("试试这样搜").font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                    .padding(.bottom, 6)
+                suggestion("小狗在草地上奔跑", symbol: "pawprint")
+                Divider().padding(.leading, 32)
+                suggestion("吹生日蜡烛的视频", symbol: "birthday.cake")
+                Divider().padding(.leading, 32)
+                suggestion("去年夏天在海边玩沙", symbol: "sun.max")
+            }
+        }
+    }
+
+    private func suggestion(_ text: String, symbol: String) -> some View {
+        Button {
+            query = text
+            submit()
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: symbol).frame(width: 22).foregroundStyle(NativeTheme.accent).accessibilityHidden(true)
+                Text(text).foregroundStyle(.primary).multilineTextAlignment(.leading)
+                Spacer(minLength: 8)
+                Image(systemName: "arrow.up.left").font(.footnote).foregroundStyle(NativeTheme.secondaryText)
+                    .accessibilityHidden(true)
+            }
+            .font(.body).frame(minHeight: 48).contentShape(Rectangle())
+        }.buttonStyle(.borderless)
+    }
+
+    private func scopeText(_ scope: NativeTimelineFilterSelection) -> String {
+        var labels = store.profiles.filter { scope.selected.contains($0.id) }.map(\.label)
+        if labels.isEmpty && !scope.selected.isEmpty { labels.append("已选人物与宠物") }
+        if let id = scope.uploaderID { labels.append(store.uploaders.first { $0.id == id }?.displayName ?? "已选上传人") }
+        if let label = Self.mediaNames[scope.mediaType] { labels.append(label) }
+        if scope.useDateRange { labels.append(NativeDay.string(scope.start) + " 至 " + NativeDay.string(scope.end)) }
+        return labels.isEmpty ? "全部影像" : labels.joined(separator: " · ")
+    }
+
+    private func inferredText(_ filters: NativeSearchPage.Filters) -> String {
+        var labels = filters.profile_ids.compactMap { id in store.profiles.first { $0.id == id }?.label }
+        if let kind = filters.media_type, let name = Self.mediaNames[kind] { labels.append(name) }
+        if let start = filters.start, let end = filters.end { labels.append(start + " 至 " + end) }
+        else if let start = filters.start { labels.append(start + " 起") }
+        else if let end = filters.end { labels.append("截至 " + end) }
+        return labels.joined(separator: " · ")
+    }
+
+    @ViewBuilder private func resultsContent(_ results: NativeSearchResults) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(results.total > 0 ? "已找到 \(results.total) 项回忆" :
+                results.nextBatch != nil ? "这批暂未找到匹配" : "未找到相关影像")
+                .font(.headline).accessibilityAddTraits(.isHeader)
+            if results.query != term || resultScope != filters, let resultScope {
+                Text("“\(results.query)”  ·  \(scopeText(resultScope))")
+                    .font(.footnote).foregroundStyle(NativeTheme.secondaryText)
+            }
+            if let interpreted = results.filters.map(inferredText), !interpreted.isEmpty {
+                Text("识别到 \(interpreted)").font(.footnote).foregroundStyle(NativeTheme.secondaryText)
+            }
+            if results.total == 0 {
+                Text(results.nextBatch != nil ? "可以继续查找剩余影像。" :
+                    results.indexed == 0 ? "当前范围暂无已分析的影像，可以调整筛选。" : "试试换个物品、动作或地点，也可以放宽筛选。")
+                    .font(.subheadline).foregroundStyle(NativeTheme.secondaryText)
+            }
+        }
+        if !results.items.isEmpty {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 230 : 134), spacing: 12)], spacing: 14) {
+                ForEach(results.items) { item in resultTile(item) }
+            }
+        }
+        resultsFooter(results)
+    }
+
+    private func resultTile(_ item: NativeTimelineItem) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button { selected = item } label: {
+                NativeTheme.surface.aspectRatio(1, contentMode: .fit)
+                    .overlay {
+                        if let file = item.primary {
+                            NativeMediaImage(session: store.session, mediaID: item.id, fileID: file.id)
+                        } else {
+                            Image(systemName: "photo").font(.title2).foregroundStyle(.tertiary)
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .overlay(alignment: .topTrailing) {
+                        if item.sharingLocked { NativeShareLockBadge().padding(6).accessibilityHidden(true) }
+                    }
+                    .overlay(alignment: .bottomTrailing) {
+                        if item.media_type == "video" || item.media_type == "live_photo" {
+                            Image(systemName: item.media_type == "video" ? "play.fill" : "livephoto")
+                                .font(.caption).foregroundStyle(.white).padding(7)
+                                .background(.black.opacity(0.55), in: Circle()).padding(6).accessibilityHidden(true)
+                        }
+                    }
+            }
+            .buttonStyle(.borderless).accessibilityLabel("查看\(Self.mediaNames[item.media_type ?? ""] ?? "影像") \(item.label)")
+            .accessibilityHint(item.day)
+            HStack(spacing: 0) {
+                VStack(alignment: .leading, spacing: 3) {
+                    if let title = item.title, !title.isEmpty {
+                        Text(title).font(.subheadline.weight(.medium)).lineLimit(1)
+                    }
+                    Text(item.day).font(.footnote).foregroundStyle(NativeTheme.secondaryText).monospacedDigit()
+                }
+                Spacer(minLength: 0)
+                Button { onLocate(item) } label: {
+                    Label("时间线", systemImage: "scope").font(.caption.weight(.medium)).foregroundStyle(NativeTheme.accent)
+                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }.buttonStyle(.borderless).accessibilityLabel("在时间线查看")
+                    .accessibilityHint(item.label)
+            }
+        }
+    }
+
+    private func resultsFooter(_ results: NativeSearchResults) -> some View {
+        VStack(spacing: 8) {
+            if pageTask != nil {
+                ProgressView("正在加载结果…").tint(NativeTheme.accent)
+            } else if busy && stage == "more" {
+                ProgressView("正在继续查找…").tint(NativeTheme.accent)
+            } else if let pageFailure {
+                switch pageFailure {
+                case let .page(page, detail):
+                    Text(detail).font(.footnote).foregroundStyle(NativeTheme.inputError)
+                    Button("重试加载") { loadPage(page) }.buttonStyle(NativeActionStyle(compact: true))
+                case let .more(detail):
+                    Text(detail).font(.footnote).foregroundStyle(NativeTheme.inputError)
+                    Button("重试继续查找") { continueSearch(results) }.buttonStyle(NativeActionStyle(compact: true))
+                case .expired:
+                    Text("搜索结果已过期").font(.footnote).foregroundStyle(NativeTheme.secondaryText)
+                    Button("重新搜索") { repeatSearch(results) }.buttonStyle(NativeActionStyle(compact: true))
+                }
+            } else if let nextPage = results.nextPage {
+                Button("加载更多结果") { loadPage(nextPage) }.buttonStyle(NativeActionStyle(compact: true))
+            } else if results.nextBatch != nil {
+                Button("继续查找") { continueSearch(results) }
+                    .buttonStyle(NativeActionStyle(kind: results.total == 0 ? .primary : .secondary, compact: true))
+            }
+        }
+        .frame(maxWidth: .infinity).multilineTextAlignment(.center).disabled(busy)
+        .task(id: results.nextPage) {
+            if !busy, pageFailure == nil, let nextPage = results.nextPage { loadPage(nextPage) }
+        }
+    }
+
+    private func cancelPageLoad() { pageTask?.cancel(); pageTask = nil }
+    private func stopSearch() {
+        searchTask?.cancel()
+        searchTask = nil
+        progressRequestID = nil
+    }
+
+    private func loadPage(_ page: Int) {
+        guard let searchID = results?.searchID, pageTask == nil else { return }
+        pageFailure = nil
+        pageTask = Task {
+            defer { if !Task.isCancelled { pageTask = nil } }
+            do {
+                let value: NativeSearchPage = try await store.session.get("/ai-search/results/\(searchID)?page=\(page)", refresh: true)
+                try Task.checkCancellation()
+                results?.append(value)
+            } catch {
+                if !Task.isCancelled {
+                    pageFailure = (error as? NativeAPIError)?.status == 410 ? .expired : .page(page, friendly(error))
+                }
+            }
+        }
+    }
+
+    private func continueSearch(_ current: NativeSearchResults) {
+        guard !busy, let nextBatch = current.nextBatch else { return }
+        queryFocused = false
+        searchFailure = nil; pageFailure = nil; stage = "more"
+        searchTask = Task {
+            defer { if !Task.isCancelled { searchTask = nil } }
+            do {
+                var next: Int? = nextBatch
+                while let batch = next {
+                    let value: NativeSearchPage = try await store.session.searchMemories(["search_id": current.searchID, "next_batch": batch])
+                    try Task.checkCancellation()
+                    results?.append(value)
+                    if value.total > current.total { break }
+                    next = value.next_batch
+                }
+            } catch {
+                if !Task.isCancelled {
+                    pageFailure = (error as? NativeAPIError)?.status == 410 ? .expired : .more(friendly(error))
+                }
+            }
+        }
+    }
+
+    private func repeatSearch(_ results: NativeSearchResults) {
+        query = results.query
+        if let resultScope { filters = resultScope }
+        submit(recordHistory: false)
+    }
+
+    private func submit(recordHistory: Bool = true) {
+        guard canSearch else { return }
+        let submitted = term, scope = filters, requestID = UUID().uuidString
+        if recordHistory { NativeInputHistory.shared.record(submitted, for: historyKey) }
+        queryFocused = false
+        cancelPageLoad()
+        searchFailure = nil; pageFailure = nil; stage = "waiting"
+        var body: [String: Any] = ["query": submitted, "child_ids": scope.selected.sorted(), "request_id": requestID]
+        if let id = scope.uploaderID { body["owner_id"] = id }
+        if !scope.mediaType.isEmpty { body["media_type"] = scope.mediaType }
+        if scope.useDateRange {
+            body["start"] = NativeDay.string(scope.start) + "T00:00:00"
+            body["end"] = NativeDay.following(scope.end) + "T00:00:00"
+        }
+        progressRequestID = requestID
+        searchTask = Task {
+            defer {
+                if !Task.isCancelled {
+                    progressRequestID = nil
+                    searchTask = nil
+                }
+            }
+            do {
+                let value: NativeSearchPage = try await store.session.searchMemories(body)
+                try Task.checkCancellation()
+                results = NativeSearchResults(query: submitted, firstPage: value)
+                resultScope = scope
+            } catch {
+                if !Task.isCancelled { searchFailure = friendly(error) }
+            }
+        }
+    }
+}

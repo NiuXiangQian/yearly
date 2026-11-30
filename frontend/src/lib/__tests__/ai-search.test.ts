@@ -99,3 +99,23 @@ it("pages through the submitted search, keeps the current page on error, and res
   await vi.waitFor(() => expect(host.textContent).toContain("第 1 / 3 页"));
   expect(post).toHaveBeenLastCalledWith("/ai-search",expect.objectContaining({query:"新的查询"}));
 });
+
+it("continues from the last completed batch after a failed request", async () => {
+  const {host, form} = await mount();
+  const emptyPage = {search_id: "scene", page: 1, page_size: 20, total: 0, items: []};
+  vi.mocked(post).mockResolvedValueOnce({...emptyPage, next_batch: 48})
+    .mockResolvedValueOnce({...emptyPage, next_batch: 96})
+    .mockRejectedValueOnce(new Error("网络错误"))
+    .mockResolvedValueOnce({...emptyPage, next_batch: null, total: 1, items: [{id: 42, title: "翻到的旧照片"}]});
+  form.dispatchEvent(new Event("submit"));
+  const continueButton = () => host.querySelector<HTMLButtonElement>(".ai-search-more");
+  await vi.waitFor(() => expect(continueButton()?.textContent).toContain("继续查找"));
+  expect(host.textContent).toContain("这批暂未找到匹配");
+  continueButton()!.click();
+  await vi.waitFor(() => expect(host.textContent).toContain("网络错误"));
+  expect(post).toHaveBeenLastCalledWith("/ai-search", {search_id: "scene", next_batch: 96});
+  continueButton()!.click();
+  await vi.waitFor(() => expect(host.textContent).toContain("翻到的旧照片"));
+  expect(post).toHaveBeenLastCalledWith("/ai-search", {search_id: "scene", next_batch: 96});
+  expect(continueButton()).toBeNull();
+});

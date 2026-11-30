@@ -678,13 +678,16 @@ private final class SessionHTTP: URLProtocol {
         precondition(aiRequest.httpMethod == "POST" && aiRequest.timeoutInterval == 150)
         precondition(aiRequest.value(forHTTPHeaderField: "X-CSRF-Token") == "test-csrf")
         precondition(aiRequest.value(forHTTPHeaderField: "Origin") == "https://native.invalid")
-        func searchPage(_ ids: ClosedRange<Int>, page: Int, total: Int) -> NativeSearchPage {
-            NativeSearchPage(items: ids.map { NativeTimelineItem(id: $0) }, search_id: "sample", page: page, total: total, page_size: 20)
+        func searchPage(_ ids: ClosedRange<Int>, page: Int, total: Int, nextBatch: Int? = nil) -> NativeSearchPage {
+            NativeSearchPage(items: ids.map { NativeTimelineItem(id: $0) }, search_id: "sample", page: page, total: total,
+                             page_size: 20, next_batch: nextBatch, indexed: nil, filters: nil)
         }
-        var searchResults = NativeSearchResults(query: "多多", firstPage: searchPage(1...20, page: 1, total: 25))
-        precondition(searchResults.items.map(\.id) == Array(1...20) && searchResults.nextPage == 2)
-        searchResults.append(searchPage(21...25, page: 2, total: 25))
-        precondition(searchResults.items.map(\.id) == Array(1...25) && searchResults.nextPage == nil)
+        var searchResults = NativeSearchResults(query: "多多", firstPage: searchPage(1...20, page: 1, total: 25, nextBatch: 48))
+        precondition(searchResults.items.map(\.id) == Array(1...20) && searchResults.nextPage == 2 && searchResults.nextBatch == 48)
+        searchResults.append(searchPage(21...25, page: 2, total: 25, nextBatch: 48))
+        precondition(searchResults.items.map(\.id) == Array(1...25) && searchResults.nextPage == nil && searchResults.nextBatch == 48)
+        searchResults.append(searchPage(21...27, page: 2, total: 27))
+        precondition(searchResults.items.map(\.id) == Array(1...27) && searchResults.nextBatch == nil)
 
         searchResults = NativeSearchResults(query: "多多", firstPage: searchPage(1...20, page: 1, total: 41))
         searchResults.remove(2)

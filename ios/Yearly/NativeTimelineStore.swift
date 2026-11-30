@@ -551,19 +551,32 @@ struct NativeSearchStatus: Decodable {
     let failed: Int
 }
 struct NativeSearchPage: Decodable {
+    struct Filters: Decodable {
+        let start: String?
+        let end: String?
+        let profile_ids: [Int]
+        let media_type: String?
+    }
+
     let items: [NativeTimelineItem]
     let search_id: String
     let page: Int
     let total: Int
     let page_size: Int
+    let next_batch: Int?
+    let indexed: Int?
+    let filters: Filters?
 }
 
 struct NativeSearchResults {
     let query: String
     let searchID: String
+    let indexed: Int?
+    let filters: NativeSearchPage.Filters?
     private(set) var items: [NativeTimelineItem] = []
     private(set) var total = 0
     private(set) var page = 0
+    private(set) var nextBatch: Int?
     private var pageSize = 1
 
     var nextPage: Int? { page * pageSize < total ? page + 1 : nil }
@@ -571,6 +584,8 @@ struct NativeSearchResults {
     init(query: String, firstPage: NativeSearchPage) {
         self.query = query
         searchID = firstPage.search_id
+        indexed = firstPage.indexed
+        filters = firstPage.filters
         append(firstPage)
     }
 
@@ -578,6 +593,7 @@ struct NativeSearchResults {
         page = result.page
         pageSize = result.page_size
         total = result.total
+        nextBatch = result.next_batch
         guard total > 0 else {
             items.removeAll()
             return

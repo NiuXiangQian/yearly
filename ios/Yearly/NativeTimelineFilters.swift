@@ -1,28 +1,60 @@
 import SwiftUI
 
+struct NativeTimelineFilterSelection: Equatable {
+    var uploaderID: Int?
+    var selected: Set<Int>
+    var mediaType: String
+    var useDateRange: Bool
+    var start: Date
+    var end: Date
+
+    @MainActor init(store: NativeTimelineStore) {
+        uploaderID = store.uploaderID
+        selected = store.selected
+        mediaType = store.mediaType
+        useDateRange = store.useDateRange
+        start = store.startDate
+        end = store.endDate
+    }
+
+    mutating func reset() {
+        uploaderID = nil
+        selected = []
+        mediaType = ""
+        useDateRange = false
+    }
+}
+
 struct NativeTimelineFilters: View {
     @ObservedObject var store: NativeTimelineStore
     @NativeDismiss private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @State private var uploaderID: Int?
-    @State private var selected: Set<Int>
-    @State private var mediaType: String
-    @State private var useDateRange: Bool
-    @State private var start: Date
-    @State private var end: Date
+    @State private var filters: NativeTimelineFilterSelection
+    private let dateTitle: String
+    private let onApply: (NativeTimelineFilterSelection) -> Void
     @State private var uploaderSearch = ""
     @FocusState private var uploaderSearchFocused: Bool
     private var uploaderTerm: String { uploaderSearch.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var historyKey: NativeInputHistory.Key { .account(.uploaderSearch, scope: store.session.cacheScope) }
 
     init(store: NativeTimelineStore) {
+        self.init(store: store, filters: NativeTimelineFilterSelection(store: store),
+                  dateTitle: store.usesUploadOrder ? "上传日期" : "归档日期") { filters in
+            store.uploaderID = filters.uploaderID
+            store.selected = filters.selected
+            store.mediaType = filters.mediaType
+            store.useDateRange = filters.useDateRange
+            store.startDate = filters.start
+            store.endDate = filters.end
+        }
+    }
+
+    init(store: NativeTimelineStore, filters: NativeTimelineFilterSelection, dateTitle: String,
+         onApply: @escaping (NativeTimelineFilterSelection) -> Void) {
         self.store = store
-        _uploaderID = State(initialValue: store.uploaderID)
-        _selected = State(initialValue: store.selected)
-        _mediaType = State(initialValue: store.mediaType)
-        _useDateRange = State(initialValue: store.useDateRange)
-        _start = State(initialValue: store.startDate)
-        _end = State(initialValue: store.endDate)
+        self.dateTitle = dateTitle
+        self.onApply = onApply
+        _filters = State(initialValue: filters)
     }
 
     var body: some View {
@@ -35,7 +67,7 @@ struct NativeTimelineFilters: View {
                         mediaPicker.pickerStyle(.segmented).frame(minHeight: 44)
                     }
                     DisclosureGroup {
-                        NativeFilterOption(title: "全部上传人", selected: uploaderID == nil) { uploaderID = nil }
+                        NativeFilterOption(title: "全部上传人", selected: filters.uploaderID == nil) { filters.uploaderID = nil }
                         if store.uploaders.count > 8 {
                             HStack(spacing: 8) {
                                 Image(systemName: "magnifyingglass").foregroundStyle(NativeTheme.accent)
@@ -64,14 +96,14 @@ struct NativeTimelineFilters: View {
                         }) { uploader in
                             NativeFilterOption(
                                 title: uploader.displayName + (uploader.id == store.session.account?.id ? "（我）" : ""),
-                                selected: uploaderID == uploader.id
+                                selected: filters.uploaderID == uploader.id
                             ) {
                                 NativeInputHistory.shared.record(uploaderTerm, for: historyKey)
-                                uploaderID = uploader.id
+                                filters.uploaderID = uploader.id
                             }
                         }
                     } label: {
-                        LabeledContent("上传人", value: store.uploaders.first { $0.id == uploaderID }?.displayName ?? "全部")
+                        LabeledContent("上传人", value: store.uploaders.first { $0.id == filters.uploaderID }?.displayName ?? "全部")
                     }
                     if store.uploadersLoading { ProgressView("正在读取上传人…") }
                     if !store.uploadersError.isEmpty {
@@ -85,7 +117,7 @@ struct NativeTimelineFilters: View {
                         else if store.profilesError.isEmpty { Text("暂无档案").foregroundStyle(NativeTheme.secondaryText) }
                     } else {
                         NativeProfilePickerLink(title: "影像中的家人", session: store.session, profiles: store.profiles,
-                            selection: $selected, emptyLabel: "全部家人与宠物", emptySymbol: "person.2")
+                            selection: $filters.selected, emptyLabel: "全部家人与宠物", emptySymbol: "person.2")
                     }
                     if !store.profilesError.isEmpty {
                         Text(store.profilesError).font(.footnote).foregroundStyle(.red)
@@ -93,16 +125,16 @@ struct NativeTimelineFilters: View {
                     }
                 }
                 Section {
-                    Toggle("指定日期范围", isOn: $useDateRange)
-                    if useDateRange {
-                        DatePicker("开始日期", selection: $start, displayedComponents: .date)
-                        DatePicker("结束日期", selection: $end, displayedComponents: .date)
-                        if NativeDay.string(start) > NativeDay.string(end) {
+                    Toggle("指定日期范围", isOn: $filters.useDateRange)
+                    if filters.useDateRange {
+                        DatePicker("开始日期", selection: $filters.start, displayedComponents: .date)
+                        DatePicker("结束日期", selection: $filters.end, displayedComponents: .date)
+                        if NativeDay.string(filters.start) > NativeDay.string(filters.end) {
                             Text("结束日期不能早于开始日期。").font(.footnote).foregroundStyle(.red)
                         }
                     }
-                } header: { Text(store.usesUploadOrder ? "上传日期" : "归档日期") } footer: {
-                    if useDateRange { Text("包含开始和结束当天。日期未知的影像不参与日期范围筛选。") }
+                } header: { Text(dateTitle) } footer: {
+                    if filters.useDateRange { Text("包含开始和结束当天。日期未知的影像不参与日期范围筛选。") }
                 }
             }
             .scrollContentBackground(.hidden).background(NativeTheme.background)
@@ -110,25 +142,20 @@ struct NativeTimelineFilters: View {
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
             .safeAreaInset(edge: .bottom) {
                 HStack(spacing: 12) {
-                    Button("重置") { uploaderID = nil; selected = []; mediaType = ""; useDateRange = false }
+                    Button("重置") { filters.reset() }
                         .buttonStyle(NativeActionStyle()).frame(minWidth: 82)
                     Button {
-                        store.uploaderID = uploaderID
-                        store.selected = selected
-                        store.mediaType = mediaType
-                        store.useDateRange = useDateRange
-                        store.startDate = start
-                        store.endDate = end
                         dismiss()
+                        onApply(filters)
                     } label: { Text("应用筛选").frame(maxWidth: .infinity) }
                     .buttonStyle(NativeActionStyle(kind: .primary))
-                    .disabled(useDateRange && NativeDay.string(start) > NativeDay.string(end))
+                    .disabled(filters.useDateRange && NativeDay.string(filters.start) > NativeDay.string(filters.end))
                 }.padding(16).background(.bar)
             }
         }
     }
     private var mediaPicker: some View {
-        Picker("影像类型", selection: $mediaType) {
+        Picker("影像类型", selection: $filters.mediaType) {
             Text("全部").tag("")
             Text("照片").tag("photo")
             Text("实况").tag("live_photo")

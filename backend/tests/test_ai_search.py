@@ -282,6 +282,61 @@ def test_unlimited_results_page_in_stable_order_with_current_visibility(context,
                for call in initial_calls) >= 2
 
 
+def test_continuation_prioritizes_likely_hits_and_rechecks_visibility(context, provider, monkeypatch):
+    monkeypatch.setattr(ai, "REVIEW_BATCH_ITEMS", 1)
+    monkeypatch.setattr(ai, "REVIEW_CONCURRENCY", 2)
+    monkeypatch.setattr(ai, "PAGE_SIZE", 2)
+    first = upload(context, taken="2024-01-01T12:00:00")['media_id']
+    second = upload(context, taken="2024-01-02T12:00:00")['media_id']
+    deferred = upload(context, taken="2024-01-03T12:00:00")['media_id']
+    hidden = upload(context, taken="2024-01-04T12:00:00")['media_id']
+    add_index(context, first, "旧照片海边")
+    add_index(context, second, "新照片海边", vector(0.8))
+    add_index(context, deferred, "他把细软颗粒一铲铲装进小桶", vector(-1))
+    add_index(context, hidden, "海边玩沙 duplicate-hidden-caption", vector(0.1))
+    act(context, "viewer")
+    page = context.client.post("/api/ai-search", json={"query": "海边玩沙"}).json()
+    assert [row["id"] for row in page["items"]] == [first, second]
+    assert page["total"] == 2 and page["next_batch"] == 2
+    assert [call[0] for call in provider] == ["chat/completions", "embeddings", "chat/completions", "chat/completions"]
+    assert "一铲铲装进小桶" not in json.dumps(provider, ensure_ascii=False)
+
+    request = {"search_id": page["search_id"], "next_batch": page["next_batch"]}
+    act(context, "member")
+    assert context.client.post("/api/ai-search", json=request).status_code == 410
+    act(context, "viewer")
+    with context.db() as db:
+        db.get(Media, hidden).share_allowed = False
+        db.commit()
+    with monkeypatch.context() as failed_batch:
+        def fail(*args):
+            raise HTTPException(502, "本批暂时失败")
+        failed_batch.setattr(ai, "review_batch", fail)
+        assert context.client.post("/api/ai-search", json=request).status_code == 502
+        assert context.client.get(f'/api/ai-search/results/{page["search_id"]}?page=1').json()["next_batch"] == 2
+    continued = context.client.post("/api/ai-search", json=request).json()
+    assert [row["id"] for row in continued["items"]] == [deferred]
+    assert continued["page"] == 2 and continued["total"] == 3 and continued["next_batch"] is None
+    assert len(provider) == 5 and "duplicate-hidden-caption" not in json.dumps(provider)
+    assert context.client.post("/api/ai-search", json=request).json() == continued
+    assert len(provider) == 5
+    original = context.client.get(f'/api/ai-search/results/{page["search_id"]}?page=1').json()
+    assert original["items"] == page["items"]
+
+
+def test_byte_limited_batches_leave_unchecked_candidates_for_continuation(context, provider, monkeypatch):
+    monkeypatch.setattr(ai, "REVIEW_BATCH_BYTES", 1)
+    monkeypatch.setattr(ai, "REVIEW_CONCURRENCY", 2)
+    ids = [upload(context)["media_id"] for _ in range(3)]
+    for mid in ids:
+        add_index(context, mid)
+    first = context.client.post("/api/ai-search", json={"query": "海边"}).json()
+    assert first["total"] == 2 and first["next_batch"] == 2
+    continued = context.client.post("/api/ai-search", json={"search_id": first["search_id"], "next_batch": 2}).json()
+    assert [row["id"] for row in continued["items"]] == ids[::-1]
+    assert continued["total"] == 3 and continued["next_batch"] is None
+
+
 def test_dog_scene_requires_affirmative_evidence_before_paging(context, provider, monkeypatch):
     dog = context.client.post("/api/children", json={"name":"团子", "profile_type":"pet", "species":"狗"}).json()["id"]
     linked = upload(context, [dog])["media_id"]
