@@ -311,6 +311,7 @@ def test_small_scope_uses_vector_recall_and_streams_progress(context, provider):
     response = context.client.post("/api/ai-search", json={"query":"海边"})
     assert response.status_code == 200
     assert [c[0] for c in provider] == ["chat/completions", "embeddings"]
+    assert provider[1][1]["input"] == "海边\n海边玩沙"
     events = search_events(response)
     assert [event for event, _ in events] == ["stage", "stage", "result", "done"]
     assert [value["stage"] for event, value in events if event == "stage"] == ["understanding", "matching"]

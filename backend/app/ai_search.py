@@ -356,7 +356,8 @@ def first_search(data, db, user):
     ids = list(db.scalars(eligible))
     if not ids:
         return finish(SearchResults(data, plan, []))
-    vector = embed(db, scene)
+    query_text = data.query if scene == data.query else f"{data.query}\n{scene}"
+    vector = embed(db, query_text)
     started_query = time.monotonic()
     try:
         matches = search_vector_index().search(vector, ids, settings().ai_search_min_score)
