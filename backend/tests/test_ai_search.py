@@ -629,6 +629,35 @@ def test_celebration_keeps_explicit_visual_evidence_when_model_omits_it(context,
     assert [item["id"] for item in result["items"]] == [birthday]
 
 
+def test_query_with_a_state_in_a_place_gets_verified(context, provider, monkeypatch):
+    closed_eyes = upload(context)["media_id"]
+    awake = upload(context)["media_id"]
+    in_bed = upload(context)["media_id"]
+    add_index(context, closed_eyes, "婴儿双眼闭合，躺在带遮阳篷的婴儿车里。")
+    add_index(context, awake, "婴儿睁着眼，在推车里举起玩具。")
+    add_index(context, in_bed, "婴儿在床上睡着了。")
+    sync_vectors(context)
+    original = ai.chat
+
+    def planned(db, system, content, schema=None, *, model=None):
+        if schema is ai.QueryPlan:
+            return schema(scene="宝宝在推车里睡着", recall_terms=[], start=None, end=None, profile_ids=[],
+                          profile_mentions=[], media_type=None, location=None, camera_location=None, conditions=[],
+                          verify_scene=None)
+        if schema is ai.ActionCorrections:
+            records = {entry["description"]: entry["n"] for entry in json.loads(content)["records"]}
+            return schema(corrections=[
+                {"n": records["画面：婴儿双眼闭合，躺在带遮阳篷的婴儿车里。"], "relevance": "direct"},
+                {"n": records["画面：婴儿睁着眼，在推车里举起玩具。"], "relevance": "exclude"},
+                {"n": records["画面：婴儿在床上睡着了。"], "relevance": "exclude"},
+            ])
+        return original(db, system, content, schema, model=model)
+
+    monkeypatch.setattr(ai, "chat", planned)
+    result = complete_search(context.client.post("/api/ai-search", json={"query": "宝宝在推车里睡着"}))
+    assert [item["id"] for item in result["items"]] == [closed_eyes]
+
+
 def test_unlimited_results_page_in_stable_order_with_current_visibility(context, provider):
     ids = [upload(context)["media_id"] for _ in range(41)]
     for mid in ids:
@@ -760,6 +789,68 @@ def test_live_photo_search_combines_still_with_available_motion(monkeypatch, has
     )
     assert seconds == ([0.0, 0.5] if has_motion else [])
     assert calls == ([("previews/motion.mp4", 0.5, 7)] if has_motion else [])
+
+
+def test_live_motion_backfill_handles_existing_and_late_previews(context, provider, monkeypatch):
+    def add_live(content):
+        media = upload(context, content=content, media_type="live_photo", files=[
+            file_payload(content, "still.heic"), file_payload(content, "motion.mov", "live_video"),
+        ])
+        mid = media["media_id"]
+        add_index(context, mid, "室内软垫上的宝宝。")
+        return mid
+
+    first = add_live(b"test-ready-live")
+    late = add_live(b"test-late-live")
+    still = upload(context)["media_id"]
+    add_index(context, still, "一张静态照片。")
+    calls = []
+    available = True
+
+    def describe(db, prompt, content, schema=None, *, model=None):
+        assert schema is ai.LiveMotionBatch
+        calls.append(content)
+        if not available:
+            raise HTTPException(502, "Temporary error")
+        return schema(clips=[{"n": 1, "description": "幼儿双手撑地，交替移动手脚向前。"}])
+
+    monkeypatch.setattr(ai, "chat", describe)
+    monkeypatch.setattr(ai, "video_description_frames", lambda *args: ([{"type": "image_url"}], [0.0, 0.5]))
+
+    def ready(db, mid):
+        file = db.scalar(select(MediaFile).where(MediaFile.media_id == mid, MediaFile.file_role == "live_video"))
+        db.add(VideoPreview(sha256=file.sha256, status="ready", object_key=f"previews/{mid}.mp4"))
+        db.commit()
+
+    with context.db() as db:
+        ready(db, first)
+        original_updated = db.get(MediaSearchIndex, first).updated_at
+        retry_at = {}
+        assert ai.index_live_motion(db, context.storage, 12, retry_at) == 1
+        db.expire_all()
+        row = db.get(MediaSearchIndex, first)
+        assert row.updated_at == original_updated and row.status == "ready"
+        assert row.description == "室内软垫上的宝宝。\n实况动态：幼儿双手撑地，交替移动手脚向前。"
+        assert row.frame_seconds == [0.0, 0.5] and row.context_embedding
+        assert "实况动态" in row.context_description
+        assert not db.get(MediaSearchIndex, late).frame_seconds
+        assert ai.index_live_motion(db, context.storage, 12, retry_at) == 0
+        assert len(calls) == 1
+
+        ready(db, late)
+        available = False
+        assert ai.index_live_motion(db, context.storage, 12, retry_at) == 0
+        assert db.get(MediaSearchIndex, late).status == "ready" and not db.get(MediaSearchIndex, late).frame_seconds
+        assert ai.index_live_motion(db, context.storage, 12, retry_at) == 0
+        assert len(calls) == 2
+        available = True
+        retry_at[late] = 0
+        assert ai.index_live_motion(db, context.storage, 12, retry_at) == 1
+        db.expire_all()
+        assert db.get(MediaSearchIndex, late).frame_seconds == [0.0, 0.5]
+        assert not db.get(MediaSearchIndex, still).frame_seconds
+        assert ai.index_live_motion(db, context.storage, 12, retry_at) == 0
+    assert len(calls) == 3
 
 
 def test_parallel_budget_reservations_do_not_deadlock_or_exceed_limit(mysql_engine, monkeypatch):
