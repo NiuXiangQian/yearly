@@ -129,7 +129,7 @@ private struct NativeMapViewport: Hashable {
 private struct NativeMapCamera {
     private enum Target {
         case bounds(NativeMapBounds, padded: Bool)
-        case userLocation(CLLocationCoordinate2D)
+        case userLocation(CLLocationCoordinate2D, CLLocationDistance)
     }
 
     let id = UUID()
@@ -141,8 +141,8 @@ private struct NativeMapCamera {
         self.reportLevel = reportLevel
     }
 
-    init(userLocation: CLLocationCoordinate2D) {
-        target = .userLocation(userLocation)
+    init(userLocation: CLLocationCoordinate2D, distance: CLLocationDistance) {
+        target = .userLocation(userLocation, distance)
         reportLevel = .local
     }
 
@@ -150,10 +150,22 @@ private struct NativeMapCamera {
         switch target {
         case let .bounds(bounds, padded):
             return bounds.cameraRegion(padded: padded, projection: projection)
-        case let .userLocation(coordinate):
-            return MKCoordinateRegion(center: coordinate, latitudinalMeters: 1_200, longitudinalMeters: 1_200)
+        case let .userLocation(coordinate, distance):
+            return MKCoordinateRegion(center: coordinate, latitudinalMeters: distance, longitudinalMeters: distance)
         }
     }
+}
+
+private struct NativeMapLocationRequest {
+    enum Framing {
+        case city, nearby
+
+        var distance: CLLocationDistance { self == .city ? 30_000 : 1_200 }
+        var timeout: UInt64 { self == .city ? 6_000_000_000 : 12_000_000_000 }
+    }
+
+    let id = UUID()
+    let framing: Framing
 }
 
 private enum NativeMapLocationFailure: String, Identifiable {
@@ -305,7 +317,7 @@ struct NativePhotoMap: View {
     @State private var selectedGroup: NativeMapSelection?
     @State private var camera: NativeMapCamera?
     @State private var projection: NativeMapProjection?
-    @State private var locationRequest: UUID?
+    @State private var locationRequest: NativeMapLocationRequest? = .init(framing: .city)
     @State private var locationFailure: NativeMapLocationFailure?
     @State private var trail: [NativeMapViewport?] = []
     @State private var panel: NativeMapPanel = .places
@@ -357,6 +369,12 @@ struct NativePhotoMap: View {
         request("/media/map", extra: (viewport?.query ?? []) + [URLQueryItem(name: "include_covers", value: "true")])
     }
 
+    private var activeSummaryRequest: NativeMapRequest? {
+        guard locationRequest?.framing != .city,
+              viewport != nil || camera?.reportLevel == nil else { return nil }
+        return summaryRequest
+    }
+
     private var galleryRequest: NativeMapRequest {
         let scope = URLQueryItem(name: "scope", value: showingUnlocated ? "unlocated" : "map")
         let query = showingUnlocated ? [] : selectedGroup?.query ?? viewport?.bounds.query ?? []
@@ -402,12 +420,12 @@ struct NativePhotoMap: View {
         .alert(item: $locationFailure, content: locationAlert)
         .task { projection = await NativeMapProjectionResolver.shared.resolve() }
         .task { await filters.loadProfiles(); await filters.loadUploaders() }
-        .task(id: summaryRequest) {
-            let request = summaryRequest
+        .task(id: activeSummaryRequest) {
+            guard let request = activeSummaryRequest else { return }
             let overview = viewport == nil
             let previousCamera = camera?.id
             if let summary = await results.loadMap(request, debounce: !overview),
-               request == summaryRequest, overview, camera?.id == previousCamera {
+               request == activeSummaryRequest, overview, camera?.id == previousCamera {
                 camera = NativeMapCamera(bounds: summary.bounds ?? .world, reportLevel: nil)
             }
         }
@@ -464,7 +482,7 @@ struct NativePhotoMap: View {
                             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 11))
                     }
                 }
-                Button { locationRequest = UUID() } label: {
+                Button { locationRequest = NativeMapLocationRequest(framing: .nearby) } label: {
                     ZStack {
                         if locationRequest == nil {
                             Image(systemName: "location").font(.system(size: 19, weight: .semibold))
@@ -500,7 +518,8 @@ struct NativePhotoMap: View {
         }
     }
 
-    private func finishLocation(_ result: NativeMapLocationResult) {
+    private func finishLocation(_ request: NativeMapLocationRequest, _ result: NativeMapLocationResult) {
+        guard locationRequest?.id == request.id else { return }
         locationRequest = nil
         switch result {
         case .located(let coordinate):
@@ -508,10 +527,10 @@ struct NativePhotoMap: View {
             selectedGroup = nil
             showingUnlocated = false
             panel = .places
-            setTray(.compact)
-            camera = NativeMapCamera(userLocation: coordinate)
+            if request.framing == .nearby { setTray(.compact) }
+            camera = NativeMapCamera(userLocation: coordinate, distance: request.framing.distance)
         case .failed(let failure):
-            locationFailure = failure
+            if request.framing == .nearby { locationFailure = failure }
         }
     }
 
@@ -788,6 +807,7 @@ struct NativePhotoMap: View {
     }
 
     private func exploreMap() {
+        locationRequest = nil
         pendingPreview = nil
         setTray(.compact)
     }
@@ -828,10 +848,14 @@ struct NativePhotoMap: View {
         viewport = prior
         if let prior {
             camera = NativeMapCamera(bounds: prior.bounds, reportLevel: nil, padded: false)
+        } else {
+            camera = nil
         }
     }
 
     private func showOverview() {
+        locationRequest = nil
+        camera = nil
         pendingPreview = nil
         trail.removeAll()
         selectedGroup = nil
@@ -1035,8 +1059,8 @@ private struct NativeMapCanvas: UIViewRepresentable {
     let selectedID: String?
     let camera: NativeMapCamera?
     let projection: NativeMapProjection?
-    let locationRequest: UUID?
-    let onLocationResult: (NativeMapLocationResult) -> Void
+    let locationRequest: NativeMapLocationRequest?
+    let onLocationResult: (NativeMapLocationRequest, NativeMapLocationResult) -> Void
     let onSelect: (NativeMapGroup) -> Void
     let onExplore: () -> Void
     let onMove: (NativeMapBounds, NativeMapLevel?) -> Void
@@ -1063,13 +1087,13 @@ private struct NativeMapCanvas: UIViewRepresentable {
         coordinator.onExplore = onExplore
         coordinator.onMove = onMove
         coordinator.onLocationResult = onLocationResult
+        coordinator.updateLocationRequest(locationRequest)
         guard let projection else { return }
         let projectionChanged = coordinator.projection != projection
         coordinator.projection = projection
         coordinator.updateSelection(selectedID, in: view)
         coordinator.updateGroups(groups, in: view)
         if let camera, projectionChanged || coordinator.cameraID != camera.id { coordinator.move(camera, in: view) }
-        if let locationRequest { coordinator.locate(with: locationRequest) }
     }
 
     static func dismantleUIView(_ view: MKMapView, coordinator: Coordinator) {
@@ -1081,7 +1105,7 @@ private struct NativeMapCanvas: UIViewRepresentable {
         var onSelect: ((NativeMapGroup) -> Void)?
         var onExplore: (() -> Void)?
         var onMove: ((NativeMapBounds, NativeMapLevel?) -> Void)?
-        var onLocationResult: ((NativeMapLocationResult) -> Void)?
+        var onLocationResult: ((NativeMapLocationRequest, NativeMapLocationResult) -> Void)?
         var projection = NativeMapProjection.wgs84
         var cameraID: UUID?
         private var changingCamera = false
@@ -1095,7 +1119,7 @@ private struct NativeMapCanvas: UIViewRepresentable {
         private let locationManager = CLLocationManager()
         private weak var mapView: MKMapView?
         private var lastLocationRequest: UUID?
-        private var waitingForLocation = false
+        private var pendingLocation: NativeMapLocationRequest?
         private var locationTimeout: Task<Void, Never>?
 
         init(session: NativeSession) { self.session = session }
@@ -1115,12 +1139,16 @@ private struct NativeMapCanvas: UIViewRepresentable {
             mapView = nil
         }
 
-        func locate(with request: UUID) {
-            guard lastLocationRequest != request else { return }
-            lastLocationRequest = request
+        func updateLocationRequest(_ request: NativeMapLocationRequest?) {
+            guard lastLocationRequest != request?.id else { return }
+            lastLocationRequest = request?.id
+            pendingLocation = nil
+            locationTimeout?.cancel()
+            locationTimeout = nil
+            guard let request else { return }
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.mapView != nil else { return }
-                self.waitingForLocation = true
+                guard let self, self.mapView != nil, self.lastLocationRequest == request.id else { return }
+                self.pendingLocation = request
                 if self.locationManager.authorizationStatus == .notDetermined {
                     self.locationManager.requestWhenInUseAuthorization()
                 }
@@ -1137,11 +1165,11 @@ private struct NativeMapCanvas: UIViewRepresentable {
             switch locationManager.authorizationStatus {
             case .authorizedAlways, .authorizedWhenInUse:
                 mapView.showsUserLocation = true
-                guard waitingForLocation else { return }
+                guard let request = pendingLocation else { return }
                 useLocation(mapView.userLocation)
-                guard waitingForLocation, locationTimeout == nil else { return }
+                guard pendingLocation != nil, locationTimeout == nil else { return }
                 locationTimeout = Task { @MainActor [weak self] in
-                    try? await Task.sleep(nanoseconds: 12_000_000_000)
+                    try? await Task.sleep(nanoseconds: request.framing.timeout)
                     guard !Task.isCancelled else { return }
                     self?.finishLocation(.failed(.unavailable))
                 }
@@ -1159,18 +1187,18 @@ private struct NativeMapCanvas: UIViewRepresentable {
         }
 
         private func useLocation(_ user: MKUserLocation) {
-            guard waitingForLocation, let fix = user.location, fix.horizontalAccuracy >= 0,
+            guard pendingLocation != nil, let fix = user.location, fix.horizontalAccuracy >= 0,
                   abs(fix.timestamp.timeIntervalSinceNow) < 60, CLLocationCoordinate2DIsValid(user.coordinate) else { return }
             // Use the map's user annotation directly, in the same space as the blue dot.
             finishLocation(.located(user.coordinate))
         }
 
         private func finishLocation(_ result: NativeMapLocationResult) {
-            guard waitingForLocation else { return }
-            waitingForLocation = false
+            guard let request = pendingLocation else { return }
+            pendingLocation = nil
             locationTimeout?.cancel()
             locationTimeout = nil
-            onLocationResult?(result)
+            onLocationResult?(request, result)
         }
 
         func mapView(_ mapView: MKMapView, didUpdate userLocation: MKUserLocation) {
