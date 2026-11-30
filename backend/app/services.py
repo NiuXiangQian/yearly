@@ -6,6 +6,7 @@ from sqlalchemy.orm import object_session
 from .visibility import visible_query
 from .age import age_at
 from .accounts import modification_data, record_change
+from .capture_geography import capture_place
 
 
 def require_row(db, model, row_id):
@@ -99,11 +100,14 @@ def media_data(media, child_ids=None, detail=False):
         for f in media.files
         if f.upload_status == "complete"
     ]
-    if detail and media.metadata_record:
-        data["metadata"] = {
-            c.name: getattr(media.metadata_record, c.name)
-            for c in media.metadata_record.__table__.columns
-        }
+    if detail:
+        place = capture_place(media.latitude, media.longitude)
+        data["capture_location"] = (place.label or None) if place else None
+        if media.metadata_record:
+            data["metadata"] = {
+                c.name: getattr(media.metadata_record, c.name)
+                for c in media.metadata_record.__table__.columns
+            }
     return data
 
 

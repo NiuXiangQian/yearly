@@ -2,6 +2,7 @@ import Foundation
 import ImageIO
 import AVFoundation
 #if canImport(Photos)
+import CoreLocation
 import Photos
 #endif
 
@@ -124,12 +125,29 @@ enum OriginalMetadata {
         }
         return fields
     }
+
+    static func fillCoordinates(_ fields: inout [String: Any], fallbacks: [[String: Any]]) {
+        func validPair(_ value: [String: Any]) -> Bool {
+            guard let latitude = value["latitude"] as? Double, let longitude = value["longitude"] as? Double else {
+                return false
+            }
+            return (-90...90).contains(latitude) && (-180...180).contains(longitude)
+        }
+        guard !validPair(fields) else { return }
+        let source = fallbacks.first(where: validPair)
+        fields["latitude"] = source?["latitude"]
+        fields["longitude"] = source?["longitude"]
+        let altitude = source?["altitude"] as? Double
+        fields["altitude"] = altitude?.isFinite == true ? altitude : nil
+    }
+
     #if canImport(Photos)
     static func inspect(_ resources: [UploadResource], directory: URL, asset: PHAsset?, edited: Bool) async throws -> [String: Any] {
         let source = asset == nil ? "ios_share_extension" : "ios_photokit"
         let representation = asset == nil ? "system_shared_live_photo" : edited ? "edited_full_size" : "unmodified_original"
         var metadata: [String: Any] = ["source": source, "parse_status": "parsed", "representation": representation]
-        var originals: [String: Any] = [:], pairIDs: [String] = [], warnings: [String] = []
+        var originals: [String: Any] = [:], liveMotion: [String: Any] = [:]
+        var pairIDs: [String] = [], warnings: [String] = []
         for resource in resources {
             let url = directory.appendingPathComponent(resource.path)
             var raw: [String: Any]
@@ -146,6 +164,7 @@ enum OriginalMetadata {
             raw["MIME"] = resource.mimeType
             metadata[resource.role] = raw
             if resource.role == "original" { originals = raw }
+            if resource.role == "live_video" { liveMotion = raw }
             if let id = (raw["ContentIdentifier"] ?? raw["com.apple.quicktime.content.identifier"]) as? String { pairIDs.append(id) }
         }
         if resources.count == 2 {
@@ -157,7 +176,11 @@ enum OriginalMetadata {
         if let asset {
             auxiliary = ["pixelWidth": asset.pixelWidth, "pixelHeight": asset.pixelHeight, "duration": asset.duration]
             if let date = asset.creationDate { auxiliary["creationDateUTC"] = ISO8601DateFormatter().string(from: date) }
-            if let location = asset.location { auxiliary["location"] = ["latitude": location.coordinate.latitude, "longitude": location.coordinate.longitude, "altitude": location.altitude] }
+            if let location = asset.location, CLLocationCoordinate2DIsValid(location.coordinate) {
+                var gps = ["latitude": location.coordinate.latitude, "longitude": location.coordinate.longitude]
+                if location.verticalAccuracy >= 0, location.altitude.isFinite { gps["altitude"] = location.altitude }
+                auxiliary["location"] = gps
+            }
             metadata["photokit_auxiliary"] = auxiliary
         }
         // Metadata is bounded separately from file bytes; oversized raw fields stay in the untouched original.
@@ -166,6 +189,7 @@ enum OriginalMetadata {
             warnings.append("元数据较大，数据库只保存常用字段；完整 EXIF/XMP/IPTC 保留在原件。")
         }
         var result = fields(originals)
+        fillCoordinates(&result, fallbacks: [fields(liveMotion), auxiliary["location"] as? [String: Any] ?? [:]])
         result["metadata"] = metadata
         if result["original_taken_at_local"] == nil {
             warnings.append(asset?.creationDate == nil

@@ -212,6 +212,22 @@ struct NativeMediaInfo: View {
                         captureDetails
                     }
                 }
+                Section("拍摄位置") {
+                    if let location = NativeCaptureLocation(current) {
+                        NavigationLink {
+                            NativeCaptureMap(location: location)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Label("查看拍摄位置", systemImage: "mappin.and.ellipse")
+                                if let name = location.name {
+                                    Text(name).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    } else {
+                        Text("暂无拍摄坐标").foregroundStyle(.secondary)
+                    }
+                }
                 if let files = current.files, !files.isEmpty {
                     Section("文件完整性") {
                         ForEach(files) { file in

@@ -88,11 +88,13 @@ def provider(monkeypatch, vector_index):
     def request(db, endpoint, payload):
         calls.append((endpoint, payload))
         if endpoint == "embeddings":
-            return {"data": [{"embedding": vector()}]}
+            values = payload["input"]
+            return {"data": [{"index": index, "embedding": vector()}
+                             for index in range(len(values) if isinstance(values, list) else 1)]}
         schema = payload.get("response_format", {}).get("json_schema", {}).get("name")
         if schema == "QueryPlan":
             content = json.dumps(dict(scene="海边玩沙", recall_terms=[], start=None, end=None,
-                                      profile_ids=[], profile_mentions=[], media_type=None))
+                                      profile_ids=[], profile_mentions=[], media_type=None, location=None))
         else:
             content = "海边玩沙的孩子，旁边有蓝色小桶。"
         return {"choices": [{"finish_reason": "stop", "message": {"content": content}}]}
@@ -224,6 +226,7 @@ def test_index_uses_previews_and_does_not_repeat(context, provider):
         assert ai.index_one(db, context.storage) is True
         assert db.get(MediaSearchIndex, mid).status == "ready"
         assert db.get(MediaSearchIndex, mid).analysis_model == settings().ai_analysis_model
+        assert ai.index_one(db, context.storage) is True
         assert ai.index_one(db, context.storage) is False
     assert reads == ["previews/test.webp"]
 
@@ -254,7 +257,7 @@ def test_inferred_date_person_and_type_are_intersected(context, provider, monkey
     real_chat = ai.chat
     def planned(db, system, content, schema=None):
         if schema is ai.QueryPlan:
-            return schema(scene='', recall_terms=[], start='2025-06-01',end='2025-08-31',profile_ids=[person['id']],profile_mentions=['哥哥'],media_type='photo')
+            return schema(scene='', recall_terms=[], start='2025-06-01',end='2025-08-31',profile_ids=[person['id']],profile_mentions=['哥哥'],media_type='photo', location=None)
         return real_chat(db,system,content,schema)
     monkeypatch.setattr(ai,'chat',planned)
     response=context.client.post('/api/ai-search',json={'query':'去年夏天哥哥的照片'})
@@ -284,7 +287,7 @@ def test_person_filters_require_specific_mentions_in_query(context, provider, mo
     def planned(db, system, content, schema=None):
         if schema is ai.QueryPlan:
             return schema(scene="过生日吃蛋糕", recall_terms=[], start=None, end=None,
-                          profile_ids=[mother], profile_mentions=[mention], media_type=None)
+                          profile_ids=[mother], profile_mentions=[mention], media_type=None, location=None)
 
 
     stub_plan(monkeypatch, planned)
@@ -324,7 +327,7 @@ def test_small_scope_uses_vector_recall_and_streams_progress(context, provider):
 def test_supplemental_recall_requires_a_strong_match_and_scene_evidence(context, provider, vector_index, monkeypatch, anchor_score):
     def planned(db, system, content, schema):
         return schema(scene="海边玩沙", recall_terms=[["海边", "沙"], ["海岸", "沙堡"]],
-                      start=None, end=None, profile_ids=[], profile_mentions=[], media_type=None)
+                      start=None, end=None, profile_ids=[], profile_mentions=[], media_type=None, location=None)
 
     stub_plan(monkeypatch, planned)
     ids = []
@@ -348,6 +351,63 @@ def test_supplemental_recall_requires_a_strong_match_and_scene_evidence(context,
     assert len(vector_index.searches) == 1
     assert [endpoint for endpoint, _ in provider] == ["embeddings"]
     assert "recall_terms" not in result["filters"]
+
+
+def test_place_search_uses_gps_without_visual_keywords_and_excludes_similar_locations(context, provider, monkeypatch):
+    wanted = upload(context, latitude=39.8794, longitude=116.3959)["media_id"]
+    wrong = upload(context, latitude=35.7148, longitude=139.7967)["media_id"]
+    caption = upload(context)["media_id"]
+    similarity = upload(context)["media_id"]
+    add_index(context, wanted, "树下站着几个人，背后有一面墙。", vector(-1))
+    add_index(context, wrong, "北京天坛祈年殿前的游客。")
+    add_index(context, caption, "北京天坛祈年殿和门口的游客。", vector(-1))
+    add_index(context, similarity, "有一座外形类似北京天坛的楼。")
+
+    def planned(db, system, content, schema):
+        query = json.loads(content)["query"]
+        return schema(scene="", recall_terms=[], start=None, end=None, profile_ids=[],
+                      profile_mentions=[], media_type=None, location={
+                          "name": "天坛", "mention": query, "area": None, "capture": False,
+                      })
+
+    stub_plan(monkeypatch, planned)
+    result = complete_search(context.client.post("/api/ai-search", json={"query": "天坦"}))
+    assert [item["id"] for item in result["items"]] == [wanted, caption]
+    assert "天坛公园附近" in result["items"][0]["search_description"]
+    assert "location" not in result["filters"]
+    assert provider == [], "A place-only search does not need Qdrant or a query embedding"
+
+    detail = context.client.get(f"/api/media/{wanted}").json()
+    assert "北京市" in detail["capture_location"] and "天坛" in detail["capture_location"]
+    assert float(detail["latitude"]) == 39.8794 and float(detail["longitude"]) == 116.3959
+    assert context.client.get(f"/api/media/{caption}").json()["capture_location"] is None
+
+    with context.db() as db:
+        moved = db.get(Media, wanted)
+        moved.latitude, moved.longitude = 35.7148, 139.7967
+        db.commit()
+    page = context.client.get(f"/api/ai-search/results/{result['search_id']}?page=1").json()
+    assert [item["id"] for item in page["items"]] == [caption]
+
+
+def test_named_capture_place_and_scene_both_apply(context, provider, vector_index, monkeypatch):
+    tokyo = upload(context, latitude=35.65858, longitude=139.74543)["media_id"]
+    beijing = upload(context, latitude=39.8821, longitude=116.4065)["media_id"]
+    add_index(context, tokyo, "黄色和红色的灯光，黑夜。")
+    add_index(context, beijing, "有红色灯光的黑夜。")
+    sync_vectors(context)
+
+    def planned(db, system, content, schema):
+        return schema(scene="红色灯光的夜景", recall_terms=[], start=None, end=None, profile_ids=[],
+                      profile_mentions=[], media_type=None, location={
+                          "name": "东京塔", "mention": "东京塔", "area": "日本", "capture": True,
+                      })
+
+    stub_plan(monkeypatch, planned)
+    result = complete_search(context.client.post("/api/ai-search", json={"query": "在日本东京塔拍的红色夜景"}))
+    assert [item["id"] for item in result["items"]] == [tokyo]
+    assert vector_index.searches[0]["filter"] == {"must": [{"has_id": [tokyo]}]}
+    assert provider[0][1]["input"] == "红色灯光的夜景"
 
 
 def test_unlimited_results_page_in_stable_order_with_current_visibility(context, provider):

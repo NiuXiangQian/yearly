@@ -81,6 +81,15 @@ import UniformTypeIdentifiers
         expect(OriginalMetadata.offset("2020:01:01 12:00:00") == nil, "do not invent timezone")
         expect(OriginalMetadata.fields([:])["original_taken_at_local"] == nil, "do not use import time")
         expect(OriginalMetadata.fields(["DateTimeOriginal": "2020:01:02 03:04:05", "com.apple.quicktime.creationdate": "2020-01-02T03:04:05Z"])["original_offset_minutes"] == nil, "do not borrow mismatched timezone")
+        var coordinates: [String: Any] = ["latitude": 30.0]
+        OriginalMetadata.fillCoordinates(&coordinates, fallbacks: [
+            ["latitude": 91.0, "longitude": 80.0], ["latitude": 39.8812, "longitude": 116.4074, "altitude": Double.nan]
+        ])
+        expect(coordinates["latitude"] as? Double == 39.8812 && coordinates["longitude"] as? Double == 116.4074,
+               "use a complete validated pair from the same recorded source")
+        expect(coordinates["altitude"] == nil, "omit non-finite fallback altitude")
+        OriginalMetadata.fillCoordinates(&coordinates, fallbacks: [["latitude": 32.0, "longitude": 120.0]])
+        expect(coordinates["latitude"] as? Double == 39.8812, "keep a valid original coordinate pair")
 
         // Actual synthetic HEIC, with EXIF/GPS. No private photo input or network.
         let heic = root.appendingPathComponent("synthetic.heic")

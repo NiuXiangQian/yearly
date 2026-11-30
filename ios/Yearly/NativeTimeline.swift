@@ -1251,6 +1251,7 @@ struct NativeMediaDetail: View {
     @State private var playbackTask: Task<Void, Never>?
     @State private var startedAutomaticPlayback = false
     @State private var showingInfo = false
+    @State private var captureLocation: NativeCaptureLocation?
     @State private var movedArchiveItem: NativeTimelineItem?
     @State private var showingShare = false
     @State private var zoom = 1.0
@@ -1344,6 +1345,9 @@ struct NativeMediaDetail: View {
                                 Button { stop(); showingShare = true } label: { Image(systemName: "square.and.arrow.up") }.accessibilityLabel("分享这项影像")
                             }
                             Menu {
+                                if let location = NativeCaptureLocation(item) {
+                                    Button("查看拍摄位置", systemImage: "mappin.and.ellipse") { stop(); captureLocation = location }
+                                }
                                 if let onLocate {
                                     Button("跳到归档位置", systemImage: "scope") { stop(); onLocate(item) }
                                 }
@@ -1382,6 +1386,12 @@ struct NativeMediaDetail: View {
                 Button("取消", role: .cancel) {}
             } message: { Text("可以从时间线的回收站恢复这项影像。") }
             .nativeSheet(isPresented: $showingShare) { NativeSharingView(session: session, day: item.day, selectedItems: [item]) }
+            .nativeSheet(item: $captureLocation) { location in
+                NavigationStack {
+                    NativeCaptureMap(location: location)
+                        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { captureLocation = nil } } }
+                }
+            }
             .nativeSheet(isPresented: $showingPeople) {
                 NavigationStack {
                     NativeMemoryReviewView(session: session, mediaID: item.id, onUpdated: onSaved)

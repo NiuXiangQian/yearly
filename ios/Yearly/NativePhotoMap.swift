@@ -1,6 +1,63 @@
 import MapKit
 import SwiftUI
 
+struct NativeCaptureLocation: Identifiable {
+    let id: Int
+    let coordinate: CLLocationCoordinate2D
+    let name: String?
+    let hasMapName: Bool
+
+    init?(_ item: NativeTimelineItem) {
+        guard let latitude = item.latitude, let longitude = item.longitude else { return nil }
+        let coordinate = CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+        guard CLLocationCoordinate2DIsValid(coordinate) else { return nil }
+        self.coordinate = coordinate
+        id = item.id
+        hasMapName = item.capture_location?.isEmpty == false
+        name = [item.capture_location, item.location_name].compactMap { $0 }.first { !$0.isEmpty }
+    }
+}
+
+struct NativeCaptureMap: View {
+    let location: NativeCaptureLocation
+
+    var body: some View {
+        VStack(spacing: 0) {
+            CapturePinMap(location: location)
+            VStack(alignment: .leading, spacing: 5) {
+                if let name = location.name { Text(name).font(.headline) }
+                Text(location.coordinate.latitude.formatted(.number.precision(.fractionLength(5))) + ", " +
+                     location.coordinate.longitude.formatted(.number.precision(.fractionLength(5))))
+                    .font(.subheadline.monospacedDigit()).textSelection(.enabled)
+                if location.hasMapName, let source = URL(string: "https://audiala.com") {
+                    Link("Data by Audiala", destination: source).font(.caption)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+            .background(NativeTheme.background)
+        }
+        .navigationTitle("拍摄位置").navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct CapturePinMap: UIViewRepresentable {
+    let location: NativeCaptureLocation
+
+    func makeUIView(context: Context) -> MKMapView {
+        let map = MKMapView()
+        let pin = MKPointAnnotation()
+        pin.title = "拍摄位置"
+        pin.coordinate = location.coordinate
+        map.addAnnotation(pin)
+        map.setRegion(MKCoordinateRegion(center: location.coordinate, latitudinalMeters: 1_200,
+                                         longitudinalMeters: 1_200), animated: false)
+        return map
+    }
+
+    func updateUIView(_ map: MKMapView, context: Context) {}
+}
+
 private enum NativeMapLevel: String, Decodable, Hashable { case country, region, local }
 
 private struct NativeMapBounds: Decodable, Hashable {

@@ -232,6 +232,7 @@ class MediaSearchIndex(Base, Timestamp):
     description: Mapped[str] = mapped_column(Text, default="")
     analysis_model: Mapped[str] = mapped_column(String(64), default="gpt-4.1-mini", server_default="gpt-4.1-mini")
     embedding: Mapped[list] = mapped_column(JSON, default=list)
+    context_description: Mapped[str | None] = mapped_column(Text)
     context_fingerprint: Mapped[str | None] = mapped_column(String(64))
     context_embedding: Mapped[list | None] = mapped_column(JSON(none_as_null=True))
     frame_seconds: Mapped[list] = mapped_column(JSON, default=list)
