@@ -929,6 +929,7 @@ private fun AISearchSheet(model: AppModel, close: () -> Unit, locate: (Memory) -
     var status by remember { mutableStateOf<org.json.JSONObject?>(null) }
     var error by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<SearchResultPage?>(null) }
+    var streamed by remember { mutableStateOf<List<Memory>>(emptyList()) }
     var paging by remember { mutableStateOf(false) }
     var continuing by remember { mutableStateOf(false) }
     fun changePage(current: SearchResultPage, page: Int) {
@@ -936,7 +937,10 @@ private fun AISearchSheet(model: AppModel, close: () -> Unit, locate: (Memory) -
         paging = true
         error = ""
         scope.launch {
-            try { results = model.api.getObject("/ai-search/results/${current.searchId}?page=$page", refresh = true).searchResultPage() }
+            try {
+                results = model.api.getObject("/ai-search/results/${current.searchId}?page=$page", refresh = true).searchResultPage()
+                streamed = emptyList()
+            }
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { error = e.message ?: "翻页失败，请重试" }
             finally { paging = false }
@@ -951,8 +955,12 @@ private fun AISearchSheet(model: AppModel, close: () -> Unit, locate: (Memory) -
             try {
                 var next = current.nextBatch
                 while (next != null) {
-                    val value = model.api.searchMemories(json("search_id" to current.searchId, "next_batch" to next)).searchResultPage()
+                    streamed = emptyList()
+                    val value = model.api.searchMemories(json("search_id" to current.searchId, "next_batch" to next)) {
+                        streamed = streamed + it
+                    }.searchResultPage()
                     results = value
+                    streamed = emptyList()
                     if (value.total > current.total) break
                     next = value.nextBatch
                 }
@@ -988,26 +996,23 @@ private fun AISearchSheet(model: AppModel, close: () -> Unit, locate: (Memory) -
             }
             item {
                 Button(onClick = {
-                    busy = true; error = ""; results = null; elapsed = 0; stage = "waiting"
-                    val requestID = java.util.UUID.randomUUID().toString()
+                    busy = true; error = ""; results = null; streamed = emptyList(); elapsed = 0; stage = "waiting"
                     scope.launch {
                         val progressTask = launch {
                             val started = android.os.SystemClock.elapsedRealtime()
                             while (isActive) {
-                                try { stage = model.api.getObject("/ai-search/progress/$requestID", refresh = true).optString("stage", "waiting") }
-                                catch (e: CancellationException) { throw e }
-                                catch (_: Exception) { break }
-                                elapsed = ((android.os.SystemClock.elapsedRealtime() - started) / 1000).toInt()
                                 delay(1000)
+                                elapsed = ((android.os.SystemClock.elapsedRealtime() - started) / 1000).toInt()
                             }
                         }
                         try {
-                            val body = json("request_id" to requestID, "query" to query.trim(), "child_ids" to JSONArray(filter.people.toList()))
+                            val body = json("query" to query.trim(), "child_ids" to JSONArray(filter.people.toList()))
                             filter.uploader?.let { body.put("owner_id", it) }
                             if (filter.type.isNotBlank()) body.put("media_type", filter.type)
                             if (filter.start.isNotBlank()) body.put("start", filter.start + "T00:00:00")
                             if (filter.end.isNotBlank()) body.put("end", java.time.LocalDate.parse(filter.end).plusDays(1).toString() + "T00:00:00")
-                            results = model.api.searchMemories(body).searchResultPage()
+                            results = model.api.searchMemories(body, onStage = { stage = it }) { streamed = streamed + it }.searchResultPage()
+                            streamed = emptyList()
                         } catch (e: CancellationException) { throw e }
                         catch (e: Exception) { error = e.message ?: "搜索失败，请重试" }
                         finally { progressTask.cancel(); busy = false }
@@ -1023,7 +1028,6 @@ private fun AISearchSheet(model: AppModel, close: () -> Unit, locate: (Memory) -
                     "understanding" -> "正在理解描述…"
                     "matching" -> "正在查找候选影像…"
                     "ranking" -> "正在核对画面并筛选结果…"
-                    "complete" -> "正在整理结果…"
                     else -> "正在提交搜索…"
                 }
                 LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -1038,17 +1042,17 @@ private fun AISearchSheet(model: AppModel, close: () -> Unit, locate: (Memory) -
                 if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
             }
             val currentPage = results
-            if (currentPage != null) {
-                val items = currentPage.items
-                item { Text("已找到 ${currentPage.total} 项相关回忆") }
-                if (currentPage.pageCount > 1) item {
+            if (currentPage != null || streamed.isNotEmpty()) {
+                val items = streamed.ifEmpty { currentPage?.items.orEmpty() }
+                item { Text(if (streamed.isNotEmpty()) "已收到 ${streamed.size} 项结果" else "已找到 ${currentPage?.total ?: 0} 项相关回忆") }
+                if (currentPage != null && currentPage.pageCount > 1 && streamed.isEmpty()) item {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         TextButton({ changePage(currentPage, currentPage.page - 1) }, enabled = !paging && currentPage.page > 1) { Text("上一页") }
                         Text("第 ${currentPage.page} / ${currentPage.pageCount} 页")
                         TextButton({ changePage(currentPage, currentPage.page + 1) }, enabled = !paging && currentPage.page < currentPage.pageCount) { Text("下一页") }
                     }
                 }
-                if (items.isEmpty()) item {
+                if (currentPage != null && items.isEmpty()) item {
                     Text(if (currentPage.nextBatch != null) "这批暂未找到匹配，可以继续查找。"
                          else "没有找到相关影像，试试描述场景、物体或动作，或放宽时间线筛选。")
                 }
@@ -1060,7 +1064,7 @@ private fun AISearchSheet(model: AppModel, close: () -> Unit, locate: (Memory) -
                         TextButton({ locate(memory) }) { Text("在时间线查看") }
                     }
                 }
-                if (currentPage.nextBatch != null && currentPage.page >= currentPage.pageCount) item {
+                if (currentPage != null && currentPage.nextBatch != null && currentPage.page >= currentPage.pageCount) item {
                     TextButton({ continueSearch(currentPage) }, enabled = !paging && !busy) {
                         Text(if (continuing) "正在继续查找…" else "继续查找")
                     }

@@ -551,12 +551,7 @@ struct NativeSearchStatus: Decodable {
     let failed: Int
 }
 struct NativeSearchPage: Decodable {
-    struct Filters: Decodable {
-        let start: String?
-        let end: String?
-        let profile_ids: [Int]
-        let media_type: String?
-    }
+    typealias Filters = NativeSearchCompletion.Filters
 
     let items: [NativeTimelineItem]
     let search_id: String
@@ -566,6 +561,14 @@ struct NativeSearchPage: Decodable {
     let next_batch: Int?
     let indexed: Int?
     let filters: Filters?
+}
+
+extension NativeSearchPage {
+    init(_ completion: NativeSearchCompletion, items: [NativeTimelineItem]) {
+        self.init(items: items, search_id: completion.search_id, page: completion.page, total: completion.total,
+                  page_size: completion.page_size, next_batch: completion.next_batch,
+                  indexed: completion.indexed, filters: completion.filters)
+    }
 }
 
 struct NativeSearchResults {
@@ -608,5 +611,3 @@ struct NativeSearchResults {
         total = max(0, total - 1)
     }
 }
-
-struct NativeSearchProgress: Decodable { let stage: String }

@@ -29,6 +29,20 @@ export async function api<T = any>(
       return cached;
     }
   }
+  const response = await apiResponse(path, options, scope);
+  const value = await response.json();
+  if ((path === "/auth/me" || path === "/auth/login") && value.id) setCacheAccount(value.id, value.role);
+  if (method !== "GET") invalidateCachedLists();
+  if (path === "/auth/logout") {
+    if (scope) await clearCachedScope(scope);
+    setCacheAccount(null);
+  }
+  if (value.share?.expires_at) rememberShare(path, value.share.expires_at);
+  if (cacheable && revision === cacheRevision()) await writeCachedJSON(scope, path, value);
+  return value;
+}
+
+async function apiResponse(path: string, options: RequestInit, scope = cacheScope(path)) {
   const response = await fetch(sitePath("/api" + path), {
     credentials: "same-origin",
     ...options,
@@ -58,17 +72,69 @@ export async function api<T = any>(
       location.assign(sitePath("/login"));
     throw Object.assign(new Error(t(message)), { status: response.status });
   }
-  const value = await response.json();
-  if ((path === "/auth/me" || path === "/auth/login") && value.id) setCacheAccount(value.id, value.role);
-  if (method !== "GET" && path !== "/ai-search") invalidateCachedLists();
-  if (path === "/auth/logout") {
-    if (scope) await clearCachedScope(scope);
-    setCacheAccount(null);
-  }
-  if (value.share?.expires_at) rememberShare(path, value.share.expires_at);
-  if (cacheable && revision === cacheRevision()) await writeCachedJSON(scope, path, value);
-  return value;
+  return response;
 }
+
+export interface SearchItem {
+  id: number;
+  title?: string;
+  timeline_day?: string;
+  search_description?: string;
+}
+
+export interface SearchPage {
+  items: SearchItem[];
+  search_id: string;
+  page: number;
+  total: number;
+  page_size: number;
+  next_batch: number | null;
+  filters?: { start?: string; end?: string; media_type?: string } | null;
+}
+
+export async function searchMemories(body: Record<string, unknown>, signal: AbortSignal,
+    onResult: (item: SearchItem) => void, onStage?: (stage: string) => void): Promise<SearchPage> {
+  const response = await apiResponse("/ai-search", {
+    method: "POST", body: JSON.stringify(body), signal, headers: { Accept: "text/event-stream" },
+  });
+  const interrupted = new Error(t("搜索连接中断，请重试。"));
+  if (!response.body || response.headers.get("content-type")?.split(";")[0] !== "text/event-stream") throw interrupted;
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  const received = new Map<number, SearchItem>();
+  let buffer = "";
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const frames = (buffer + decoder.decode(value, { stream: true })).split(/\r?\n\r?\n/);
+      buffer = frames.pop() ?? "";
+      for (const frame of frames) {
+        signal.throwIfAborted();
+        const lines = frame.split(/\r?\n/);
+        const event = lines.find(line => line.startsWith("event:"))?.slice(6).trim();
+        if (!event) continue; // Keep-alive comments have no event.
+        const data = JSON.parse(lines.filter(line => line.startsWith("data:")).map(line => line.slice(5).trimStart()).join("\n"));
+        if (event === "stage") onStage?.(data.stage);
+        if (event === "result") {
+          received.set(data.id, data);
+          onResult(data);
+        }
+        if (event === "error") throw Object.assign(new Error(t(data.detail)), { status: data.status });
+        if (event === "done") {
+          const { item_ids, ...page } = data as Omit<SearchPage, "items"> & { item_ids: number[] };
+          const items = item_ids.map(id => received.get(id)).filter(item => item !== undefined);
+          if (items.length !== item_ids.length) throw interrupted;
+          return { ...page, items };
+        }
+      }
+    }
+    throw interrupted;
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}
+
 export const post = <T = any>(path: string, body: any = {}) =>
   api<T>(path, { method: "POST", body: JSON.stringify(body) });
 export const put = <T = any>(path: string, body: any) =>

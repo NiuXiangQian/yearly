@@ -2,8 +2,8 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createApp, nextTick } from "vue";
 import AISearch from "../../components/AISearch.vue";
-import { api, post } from "../api";
-vi.mock("../api", () => ({ api: vi.fn(), post: vi.fn(), localDate: (v: string) => v }));
+import { api, searchMemories, type SearchPage } from "../api";
+vi.mock("../api", () => ({ api: vi.fn(), searchMemories: vi.fn(), localDate: (v: string) => v }));
 vi.mock("../../components/MotionDialog.vue", () => ({default: {template:'<div role="dialog"><slot /></div>'}}));
 vi.mock("../../components/MediaDetail.vue", () => ({default: {props:["id"],template:'<div :data-detail="id"></div>'}}));
 vi.mock("../../components/MediaCard.vue", () => ({default: {props:["media"],emits:["open"],template:'<button class="test-media" @click="$emit(\'open\')">{{media.title}}</button>'}}));
@@ -20,14 +20,14 @@ async function mount(enabled=true, indexed=3, onLocate = vi.fn()) {
 }
 it("submits explicit scope only once, honors IME composition, and opens a matching item",async()=>{
   const {host,input,form}=await mount();
-  vi.mocked(post).mockResolvedValue({search_id:"test",page:1,page_size:20,total:1,items:[{id:42,title:"草地上的小狗",search_description:"小狗在草地奔跑"}],filters:{start:"2025-06-01",end:"2025-08-31"}});
+  vi.mocked(searchMemories).mockResolvedValue({search_id:"test",page:1,page_size:20,total:1,next_batch:null,items:[{id:42,title:"草地上的小狗",search_description:"小狗在草地奔跑"}],filters:{start:"2025-06-01",end:"2025-08-31"}});
   input.dispatchEvent(new CompositionEvent("compositionstart",{bubbles:true}));
-  form.dispatchEvent(new Event("submit",{cancelable:true}));await nextTick();expect(post).not.toHaveBeenCalled();
+  form.dispatchEvent(new Event("submit",{cancelable:true}));await nextTick();expect(searchMemories).not.toHaveBeenCalled();
   input.dispatchEvent(new CompositionEvent("compositionend",{bubbles:true}));
   form.dispatchEvent(new Event("submit",{cancelable:true}));form.dispatchEvent(new Event("submit",{cancelable:true}));
   await vi.waitFor(()=>expect(host.textContent).toContain("草地上的小狗"));
-  expect(post).toHaveBeenCalledTimes(1);
-  expect(post).toHaveBeenCalledWith("/ai-search",{query:"小狗跑步",child_ids:[7],media_type:"video",request_id:expect.any(String)});
+  expect(searchMemories).toHaveBeenCalledTimes(1);
+  expect(vi.mocked(searchMemories).mock.calls[0][0]).toEqual({query:"小狗跑步",child_ids:[7],media_type:"video"});
   (host.querySelector('.test-media') as HTMLButtonElement).click();await nextTick();
   expect(host.querySelector('[data-detail="42"]')).not.toBeNull();
   expect(host.textContent).toContain("2025-06-01");
@@ -36,7 +36,7 @@ it("locates the selected result without replacing its preview action",async()=>{
   const onLocate=vi.fn();
   const {host,form}=await mount(true,3,onLocate);
   const item={id:42,title:"草地上的小狗",timeline_day:"2024-03-31",folder_id:90};
-  vi.mocked(post).mockResolvedValue({search_id:"test",page:1,page_size:20,total:1,items:[item]});
+  vi.mocked(searchMemories).mockResolvedValue({search_id:"test",page:1,page_size:20,total:1,next_batch:null,items:[item]});
   form.dispatchEvent(new Event("submit",{cancelable:true}));
   await vi.waitFor(()=>expect(host.querySelector('.ai-search-locate')).not.toBeNull());
   (host.querySelector('.ai-search-locate') as HTMLButtonElement).click();
@@ -45,38 +45,46 @@ it("locates the selected result without replacing its preview action",async()=>{
 });
 it("retains input and shows a recoverable failure instead of stale results",async()=>{
   const {host,input,form}=await mount();
-  vi.mocked(post).mockRejectedValue(new Error("本月智能搜索预算已用完，下月可继续使用"));
+  vi.mocked(searchMemories).mockRejectedValue(new Error("本月智能搜索预算已用完，下月可继续使用"));
   form.dispatchEvent(new Event("submit",{cancelable:true}));
   await vi.waitFor(()=>expect(host.querySelector('[role="alert"]')?.textContent).toContain("预算已用完"));
   expect(input.value).toBe("小狗跑步");
   expect(host.textContent).not.toContain("0 项相关回忆");
-  vi.mocked(post).mockResolvedValue({search_id:"test",page:1,page_size:20,total:0,items:[],filters:null});
+  vi.mocked(searchMemories).mockResolvedValue({search_id:"test",page:1,page_size:20,total:0,next_batch:null,items:[],filters:null});
   form.dispatchEvent(new Event("submit",{cancelable:true}));
   await vi.waitFor(()=>expect(host.textContent).toContain("没有找到相关影像"));
 });
 it("does not call the provider while no images have been analyzed",async()=>{
   const {host,button,form}=await mount(true,0);
   expect(button.disabled).toBe(true);expect(host.textContent).toContain("等待后台建立索引");
-  form.dispatchEvent(new Event("submit",{cancelable:true}));expect(post).not.toHaveBeenCalled();
+  form.dispatchEvent(new Event("submit",{cancelable:true}));expect(searchMemories).not.toHaveBeenCalled();
 });
 
-it("displays server progress while preserving a pending search",async()=>{
+it("shows a streamed result while the request is pending and retains it on interruption",async()=>{
   const {host,form}=await mount();
-  let finish!: (value: unknown)=>void;
-  vi.mocked(post).mockImplementation(()=>new Promise(resolve=>{finish=resolve}));
-  vi.mocked(api).mockResolvedValue({stage:"ranking"});
+  let fail!: (reason: Error) => void;
+  vi.mocked(searchMemories).mockImplementation((_, _signal, onResult, onStage) => {
+    onStage?.("ranking");
+    onResult({id:42, title:"已核对的第一条"});
+    return new Promise((_resolve, reject) => { fail = reject; });
+  });
   form.dispatchEvent(new Event("submit",{cancelable:true}));
-  await vi.waitFor(()=>expect(host.textContent).toContain("正在核对画面"),{timeout:2000});
-  expect(host.textContent).toContain("已等待");
-  finish({search_id:"test",page:1,page_size:20,total:0,items:[]});
-  await vi.waitFor(()=>expect(host.textContent).toContain("没有找到相关影像"));
+  await vi.waitFor(()=>expect(host.textContent).toContain("正在核对画面"));
+  expect(host.textContent).toContain("已核对的第一条");
+  expect(host.textContent).not.toContain("没有找到相关影像");
+  (host.querySelector('.test-media') as HTMLButtonElement).click();
+  await nextTick();
+  expect(host.querySelector('[data-detail="42"]')).not.toBeNull();
+  fail(new Error("连接中断"));
+  await vi.waitFor(()=>expect(host.querySelector('[role="alert"]')?.textContent).toContain("连接中断"));
+  expect(host.textContent).toContain("已核对的第一条");
 });
 
 it("pages through the submitted search, keeps the current page on error, and resets for a new search", async () => {
   const {host, input, form} = await mount();
-  const page = (n: number) => ({search_id:"original", page:n, page_size:20, total:41,
+  const page = (n: number) => ({search_id:"original", page:n, page_size:20, total:41, next_batch:null,
     items:Array.from({length:n === 3 ? 1 : 20}, (_, i) => ({id:(n-1)*20+i+1, title:`result-${(n-1)*20+i+1}`}))});
-  vi.mocked(post).mockResolvedValue(page(1));
+  vi.mocked(searchMemories).mockResolvedValue(page(1));
   form.dispatchEvent(new Event("submit"));
   const nav = () => Array.from(host.querySelectorAll<HTMLButtonElement>("nav button"));
   await vi.waitFor(() => expect(nav()[0].disabled).toBe(true));
@@ -94,16 +102,16 @@ it("pages through the submitted search, keeps the current page on error, and res
   expect(host.querySelectorAll(".test-media")).toHaveLength(1);
   nav()[0].click();
   await vi.waitFor(() => expect(host.textContent).toContain("第 2 / 3 页"));
-  expect(post).toHaveBeenCalledTimes(1);
+  expect(searchMemories).toHaveBeenCalledTimes(1);
   form.dispatchEvent(new Event("submit"));
   await vi.waitFor(() => expect(host.textContent).toContain("第 1 / 3 页"));
-  expect(post).toHaveBeenLastCalledWith("/ai-search",expect.objectContaining({query:"新的查询"}));
+  expect(vi.mocked(searchMemories).mock.lastCall?.[0]).toMatchObject({query:"新的查询"});
 });
 
 it("continues from the last completed batch after a failed request", async () => {
   const {host, form} = await mount();
   const emptyPage = {search_id: "scene", page: 1, page_size: 20, total: 0, items: []};
-  vi.mocked(post).mockResolvedValueOnce({...emptyPage, next_batch: 48})
+  vi.mocked(searchMemories).mockResolvedValueOnce({...emptyPage, next_batch: 48})
     .mockResolvedValueOnce({...emptyPage, next_batch: 96})
     .mockRejectedValueOnce(new Error("网络错误"))
     .mockResolvedValueOnce({...emptyPage, next_batch: null, total: 1, items: [{id: 42, title: "翻到的旧照片"}]});
@@ -113,9 +121,33 @@ it("continues from the last completed batch after a failed request", async () =>
   expect(host.textContent).toContain("这批暂未找到匹配");
   continueButton()!.click();
   await vi.waitFor(() => expect(host.textContent).toContain("网络错误"));
-  expect(post).toHaveBeenLastCalledWith("/ai-search", {search_id: "scene", next_batch: 96});
+  expect(vi.mocked(searchMemories).mock.lastCall?.[0]).toEqual({search_id: "scene", next_batch: 96});
   continueButton()!.click();
   await vi.waitFor(() => expect(host.textContent).toContain("翻到的旧照片"));
-  expect(post).toHaveBeenLastCalledWith("/ai-search", {search_id: "scene", next_batch: 96});
+  expect(vi.mocked(searchMemories).mock.lastCall?.[0]).toEqual({search_id: "scene", next_batch: 96});
   expect(continueButton()).toBeNull();
+});
+
+
+it("reads a result from split SSE chunks before receiving page metadata", async () => {
+  const { searchMemories: readSearch } = await vi.importActual<typeof import("../api")>("../api");
+  const encoder = new TextEncoder();
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>({start(controller) { stream = controller; }});
+  const fetchSearch = vi.fn().mockResolvedValue(new Response(body, {headers: {"Content-Type": "text/event-stream"}}));
+  vi.stubGlobal("fetch", fetchSearch);
+  try {
+    const onResult = vi.fn();
+    const response: Promise<SearchPage> = readSearch({query:"海边"}, new AbortController().signal, onResult);
+    stream.enqueue(encoder.encode(": ping\r\n\r\nevent: res"));
+    stream.enqueue(encoder.encode('ult\r\ndata: {"id":42,"title":"第一张"}\r\n\r'));
+    stream.enqueue(encoder.encode("\n"));
+    await vi.waitFor(() => expect(onResult).toHaveBeenCalledWith({id:42,title:"第一张"}));
+    expect(fetchSearch.mock.calls[0][1].headers.Accept).toBe("text/event-stream");
+    stream.enqueue(encoder.encode('event: done\ndata: {"item_ids":[42],"search_id":"stream","page":1,"page_size":20,"total":1,"next_batch":null}\n\n'));
+    stream.close();
+    expect((await response).items).toEqual([{id:42,title:"第一张"}]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

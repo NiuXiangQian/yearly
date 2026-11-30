@@ -9,6 +9,27 @@ struct NativeAPIError: LocalizedError {
     var errorDescription: String? { message }
 }
 
+struct NativeSearchCompletion: Decodable {
+    struct Filters: Decodable {
+        let start: String?
+        let end: String?
+        let profile_ids: [Int]
+        let media_type: String?
+    }
+
+    let item_ids: [Int]
+    let search_id: String
+    let page: Int
+    let total: Int
+    let page_size: Int
+    let next_batch: Int?
+    let indexed: Int?
+    let filters: Filters?
+}
+
+private struct NativeSearchStage: Decodable { let stage: String }
+private struct NativeSearchFailure: Decodable { let status: Int; let detail: String }
+
 struct SessionCredential: Codable {
     let value: String
     let expires: Date
@@ -109,7 +130,7 @@ struct LoginCaptcha: Decodable {
                 .domain: host, .path: site.basePath, .secure: "TRUE", .expires: credential.expires]) else { return [] }
         return [cookie]
     }
-    private func send(_ path: String, method: String = "GET", body: Data? = nil, authenticated: Bool = true) async throws -> (Data, HTTPURLResponse) {
+    private func apiRequest(_ path: String, method: String, body: Data?, authenticated: Bool) throws -> (URLRequest, SessionCredential?) {
         guard path.hasPrefix("/"), let url = URL(string: "api" + path, relativeTo: site.url)?.absoluteURL, site.contains(url) else {
             throw UploadFailure(message: "无效的家庭站点请求。")
         }
@@ -134,14 +155,21 @@ struct LoginCaptcha: Decodable {
             request.setValue(site.origin, forHTTPHeaderField: "Origin")
             if authenticated { request.setValue(account?.csrf_token, forHTTPHeaderField: "X-CSRF-Token") }
         }
+        return (request, usedCredential)
+    }
+
+    private func apiError(_ http: HTTPURLResponse, data: Data, usedCredential: SessionCredential?) -> NativeAPIError {
+        if http.statusCode == 401, let usedCredential, credential?.value == usedCredential.value { expire() }
+        let detail = nativeResponseDetail(data)
+        return NativeAPIError(status: http.statusCode, message: detail ?? "家庭站点请求失败（\(http.statusCode)）。")
+    }
+
+    private func send(_ path: String, method: String = "GET", body: Data? = nil, authenticated: Bool = true) async throws -> (Data, HTTPURLResponse) {
+        let (request, usedCredential) = try apiRequest(path, method: method, body: body, authenticated: authenticated)
         let (data, response) = try await transport.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw UploadFailure(message: "家庭站点响应无效。") }
         guard (200..<300).contains(http.statusCode) else {
-            if http.statusCode == 401 && authenticated && credential?.value == usedCredential?.value {
-                expire()
-            }
-            let detail = nativeResponseDetail(data)
-            throw NativeAPIError(status: http.statusCode, message: detail ?? "家庭站点请求失败（\(http.statusCode)）。")
+            throw apiError(http, data: data, usedCredential: usedCredential)
         }
         return (data, http)
     }
@@ -256,13 +284,53 @@ struct LoginCaptcha: Decodable {
         invalidateCachedLists()
         return try JSONDecoder().decode(T.self, from: data)
     }
-    func searchMemories<T: Decodable>(_ json: [String: Any]) async throws -> T {
-        let (data, _) = try await send("/ai-search", method: "POST", body: JSONSerialization.data(withJSONObject: json))
-        let page = try await Task.detached(priority: .userInitiated) {
-            try JSONDecoder().decode(T.self, from: data)
-        }.value
-        try Task.checkCancellation()
-        return page
+    func searchMemories<Item: Decodable & Identifiable>(_ json: [String: Any], onStage: (String) -> Void = { _ in },
+        onResult: (Item) -> Void) async throws -> (NativeSearchCompletion, [Item]) where Item.ID == Int {
+        let (baseRequest, usedCredential) = try apiRequest("/ai-search", method: "POST",
+            body: JSONSerialization.data(withJSONObject: json), authenticated: true)
+        var request = baseRequest
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        let (bytes, response) = try await transport.bytes(for: request)
+        defer { bytes.task.cancel() }
+        guard let http = response as? HTTPURLResponse else { throw UploadFailure(message: "家庭站点响应无效。") }
+        guard (200..<300).contains(http.statusCode) else {
+            var data = Data()
+            for try await byte in bytes { data.append(byte) }
+            throw apiError(http, data: data, usedCredential: usedCredential)
+        }
+        let interrupted = UploadFailure(message: "搜索连接中断，请重试。")
+        guard http.mimeType == "text/event-stream" else { throw interrupted }
+        let decoder = JSONDecoder()
+        var event = ""
+        var items: [Int: Item] = [:]
+        for try await line in bytes.lines {
+            if line.hasPrefix("event:") {
+                event = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
+                continue
+            }
+            // The server sends one JSON value on each data line.
+            guard line.hasPrefix("data:") else { continue }
+            try Task.checkCancellation()
+            let data = Data(line.dropFirst(5).utf8)
+            switch event {
+            case "stage":
+                onStage(try decoder.decode(NativeSearchStage.self, from: data).stage)
+            case "result":
+                let item = try decoder.decode(Item.self, from: data)
+                items[item.id] = item
+                onResult(item)
+            case "done":
+                let completed = try decoder.decode(NativeSearchCompletion.self, from: data)
+                let ordered = completed.item_ids.compactMap { items[$0] }
+                guard ordered.count == completed.item_ids.count else { throw interrupted }
+                return (completed, ordered)
+            case "error":
+                let error = try decoder.decode(NativeSearchFailure.self, from: data)
+                throw NativeAPIError(status: error.status, message: error.detail)
+            default: break
+            }
+        }
+        throw interrupted
     }
     func restoreOriginal(mediaID: Int, fileID: Int) async throws {
         _ = try await send("/media/\(mediaID)/files/\(fileID)/restore", method: "POST", body: Data("{}".utf8))

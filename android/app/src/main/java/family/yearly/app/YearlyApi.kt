@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import java.io.File
+import java.io.IOException
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
@@ -13,9 +14,13 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.Cookie
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -23,6 +28,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -241,8 +247,63 @@ class YearlyApi(private val context: Context, transport: OkHttpClient? = null) {
         File(cacheRoot, digest(scope)).deleteRecursively()
     }
 
-    suspend fun searchMemories(body: JSONObject): JSONObject =
-        JSONObject(send("/ai-search", "POST", body).first)
+    suspend fun searchMemories(body: JSONObject, onStage: (String) -> Unit = {}, onResult: (Memory) -> Unit): JSONObject {
+        val received = mutableMapOf<Int, JSONObject>()
+        var page: JSONObject? = null
+        searchEvents(body).collect { (event, data) ->
+            when (event) {
+                "stage" -> onStage(data.getString("stage"))
+                "result" -> {
+                    received[data.getInt("id")] = data
+                    onResult(Memory(data))
+                }
+                "done" -> {
+                    val ids = data.getJSONArray("item_ids")
+                    val items = JSONArray()
+                    for (index in 0 until ids.length()) {
+                        items.put(received[ids.getInt(index)] ?: throw ApiFailure(502, "搜索连接中断，请重试。"))
+                    }
+                    page = data.put("items", items)
+                }
+                "error" -> throw ApiFailure(data.getInt("status"), data.getString("detail"))
+            }
+        }
+        return page ?: throw ApiFailure(502, "搜索连接中断，请重试。")
+    }
+
+    private fun searchEvents(body: JSONObject) = callbackFlow<Pair<String, JSONObject>> {
+        val (request, usedToken) = apiRequest("/ai-search", "POST", body)
+        request.header("Accept", "text/event-stream")
+        val call = client.newBuilder().readTimeout(150, TimeUnit.SECONDS).build().newCall(request.build())
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) { close(e) }
+
+            override fun onResponse(call: Call, response: Response) {
+                try {
+                    response.use {
+                        if (!response.isSuccessful) throw apiError(response, response.body?.string().orEmpty(), usedToken)
+                        val stream = response.body
+                        val contentType = stream?.contentType()
+                        if (stream == null || contentType?.type != "text" || contentType.subtype != "event-stream") {
+                            throw ApiFailure(502, "搜索连接中断，请重试。")
+                        }
+                        val source = stream.source()
+                        var event = ""
+                        while (true) {
+                            val line = source.readUtf8Line() ?: break
+                            if (line.startsWith("event:")) event = line.substringAfter(':').trim()
+                            if (!line.startsWith("data:")) continue
+                            // The server sends one JSON value on each data line.
+                            if (!trySend(event to JSONObject(line.substringAfter(':'))).isSuccess) break
+                            if (event == "done" || event == "error") break
+                        }
+                    }
+                    close()
+                } catch (e: Exception) { close(e) }
+            }
+        })
+        awaitClose { call.cancel() }
+    }
 
     suspend fun resource(
         memory: Memory,
@@ -260,6 +321,51 @@ class YearlyApi(private val context: Context, transport: OkHttpClient? = null) {
         }
     }
 
+    private fun apiRequest(
+        path: String,
+        method: String,
+        body: JSONObject?,
+        key: String? = null,
+        authenticated: Boolean = true,
+    ): Pair<Request.Builder, String?> {
+        val configured = requireNotNull(site) { "请先配置家庭站点" }
+        require(path.startsWith("/") && !path.startsWith("//"))
+        val url = requireNotNull(configured.resolve("api$path"))
+        check(
+            url.host == configured.host &&
+                url.port == configured.port &&
+                url.scheme == configured.scheme &&
+                url.encodedPath.startsWith(configured.encodedPath + "api/")
+        )
+        if (authenticated) requireSession()
+        val usedToken = if (authenticated) token else null
+        val request =
+            Request.Builder()
+                .url(url)
+                .method(
+                    method,
+                    if (method == "GET") null
+                    else (body ?: JSONObject()).toString().toRequestBody(JSON),
+                )
+        if (usedToken != null) request.header("Cookie", "yearly_session=$usedToken")
+        if (method != "GET") {
+            request.header(
+                "Origin",
+                configured.newBuilder().encodedPath("/").build().toString().removeSuffix("/"),
+            )
+            if (authenticated) account.value?.let { request.header("X-CSRF-Token", it.csrf) }
+        }
+        key?.let { request.header("Idempotency-Key", it) }
+        return request to usedToken
+    }
+
+    private fun apiError(response: Response, text: String, usedToken: String?): ApiFailure {
+        if (response.code == 401 && usedToken != null && token == usedToken)
+            expire("登录已失效，请重新登录。未完成的上传保留在本机。")
+        val message = runCatching { JSONObject(text).text("detail") }.getOrDefault("")
+        return ApiFailure(response.code, message.ifBlank { "请求失败（${response.code}），请重试。" }.take(500))
+    }
+
     private suspend fun send(
         path: String,
         method: String = "GET",
@@ -268,50 +374,14 @@ class YearlyApi(private val context: Context, transport: OkHttpClient? = null) {
         authenticated: Boolean = true,
     ): Pair<String, List<String>> =
         withContext(Dispatchers.IO) {
-            val configured = requireNotNull(site) { "请先配置家庭站点" }
-            require(path.startsWith("/") && !path.startsWith("//"))
-            val url = requireNotNull(configured.resolve("api$path"))
-            check(
-                url.host == configured.host &&
-                    url.port == configured.port &&
-                    url.scheme == configured.scheme &&
-                    url.encodedPath.startsWith(configured.encodedPath + "api/")
-            )
-            if (authenticated) requireSession()
-            val usedToken = if (authenticated) token else null
-            val request =
-                Request.Builder()
-                    .url(url)
-                    .method(
-                        method,
-                        if (method == "GET") null
-                        else (body ?: JSONObject()).toString().toRequestBody(JSON),
-                    )
-            if (usedToken != null) request.header("Cookie", "yearly_session=$usedToken")
-            if (method != "GET") {
-                request.header(
-                    "Origin",
-                    configured.newBuilder().encodedPath("/").build().toString().removeSuffix("/"),
-                )
-                if (authenticated) account.value?.let { request.header("X-CSRF-Token", it.csrf) }
-            }
-            key?.let { request.header("Idempotency-Key", it) }
+            val (request, usedToken) = apiRequest(path, method, body, key, authenticated)
             val transport = when {
-                path == "/ai-search" -> client.newBuilder().readTimeout(150, TimeUnit.SECONDS).build()
                 path.startsWith("/faces/media/") && path.endsWith("/analyze") -> client.newBuilder().readTimeout(180, TimeUnit.SECONDS).build()
                 else -> client
             }
             transport.newCall(request.build()).execute().use { response ->
                 val text = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    if (response.code == 401 && authenticated && token == usedToken)
-                        expire("登录已失效，请重新登录。未完成的上传保留在本机。")
-                    val message = runCatching { JSONObject(text).text("detail") }.getOrDefault("")
-                    throw ApiFailure(
-                        response.code,
-                        message.ifBlank { "请求失败（${response.code}），请重试。" }.take(500),
-                    )
-                }
+                if (!response.isSuccessful) throw apiError(response, text, usedToken)
                 text to response.headers("Set-Cookie")
             }
         }

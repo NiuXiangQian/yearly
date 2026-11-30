@@ -24,6 +24,7 @@ import httpx
 import imageio_ffmpeg
 import oss2
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.sse import EventSourceResponse, ServerSentEvent
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import func, select, text, update
@@ -51,7 +52,6 @@ review_workers = ThreadPoolExecutor(max_workers=REVIEW_CONCURRENCY, thread_name_
 
 
 class SearchIn(BaseModel):
-    request_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9-]{1,64}$")
     query: str = Field(min_length=1, max_length=200)
     child_ids: list[int] = Field(default_factory=list, max_length=100)
     match: Literal["any", "all"] = "any"
@@ -95,16 +95,6 @@ def require_enabled():
 def openai_client(proxy):
     return httpx.Client(proxy=proxy or None, timeout=httpx.Timeout(45, connect=30),
                         limits=httpx.Limits(keepalive_expiry=60))
-
-
-# Progress contains no query or media content and expires after five minutes.
-search_progress = {}
-
-
-@router.get("/progress/{request_id}")
-def progress(request_id: str, user=Depends(current_user)):
-    state = search_progress.get((user.id, request_id))
-    return dict(stage=state[0] if state and time.monotonic() - state[1] < 300 else "waiting")
 
 
 def openai_call(db, endpoint, payload):
@@ -390,7 +380,14 @@ def ranked_candidates(db, indexed, ordered_ids, vector):
     return sorted(ordered_ids, key=scores.__getitem__, reverse=True)
 
 
-def review_next(db, user, results):
+def send_items(page, sent):
+    for item in page["items"]:
+        if item["id"] not in sent:
+            sent.add(item["id"])
+            yield ServerSentEvent(event="result", data=item)
+
+
+def review_next(db, user, search_id, results, sent, page=None):
     # Resolve the live scope again before sending deferred candidates to the provider.
     wave = results.candidates[results.reviewed:results.reviewed + REVIEW_CONCURRENCY * REVIEW_BATCH_ITEMS]
     indexed = search_scope(user, results.scope).join(MediaSearchIndex).where(MediaSearchIndex.status == "ready")
@@ -404,32 +401,42 @@ def review_next(db, user, results):
     db.commit()
     scene = results.plan.scene.strip() or results.scope.query
     jobs = []
-    ranked = []
+    strong = []
+    related = []
     try:
         for batch in scheduled:
             future = review_workers.submit(review_batch, results.scope.query, scene, [description for _, description in batch])
             jobs.append((batch, future))
-        for batch, future in jobs:
+        for position, (batch, future) in enumerate(jobs, 1):
+            prior_strong = len(strong)
             for (mid, _), relevance in zip(batch, future.result(), strict=True):
-                if relevance:
-                    ranked.append((mid, relevance))
+                if relevance == 2:
+                    strong.append(mid)
+                elif relevance == 1:
+                    related.append(mid)
+            # Batches follow vector rank. The confirmed strong prefix cannot be outranked by later batches.
+            if len(strong) > prior_strong and position < len(jobs) and len(sent) < PAGE_SIZE:
+                partial = replace(results, ids=[*results.ids, *strong], previous_total=len(results.ids))
+                response = result_page(db, user, search_id, partial, page)
+                db.commit()
+                yield from send_items(response, sent)
     finally:
         for _, future in jobs:
             future.cancel()
-    ranked.sort(key=lambda row: row[1], reverse=True)
-    return replace(results, ids=[*results.ids, *(mid for mid, _ in ranked)],
+    return replace(results, ids=[*results.ids, *strong, *related],
                    reviewed=results.reviewed + checked, previous_total=len(results.ids))
 
 
-def continue_search(data, db, user):
+def continue_search(data, db, user, sent):
     started = time.monotonic()
     initial = cached_results(user.id, data.search_id)
+    yield ServerSentEvent(event="stage", data={"stage": "ranking"})
     with initial.review_lock:
         results = cached_results(user.id, data.search_id)
         if data.next_batch != results.next_batch:
             # A retry after the last response was lost reads the already completed batch.
             return result_page(db, user, data.search_id, results)
-        updated = review_next(db, user, results)
+        updated = yield from review_next(db, user, data.search_id, results, sent)
         response = result_page(db, user, data.search_id, updated)
         cached_results(user.id, data.search_id, updated)
         log.info("AI search continued: checked=%d matches=%d elapsed_ms=%.0f",
@@ -438,28 +445,36 @@ def continue_search(data, db, user):
         return response
 
 
-@router.post("")
-def search(data: SearchIn | SearchMoreIn, db=Depends(get_db), user=Depends(current_user)):
-    require_enabled()
-    if isinstance(data, SearchMoreIn):
-        return continue_search(data, db, user)
+@router.post("", response_class=EventSourceResponse)
+def search(data: SearchIn | SearchMoreIn, db=Depends(get_db), user=Depends(current_user),
+           _enabled=Depends(require_enabled)):
+    sent = set()
+    try:
+        if isinstance(data, SearchMoreIn):
+            page = yield from continue_search(data, db, user, sent)
+        else:
+            page = yield from first_search(data, db, user, sent)
+    except HTTPException as exc:
+        yield ServerSentEvent(event="error", data={"status": exc.status_code, "detail": exc.detail})
+        return
+    db.commit()
+    yield from send_items(page, sent)
+    # Reconcile any media whose visibility changed during review without sending the full items twice.
+    yield ServerSentEvent(event="done", data={**{key: value for key, value in page.items() if key != "items"},
+                                             "item_ids": [item["id"] for item in page["items"]]})
+
+
+def first_search(data, db, user, sent):
     started = time.monotonic()
-    for key, state in list(search_progress.items()):
-        if time.monotonic() - state[1] > 300:
-            search_progress.pop(key, None)
-    def advance(stage):
-        if data.request_id:
-            search_progress[(user.id, data.request_id)] = (stage, time.monotonic())
-    advance("understanding")
+    search_id = uuid4().hex
+    yield ServerSentEvent(event="stage", data={"stage": "understanding"})
     query = search_scope(user, data)
     indexed = query.join(MediaSearchIndex).where(MediaSearchIndex.status == "ready")
     count = db.scalar(select(func.count()).select_from(indexed.with_only_columns(Media.id).subquery()))
 
     def finish(results):
-        search_id = uuid4().hex
         response = result_page(db, user, search_id, results, 1)
         cached_results(user.id, search_id, results)
-        advance("complete")
         log.info("AI search first page: indexed=%d scene_candidates=%d checked=%d matches=%d elapsed_ms=%.0f",
                  count, len(results.candidates), results.reviewed, len(results.ids), (time.monotonic() - started) * 1000)
         filters = results.plan.model_dump(mode="json", exclude={"profile_mentions"}) if results.plan else None
@@ -498,7 +513,7 @@ def search(data: SearchIn | SearchMoreIn, db=Depends(get_db), user=Depends(curre
                         if mention and mention in data.query
                         and mention not in {"一家人", "全家", "全家人", "家人", "大家", "我们", "所有人"}]
     indexed = apply_plan(indexed, plan)
-    advance("matching")
+    yield ServerSentEvent(event="stage", data={"stage": "matching"})
     ordered = indexed.with_only_columns(Media.id).order_by(timeline_time().desc(), Media.id.desc())
     scene = plan.scene.strip()
     if not scene and not (plan.profile_ids or plan.start or plan.end or plan.media_type):
@@ -511,8 +526,9 @@ def search(data: SearchIn | SearchMoreIn, db=Depends(get_db), user=Depends(curre
     db.expire_all()
     ordered_ids = list(db.scalars(ordered))
     candidates = ranked_candidates(db, indexed, ordered_ids, vector)
-    advance("ranking")
-    return finish(review_next(db, user, SearchResults(data, plan, [], candidates)))
+    yield ServerSentEvent(event="stage", data={"stage": "ranking"})
+    results = yield from review_next(db, user, search_id, SearchResults(data, plan, [], candidates), sent, 1)
+    return finish(results)
 
 
 def image_input(raw):

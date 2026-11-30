@@ -2,7 +2,7 @@ import json
 from fastapi import HTTPException
 from app import ai_search as ai
 from app.models import Media, MediaSearchIndex, Child
-from test_ai_search import provider, add_index, vector, stub_plan
+from test_ai_search import provider, add_index, vector, stub_plan, complete_search
 from test_faces import confirm, image_media
 from test_auto_faces import indexed
 from conftest import upload
@@ -28,22 +28,21 @@ def test_mother_birthday_uses_live_tags_and_confirmed_identity_and_respects_corr
         assert '生日' in payload['tag_library']
         return schema(scene='生日庆祝、生日蛋糕、蜡烛',start=None,end=None,profile_ids=[mom],profile_mentions=['妈妈'],media_type=None)
     stub_plan(monkeypatch, plan)
-    search=lambda: context.client.post('/api/ai-search',json={'query':'妈妈过生日'})
-    assert [m['id'] for m in search().json()['items']]==[], 'unconfirmed identity must not be guessed'
+    search=lambda: complete_search(context.client.post('/api/ai-search',json={'query':'妈妈过生日'}))
+    assert [m['id'] for m in search()['items']]==[], 'unconfirmed identity must not be guessed'
     assert confirm(context,birthday,fid,mom).status_code==200
     with context.db() as db:
         target=db.get(Media,birthday);row=db.get(MediaSearchIndex,birthday)
         _,fp=ai.search_context(target,row)
         row.context_fingerprint,row.context_embedding=fp,vector();db.commit()
-    result=search();assert result.status_code==200,result.text
-    assert [m['id'] for m in result.json()['items']]==[birthday]
+    assert [m['id'] for m in search()['items']]==[birthday]
     # Removing a label immediately invalidates the old semantic context; do not wait for the worker.
     context.client.put(f'/api/media/{birthday}',json={'tags':[],'child_ids':[mom]})
-    assert [m['id'] for m in search().json()['items']]==[]
+    assert [m['id'] for m in search()['items']]==[]
     context.client.put(f'/api/media/{birthday}',json={'tags':['生日'],'child_ids':[mom]})
-    assert [m['id'] for m in search().json()['items']]==[birthday]
+    assert [m['id'] for m in search()['items']]==[birthday]
     assert confirm(context,birthday,fid,dad).status_code==200
-    assert [m['id'] for m in search().json()['items']]==[]
+    assert [m['id'] for m in search()['items']]==[]
 
 
 def test_context_cache_miss_hit_empty_and_metadata_changes_without_visual_reanalysis(context,provider):
@@ -92,5 +91,5 @@ def test_current_scope_excludes_hidden_tags_and_profiles_from_search_context(con
     context.client.put(f'/api/media/{hidden}',json={'tags':['不应发送的私人标签'],'share_allowed':False})
     act(context,'viewer')
     response=context.client.post('/api/ai-search',json={'query':'海边'})
-    assert response.status_code==200 and [m['id'] for m in response.json()['items']]==[visible]
+    assert response.status_code==200 and [m['id'] for m in complete_search(response)['items']]==[visible]
     assert '不应发送的私人标签' not in json.dumps(provider,ensure_ascii=False)

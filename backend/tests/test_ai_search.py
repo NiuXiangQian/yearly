@@ -1,6 +1,7 @@
 import io
 import json
 from decimal import Decimal
+from threading import Event
 from types import SimpleNamespace
 
 import httpx
@@ -10,13 +11,33 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from app import ai_search as ai
 from app.config import settings
-from app.models import AISpend, MediaSearchIndex, Media, MediaFile, DisplayPreview, VideoPreview
+from app.models import AISpend, MediaSearchIndex, Media, MediaFile, DisplayPreview, VideoPreview, User
 from conftest import upload, child, file_payload
 from test_accounts import act
 
 
 def vector(value=1):
     return [value] + [0] * (ai.DIMENSIONS - 1)
+
+
+def search_events(response):
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("text/event-stream")
+    events = []
+    for frame in response.text.split("\n\n"):
+        lines = frame.splitlines()
+        if lines and lines[0].startswith("event: "):
+            events.append((lines[0][7:], json.loads(lines[1][6:])))
+    return events
+
+
+def complete_search(response):
+    events = search_events(response)
+    items = {data["id"]: data for event, data in events if event == "result"}
+    event, page = events[-1]
+    assert event == "done", events
+    ordered_ids = page.pop("item_ids")
+    return {**page, "items": [items[mid] for mid in ordered_ids]}
 
 
 @pytest.fixture
@@ -72,11 +93,11 @@ def test_search_semantics_filters_and_old_contract(context, provider):
     assert "embedding" not in legacy["items"][0]
     response = context.client.post("/api/ai-search", json={"query": "海边玩沙的视频", "child_ids": [person["id"]], "media_type": "video"})
     assert response.status_code == 200, response.text
-    assert [x["id"] for x in response.json()["items"]] == [first]
-    assert response.json()["items"][0]["files"]
+    assert [x["id"] for x in complete_search(response)["items"]] == [first]
+    assert complete_search(response)["items"][0]["files"]
     assert "oss_object_key" not in response.text and "embedding" not in response.text
     assert context.client.get("/api/media").json() == legacy
-    assert context.client.post("/api/ai-search", json={"query": "海边", "start": "2030-01-01T00:00:00"}).json()["items"] == []
+    assert complete_search(context.client.post("/api/ai-search", json={"query": "海边", "start": "2030-01-01T00:00:00"}))["items"] == []
 
 
 @pytest.mark.parametrize("role", ["member", "viewer"])
@@ -95,7 +116,7 @@ def test_permissions_before_provider(context, provider, role):
     assert status["indexed"] == 1 and status["total"] == 1
     response = context.client.post("/api/ai-search", json={"query": "海边"})
     assert response.status_code == 200
-    assert [item["id"] for item in response.json()["items"]] == [visible]
+    assert [item["id"] for item in complete_search(response)["items"]] == [visible]
     assert "private-caption" not in json.dumps(provider)
 
 
@@ -107,16 +128,16 @@ def test_hidden_folder_and_day_not_searchable(context, provider):
         db.add(TimelineDay(timeline_date=__import__('datetime').date(2024,3,31), share_allowed=False))
         db.commit()
     act(context, "viewer")
-    assert context.client.post("/api/ai-search", json={"query":"海边"}).json()["items"] == []
+    assert complete_search(context.client.post("/api/ai-search", json={"query":"海边"}))["items"] == []
     assert provider == []
 
 
 def test_empty_disabled_and_failed_provider(context, provider, monkeypatch):
     assert context.client.post("/api/ai-search", json={"query":"  "}).status_code == 422
-    assert context.client.post("/api/ai-search", json={"query":"海边"}).json()["items"] == []
+    assert complete_search(context.client.post("/api/ai-search", json={"query":"海边"}))["items"] == []
     mid = upload(context)["media_id"]
     add_index(context, mid, "室内睡觉")
-    assert context.client.post("/api/ai-search", json={"query":"海边"}).json()["total"] == 0
+    assert complete_search(context.client.post("/api/ai-search", json={"query":"海边"}))["total"] == 0
     monkeypatch.setattr(settings(), "ai_search_enabled", False)
     assert context.client.post("/api/ai-search", json={"query":"海边"}).status_code == 503
     assert context.client.get("/api/timeline").status_code == 200
@@ -195,9 +216,9 @@ def test_inferred_date_person_and_type_are_intersected(context, provider, monkey
     monkeypatch.setattr(ai,'chat',planned)
     response=context.client.post('/api/ai-search',json={'query':'去年夏天哥哥的照片'})
     assert response.status_code == 200, response.text
-    assert [item['id'] for item in response.json()['items']] == [wanted]
+    assert [item['id'] for item in complete_search(response)['items']] == [wanted]
     response=context.client.post('/api/ai-search',json={'query':'去年夏天哥哥的照片','end':'2025-01-01T00:00:00'})
-    assert response.json()['items'] == []
+    assert complete_search(response)['items'] == []
 
 
 @pytest.mark.parametrize("large", [False, True])
@@ -226,7 +247,7 @@ def test_person_filters_require_specific_mentions_in_query(context, provider, mo
     stub_plan(monkeypatch, planned)
     response = context.client.post("/api/ai-search", json={"query": query})
     assert response.status_code == 200, response.text
-    data = response.json()
+    data = complete_search(response)
     hits = {x["id"] for x in data["items"]}
     if person_filter:
         assert hits == {together}
@@ -237,18 +258,20 @@ def test_person_filters_require_specific_mentions_in_query(context, provider, mo
     assert set(data["filters"]) == {"scene", "start", "end", "profile_ids", "media_type"}
     if not person_filter:
         response = context.client.post("/api/ai-search", json={"query": query, "child_ids": [mother]})
-        assert [x["id"] for x in response.json()["items"]] == [together]
+        assert [x["id"] for x in complete_search(response)["items"]] == [together]
 
 
-def test_small_scope_uses_vector_recall_and_reports_owned_progress(context, provider):
+def test_small_scope_uses_vector_recall_and_streams_progress(context, provider):
     mid = upload(context)["media_id"]
     add_index(context, mid)
-    response = context.client.post("/api/ai-search", json={"query":"海边", "request_id":"my-search"})
+    response = context.client.post("/api/ai-search", json={"query":"海边"})
     assert response.status_code == 200
     assert [c[0] for c in provider] == ["chat/completions", "embeddings", "chat/completions"]
-    assert context.client.get("/api/ai-search/progress/my-search").json() == {"stage":"complete"}
-    act(context,"viewer")
-    assert context.client.get("/api/ai-search/progress/my-search").json() == {"stage":"waiting"}
+    events = search_events(response)
+    assert [event for event, _ in events] == ["stage", "stage", "stage", "result", "done"]
+    assert [value["stage"] for event, value in events if event == "stage"] == ["understanding", "matching", "ranking"]
+    assert events[-2][1]["id"] == mid
+    assert events[-1][1]["item_ids"] == [mid]
 
 
 def test_unlimited_results_page_in_stable_order_with_current_visibility(context, provider):
@@ -258,7 +281,7 @@ def test_unlimited_results_page_in_stable_order_with_current_visibility(context,
     for caption in ["室内睡觉", "没有海边场景", "印着海边图案的衣服"]:
         add_index(context, upload(context)["media_id"], caption)
     act(context, "viewer")
-    first = context.client.post("/api/ai-search", json={"query": "海边"}).json()
+    first = complete_search(context.client.post("/api/ai-search", json={"query": "海边"}))
     path = "/api/ai-search/results/" + first["search_id"]
     expected = sorted(ids, reverse=True)
     initial_calls = list(provider)
@@ -295,7 +318,7 @@ def test_continuation_prioritizes_likely_hits_and_rechecks_visibility(context, p
     add_index(context, deferred, "他把细软颗粒一铲铲装进小桶", vector(-1))
     add_index(context, hidden, "海边玩沙 duplicate-hidden-caption", vector(0.1))
     act(context, "viewer")
-    page = context.client.post("/api/ai-search", json={"query": "海边玩沙"}).json()
+    page = complete_search(context.client.post("/api/ai-search", json={"query": "海边玩沙"}))
     assert [row["id"] for row in page["items"]] == [first, second]
     assert page["total"] == 2 and page["next_batch"] == 2
     assert [call[0] for call in provider] == ["chat/completions", "embeddings", "chat/completions", "chat/completions"]
@@ -303,7 +326,7 @@ def test_continuation_prioritizes_likely_hits_and_rechecks_visibility(context, p
 
     request = {"search_id": page["search_id"], "next_batch": page["next_batch"]}
     act(context, "member")
-    assert context.client.post("/api/ai-search", json=request).status_code == 410
+    assert search_events(context.client.post("/api/ai-search", json=request))[-1][1]["status"] == 410
     act(context, "viewer")
     with context.db() as db:
         db.get(Media, hidden).share_allowed = False
@@ -312,13 +335,13 @@ def test_continuation_prioritizes_likely_hits_and_rechecks_visibility(context, p
         def fail(*args):
             raise HTTPException(502, "本批暂时失败")
         failed_batch.setattr(ai, "review_batch", fail)
-        assert context.client.post("/api/ai-search", json=request).status_code == 502
+        assert search_events(context.client.post("/api/ai-search", json=request))[-1] == ("error", {"status": 502, "detail": "本批暂时失败"})
         assert context.client.get(f'/api/ai-search/results/{page["search_id"]}?page=1').json()["next_batch"] == 2
-    continued = context.client.post("/api/ai-search", json=request).json()
+    continued = complete_search(context.client.post("/api/ai-search", json=request))
     assert [row["id"] for row in continued["items"]] == [deferred]
     assert continued["page"] == 2 and continued["total"] == 3 and continued["next_batch"] is None
     assert len(provider) == 5 and "duplicate-hidden-caption" not in json.dumps(provider)
-    assert context.client.post("/api/ai-search", json=request).json() == continued
+    assert complete_search(context.client.post("/api/ai-search", json=request)) == continued
     assert len(provider) == 5
     original = context.client.get(f'/api/ai-search/results/{page["search_id"]}?page=1').json()
     assert original["items"] == page["items"]
@@ -330,9 +353,9 @@ def test_byte_limited_batches_leave_unchecked_candidates_for_continuation(contex
     ids = [upload(context)["media_id"] for _ in range(3)]
     for mid in ids:
         add_index(context, mid)
-    first = context.client.post("/api/ai-search", json={"query": "海边"}).json()
+    first = complete_search(context.client.post("/api/ai-search", json={"query": "海边"}))
     assert first["total"] == 2 and first["next_batch"] == 2
-    continued = context.client.post("/api/ai-search", json={"search_id": first["search_id"], "next_batch": 2}).json()
+    continued = complete_search(context.client.post("/api/ai-search", json={"search_id": first["search_id"], "next_batch": 2}))
     assert [row["id"] for row in continued["items"]] == ids[::-1]
     assert continued["total"] == 3 and continued["next_batch"] is None
 
@@ -351,7 +374,7 @@ def test_dog_scene_requires_affirmative_evidence_before_paging(context, provider
     stub_plan(monkeypatch, lambda *args: ai.QueryPlan(
         scene="小狗", start=None,
         end=None, profile_ids=[], profile_mentions=[], media_type=None))
-    result = context.client.post("/api/ai-search", json={"query":"小狗"}).json()
+    result = complete_search(context.client.post("/api/ai-search", json={"query":"小狗"}))
     assert result["total"] == 3
     assert {row["id"] for row in result["items"]} == {linked, tagged, visible}
 
@@ -365,7 +388,7 @@ def test_compound_scene_uses_model_verdict(context, provider, monkeypatch):
     stub_plan(monkeypatch, lambda *args: ai.QueryPlan(
         scene="跑步的小狗",
         start=None, end=None, profile_ids=[], profile_mentions=[], media_type=None))
-    result = context.client.post("/api/ai-search", json={"query":"跑步的小狗"}).json()
+    result = complete_search(context.client.post("/api/ai-search", json={"query":"跑步的小狗"}))
     assert result["total"] == 1 and result["items"][0]["id"] == wanted
 
 
@@ -374,7 +397,7 @@ def test_full_description_reaches_reviewer_despite_low_similarity_and_missing_ke
     caption = "浪花拍到孩子脚边。他拿着塑料铲，将细软的颗粒一铲铲装进小桶。"
     add_index(context, wanted, caption, vector(-1))
     add_index(context, upload(context)["media_id"], "海边的停车场，没有人在玩沙。", vector())
-    result = context.client.post("/api/ai-search", json={"query": "海边玩沙"}).json()
+    result = complete_search(context.client.post("/api/ai-search", json={"query": "海边玩沙"}))
     assert [row["id"] for row in result["items"]] == [wanted]
     records = json.loads(provider[-1][1]["messages"][1]["content"])["records"]
     assert len(records) == 2 and caption in [r["description"] for r in records]
@@ -395,22 +418,55 @@ def test_model_cannot_borrow_evidence_from_another_record(monkeypatch):
     assert ai.review_descriptions(None, "海岸", "海岸", ["浪花拍到脚边", "室内泳池"]) == [0, 0]
 
 
-def test_review_failure_does_not_publish_partial_results(context, provider, monkeypatch):
+def test_review_failure_streams_verified_results_without_publishing_a_cursor(context, provider, monkeypatch):
     monkeypatch.setattr(ai, "REVIEW_BATCH_ITEMS", 1)
-    for _ in range(2):
-        add_index(context, upload(context)["media_id"])
-    calls = []
+    add_index(context, upload(context)["media_id"], "最相似的海边照片")
+    add_index(context, upload(context)["media_id"], "稍慢的海边照片", vector(0.8))
+    failed_once = Event()
     def review(query, scene, descriptions):
-        calls.append(descriptions)
-        if len(calls) == 2:
+        if "稍慢" in descriptions[0] and not failed_once.is_set():
+            failed_once.set()
             raise HTTPException(502, "本批判读失败")
         return [2] * len(descriptions)
     monkeypatch.setattr(ai, "review_batch", review)
     cache_before = set(ai.result_cache)
     failed = context.client.post("/api/ai-search", json={"query":"海边"})
-    assert failed.status_code == 502 and set(ai.result_cache) == cache_before
+    events = search_events(failed)
+    assert [event for event, _ in events] == ["stage", "stage", "stage", "result", "error"]
+    assert events[-1][1]["status"] == 502 and set(ai.result_cache) == cache_before
     retry = context.client.post("/api/ai-search", json={"query":"海边"})
-    assert retry.status_code == 200 and retry.json()["total"] == 2
+    assert retry.status_code == 200 and complete_search(retry)["total"] == 2
+
+
+def test_verified_result_arrives_while_later_batch_is_running(context, provider, monkeypatch):
+    monkeypatch.setattr(ai, "REVIEW_BATCH_ITEMS", 2)
+    first = upload(context)["media_id"]
+    second = upload(context)["media_id"]
+    related = upload(context)["media_id"]
+    add_index(context, first, "最相似的海边照片")
+    add_index(context, related, "间接证据的海边照片", vector(0.8))
+    add_index(context, second, "较慢核对的海边照片", vector(0.1))
+    release_later_batch = Event()
+
+    def review(query, scene, descriptions):
+        if "较慢" in descriptions[0]:
+            assert release_later_batch.wait(5), "the earlier result must not wait for the later batch"
+        return [1 if "间接" in description else 2 for description in descriptions]
+
+    monkeypatch.setattr(ai, "review_batch", review)
+    with context.db() as db:
+        stream = ai.search(ai.SearchIn(query="海边"), db, db.get(User, 1))
+        try:
+            assert [next(stream).data["stage"] for _ in range(3)] == ["understanding", "matching", "ranking"]
+            event = next(stream)
+            assert event.event == "result" and event.data["id"] == first
+            release_later_batch.set()
+            events = list(stream)
+            assert [event.data["id"] for event in events[:-1]] == [second, related]
+            assert events[-1].event == "done" and events[-1].data["item_ids"] == [first, second, related]
+        finally:
+            release_later_batch.set()
+            stream.close()
 
 
 def test_equally_relevant_photos_are_sorted_by_vector_score(context, provider):
@@ -420,7 +476,7 @@ def test_equally_relevant_photos_are_sorted_by_vector_score(context, provider):
     add_index(context, newest, "新上传照片海边", vector())
     response = context.client.post("/api/ai-search", json={"query": "海边"})
     assert response.status_code == 200, response.text
-    assert [x["id"] for x in response.json()["items"]] == [newest, old]
+    assert [x["id"] for x in complete_search(response)["items"]] == [newest, old]
     assert [c[0] for c in provider] == ["chat/completions", "embeddings", "chat/completions"]
     assert "candidates" not in json.loads(provider[0][1]["messages"][1]["content"])
 

@@ -19,10 +19,11 @@ struct NativeAISearch: View {
     @State private var status: NativeSearchStatus?
     @State private var statusRefresh = 0
     @State private var results: NativeSearchResults?
+    @State private var streamedItems: [NativeTimelineItem] = []
+    @State private var searchRevision = 0
     @State private var resultScope: NativeTimelineFilterSelection?
     @State private var selected: NativeTimelineItem?
     @State private var searchTask: Task<Void, Never>?
-    @State private var progressRequestID: String?
     @State private var stage = "waiting"
     @State private var searchFailure: String?
     @State private var pageTask: Task<Void, Never>?
@@ -46,7 +47,7 @@ struct NativeAISearch: View {
         switch stage {
         case "understanding": "正在理解描述…"
         case "matching": "正在查找候选影像…"
-        case "ranking", "complete": "正在核对候选画面…"
+        case "ranking": "正在核对候选画面…"
         default: "正在查找…"
         }
     }
@@ -94,7 +95,7 @@ struct NativeAISearch: View {
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 16) {
-                    if !busy && searchFailure == nil && (queryFocused || results == nil) {
+                    if !busy && searchFailure == nil && (queryFocused || results == nil && streamedItems.isEmpty) {
                         NativeRecentSearches(key: historyKey, matching: query) { value in
                             query = value
                             submit()
@@ -108,7 +109,7 @@ struct NativeAISearch: View {
                                 .disabled(!canSearch)
                         }
                     }
-                    if let results {
+                    if results != nil || !streamedItems.isEmpty {
                         resultsContent(results)
                     } else if !busy && searchFailure == nil {
                         suggestions
@@ -119,7 +120,7 @@ struct NativeAISearch: View {
                 .frame(maxWidth: .infinity)
             }
             .scrollDismissesKeyboard(.interactively)
-            .id(results?.searchID)
+            .id(searchRevision)
         }
         .background(NativeTheme.background)
         .task {
@@ -133,17 +134,6 @@ struct NativeAISearch: View {
         .task(id: statusRefresh) {
             if let value: NativeSearchStatus = try? await store.session.get("/ai-search/status", refresh: true) {
                 status = value
-            }
-        }
-        .task(id: progressRequestID) {
-            guard let requestID = progressRequestID else { return }
-            while !Task.isCancelled {
-                do {
-                    try await Task.sleep(for: .seconds(1))
-                    let progress: NativeSearchProgress = try await store.session.get("/ai-search/progress/\(requestID)", refresh: true)
-                    try Task.checkCancellation()
-                    stage = progress.stage
-                } catch { break }
             }
         }
         .onDisappear { stopSearch(); cancelPageLoad() }
@@ -163,6 +153,7 @@ struct NativeAISearch: View {
                     if let results { repeatSearch(results) }
                 }, onDeleted: {
                     onUpdated()
+                    streamedItems.removeAll { $0.id == item.id }
                     results?.remove(item.id)
                     cancelPageLoad()
                     if let page = results?.page { loadPage(page) }
@@ -182,7 +173,7 @@ struct NativeAISearch: View {
             if !query.isEmpty {
                 Button {
                     stopSearch(); cancelPageLoad()
-                    query = ""; results = nil; pageFailure = nil; queryFocused = true
+                    query = ""; results = nil; streamedItems = []; pageFailure = nil; queryFocused = true
                 } label: {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(NativeTheme.secondaryText)
                         .frame(width: 44, height: 44).contentShape(Rectangle())
@@ -258,30 +249,32 @@ struct NativeAISearch: View {
         return labels.joined(separator: " · ")
     }
 
-    @ViewBuilder private func resultsContent(_ results: NativeSearchResults) -> some View {
+    @ViewBuilder private func resultsContent(_ results: NativeSearchResults?) -> some View {
+        let items = (results?.items ?? []) + streamedItems
+        let total = (results?.total ?? 0) + streamedItems.count
         VStack(alignment: .leading, spacing: 5) {
-            Text(results.total > 0 ? "已找到 \(results.total) 项回忆" :
-                results.nextBatch != nil ? "这批暂未找到匹配" : "未找到相关影像")
+            Text(total > 0 ? "已找到 \(total) 项回忆" :
+                results?.nextBatch != nil ? "这批暂未找到匹配" : "未找到相关影像")
                 .font(.headline).accessibilityAddTraits(.isHeader)
-            if results.query != term || resultScope != filters, let resultScope {
+            if let results, results.query != term || resultScope != filters, let resultScope {
                 Text("“\(results.query)”  ·  \(scopeText(resultScope))")
                     .font(.footnote).foregroundStyle(NativeTheme.secondaryText)
             }
-            if let interpreted = results.filters.map(inferredText), !interpreted.isEmpty {
+            if let interpreted = results?.filters.map(inferredText), !interpreted.isEmpty {
                 Text("识别到 \(interpreted)").font(.footnote).foregroundStyle(NativeTheme.secondaryText)
             }
-            if results.total == 0 {
+            if let results, total == 0 {
                 Text(results.nextBatch != nil ? "可以继续查找剩余影像。" :
                     results.indexed == 0 ? "当前范围暂无已分析的影像，可以调整筛选。" : "试试换个物品、动作或地点，也可以放宽筛选。")
                     .font(.subheadline).foregroundStyle(NativeTheme.secondaryText)
             }
         }
-        if !results.items.isEmpty {
+        if !items.isEmpty {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 230 : 134), spacing: 12)], spacing: 14) {
-                ForEach(results.items) { item in resultTile(item) }
+                ForEach(items) { item in resultTile(item) }
             }
         }
-        resultsFooter(results)
+        if let results { resultsFooter(results) }
     }
 
     private func resultTile(_ item: NativeTimelineItem) -> some View {
@@ -355,7 +348,7 @@ struct NativeAISearch: View {
             }
         }
         .frame(maxWidth: .infinity).multilineTextAlignment(.center).disabled(busy)
-        .task(id: results.nextPage) {
+        .task(id: busy ? nil : results.nextPage) {
             if !busy, pageFailure == nil, let nextPage = results.nextPage { loadPage(nextPage) }
         }
     }
@@ -364,7 +357,6 @@ struct NativeAISearch: View {
     private func stopSearch() {
         searchTask?.cancel()
         searchTask = nil
-        progressRequestID = nil
     }
 
     private func loadPage(_ page: Int) {
@@ -393,9 +385,15 @@ struct NativeAISearch: View {
             do {
                 var next: Int? = nextBatch
                 while let batch = next {
-                    let value: NativeSearchPage = try await store.session.searchMemories(["search_id": current.searchID, "next_batch": batch])
+                    streamedItems = []
+                    let (completion, items) = try await store.session.searchMemories(
+                        ["search_id": current.searchID, "next_batch": batch], onResult: { (item: NativeTimelineItem) in
+                            if results?.items.contains(where: { $0.id == item.id }) != true { streamedItems.append(item) }
+                        })
                     try Task.checkCancellation()
+                    let value = NativeSearchPage(completion, items: items)
                     results?.append(value)
+                    streamedItems = []
                     if value.total > current.total { break }
                     next = value.next_batch
                 }
@@ -415,31 +413,28 @@ struct NativeAISearch: View {
 
     private func submit(recordHistory: Bool = true) {
         guard canSearch else { return }
-        let submitted = term, scope = filters, requestID = UUID().uuidString
+        let submitted = term, scope = filters
         if recordHistory { NativeInputHistory.shared.record(submitted, for: historyKey) }
         queryFocused = false
         cancelPageLoad()
         searchFailure = nil; pageFailure = nil; stage = "waiting"
-        var body: [String: Any] = ["query": submitted, "child_ids": scope.selected.sorted(), "request_id": requestID]
+        results = nil; streamedItems = []; searchRevision += 1
+        resultScope = scope
+        var body: [String: Any] = ["query": submitted, "child_ids": scope.selected.sorted()]
         if let id = scope.uploaderID { body["owner_id"] = id }
         if !scope.mediaType.isEmpty { body["media_type"] = scope.mediaType }
         if scope.useDateRange {
             body["start"] = NativeDay.string(scope.start) + "T00:00:00"
             body["end"] = NativeDay.following(scope.end) + "T00:00:00"
         }
-        progressRequestID = requestID
         searchTask = Task {
-            defer {
-                if !Task.isCancelled {
-                    progressRequestID = nil
-                    searchTask = nil
-                }
-            }
+            defer { if !Task.isCancelled { searchTask = nil } }
             do {
-                let value: NativeSearchPage = try await store.session.searchMemories(body)
+                let (completion, items) = try await store.session.searchMemories(body, onStage: { stage = $0 },
+                    onResult: { (item: NativeTimelineItem) in streamedItems.append(item) })
                 try Task.checkCancellation()
-                results = NativeSearchResults(query: submitted, firstPage: value)
-                resultScope = scope
+                results = NativeSearchResults(query: submitted, firstPage: NativeSearchPage(completion, items: items))
+                streamedItems = []
             } catch {
                 if !Task.isCancelled { searchFailure = friendly(error) }
             }

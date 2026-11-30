@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { Search, Sparkles } from "lucide-vue-next";
-import { api, post, localDate } from "../lib/api";
+import { api, searchMemories, localDate, type SearchPage, type SearchItem } from "../lib/api";
 import { t } from "../lib/i18n";
 import MotionDialog from "./MotionDialog.vue";
 import MediaCard from "./MediaCard.vue";
@@ -12,26 +12,18 @@ const query = ref("");
 const busy = ref(false), composing = ref(false);
 const error = ref("");
 const stage = ref("waiting"), elapsed = ref(0);
-const stageLabels: Record<string, string> = { waiting: "正在提交搜索…", understanding: "正在理解描述…", matching: "正在查找候选影像…", ranking: "正在核对画面并筛选结果…", complete: "正在整理结果…" };
-let activeRequestID: string | undefined;
-let progressTimer: ReturnType<typeof setInterval> | undefined;
-let mounted = true;
-onUnmounted(() => { mounted = false; clearInterval(progressTimer); });
-interface SearchPage {
-  items: any[];
-  search_id: string;
-  page: number;
-  total: number;
-  page_size: number;
-  next_batch: number | null;
-}
+const stageLabels: Record<string, string> = { waiting: "正在提交搜索…", understanding: "正在理解描述…", matching: "正在查找候选影像…", ranking: "正在核对画面并筛选结果…" };
+let activeSearch: AbortController | undefined;
+onUnmounted(() => activeSearch?.abort());
 const results = ref<SearchPage>();
+const streamed = ref<SearchItem[]>([]);
+const visibleItems = computed(() => streamed.value.length ? streamed.value : results.value?.items ?? []);
 const pageCount = computed(() => results.value ? Math.ceil(results.value.total / results.value.page_size) : 0);
 const pending = ref<"page" | "more">();
 const paging = computed(() => pending.value !== undefined);
 const detail = ref<number | null>(null);
 const status = ref<{ enabled: boolean; indexed: number; total: number; failed: number }>();
-const interpreted = ref<{ start?: string; end?: string; media_type?: string }>();
+const interpreted = computed(() => results.value?.filters);
 const scope = computed(() => {
   const f = props.filters;
   return [Array.isArray(f.child_ids) && f.child_ids.length ? t("已选人物") : "", f.owner_id ? t("已选上传人") : "",
@@ -45,31 +37,26 @@ async function loadStatus() {
 }
 async function search() {
   if (composing.value || busy.value || paging.value || !query.value.trim() || !status.value?.enabled || !status.value.indexed) return;
-  busy.value = true; error.value = ""; results.value = undefined; interpreted.value = undefined;
-  const requestID = crypto.randomUUID(); activeRequestID = requestID;
+  busy.value = true; error.value = ""; results.value = undefined; streamed.value = [];
+  const controller = new AbortController(); activeSearch = controller;
   stage.value = "waiting"; elapsed.value = 0;
-  let polling = false;
-  progressTimer = setInterval(async () => {
-    elapsed.value++;
-    if (polling) return;
-    polling = true;
-    try {
-      const progress = await api(`/ai-search/progress/${requestID}`);
-      if (busy.value && activeRequestID === requestID && progress.stage in stageLabels) stage.value = progress.stage;
-    } catch { clearInterval(progressTimer); }
-    finally { polling = false; }
-  }, 1000);
+  const timer = setInterval(() => elapsed.value++, 1000);
   try {
-    const result = await post("/ai-search", { ...props.filters, query: query.value.trim(), request_id: requestID });
-    results.value = result; interpreted.value = result.filters;
-  } catch (e) { error.value = (e as Error).message; }
-  finally { clearInterval(progressTimer); activeRequestID = undefined; busy.value = false; }
+    results.value = await searchMemories({ ...props.filters, query: query.value.trim() }, controller.signal,
+      item => streamed.value.push(item), value => { if (value in stageLabels) stage.value = value; });
+    streamed.value = [];
+  } catch (e) { if (!controller.signal.aborted) error.value = (e as Error).message; }
+  finally { clearInterval(timer); activeSearch = undefined; busy.value = false; }
 }
 async function changePage(page: number) {
   if (!results.value || paging.value || busy.value || page < 1 || page > pageCount.value) return;
   pending.value = "page";
   error.value = "";
-  try { results.value = await api<SearchPage>(`/ai-search/results/${results.value.search_id}?page=${page}`); }
+  try {
+    const value = await api<SearchPage>(`/ai-search/results/${results.value.search_id}?page=${page}`);
+    results.value = { ...value, filters: interpreted.value };
+    streamed.value = [];
+  }
   catch (e) { error.value = (e as Error).message; }
   finally { pending.value = undefined; }
 }
@@ -78,17 +65,20 @@ async function continueSearch() {
   if (!current || current.next_batch == null || paging.value || busy.value) return;
   pending.value = "more";
   error.value = "";
+  const controller = new AbortController(); activeSearch = controller;
   try {
     let next = current.next_batch;
-    while (mounted) {
-      const result = await post<SearchPage>("/ai-search", { search_id: current.search_id, next_batch: next });
-      if (!mounted) return;
-      results.value = result;
+    while (!controller.signal.aborted) {
+      streamed.value = [];
+      const result = await searchMemories({ search_id: current.search_id, next_batch: next }, controller.signal,
+        item => streamed.value.push(item));
+      results.value = { ...result, filters: current.filters };
+      streamed.value = [];
       if (result.total > current.total || result.next_batch == null) break;
       next = result.next_batch;
     }
-  } catch (e) { error.value = (e as Error).message; }
-  finally { pending.value = undefined; }
+  } catch (e) { if (!controller.signal.aborted) error.value = (e as Error).message; }
+  finally { activeSearch = undefined; pending.value = undefined; }
 }
 onMounted(loadStatus);
 </script>
@@ -112,23 +102,25 @@ onMounted(loadStatus);
     <p v-if="error" role="alert" class="ai-search-error">{{ error }}</p>
     <p v-if="interpreted?.start || interpreted?.end" class="ai-search-note">{{ t("识别到的归档日期") }}：{{ interpreted?.start || '…' }} — {{ interpreted?.end || '…' }}{{ t("（含起止日）") }}</p>
     <p v-if="busy" role="status">{{ t(stageLabels[stage]) }} · {{ t("已等待") }} {{ elapsed }} {{ t("秒") }}</p>
-    <template v-else-if="results">
-      <p class="ai-search-count" role="status">{{ t("已找到 {count} 项相关回忆", {count: results.total}) }}</p>
-      <nav v-if="pageCount > 1" class="ai-search-pages" :aria-label="t('搜索结果分页')" :aria-busy="paging">
+    <template v-if="results || streamed.length">
+      <p class="ai-search-count" role="status">{{ streamed.length
+        ? t("已收到 {count} 项结果", {count: streamed.length})
+        : t("已找到 {count} 项相关回忆", {count: results?.total ?? 0}) }}</p>
+      <nav v-if="results && pageCount > 1 && !streamed.length" class="ai-search-pages" :aria-label="t('搜索结果分页')" :aria-busy="paging">
         <button class="chip" :disabled="paging || results.page === 1" @click="changePage(results.page - 1)">{{ t("上一页") }}</button>
         <span role="status">{{ t("第 {page} / {pages} 页", { page: results.page, pages: pageCount }) }}</span>
         <button class="chip" :disabled="paging || results.page === pageCount" @click="changePage(results.page + 1)">{{ t("下一页") }}</button>
       </nav>
-      <div v-if="results.items.length" class="ai-search-grid">
-        <div v-for="item in results.items" :key="item.id" class="ai-search-result">
+      <div v-if="visibleItems.length" class="ai-search-grid">
+        <div v-for="item in visibleItems" :key="item.id" class="ai-search-result">
           <MediaCard :media="item" thumbnail @open="detail = item.id" />
           <button class="text-button ai-search-open" @click="detail = item.id">{{ item.title || localDate(item.timeline_day) }} · {{ t("查看") }}</button>
           <button class="text-button ai-search-locate" @click="emit('locate', item)">{{ t("在时间线查看") }}</button>
           <p>{{ item.search_description }}</p>
         </div>
       </div>
-      <div v-else class="ai-search-empty">{{ t(results.next_batch != null ? "这批暂未找到匹配，可以继续查找。" : "没有找到相关影像，试试描述场景、物体或动作，或放宽时间线筛选。") }}</div>
-      <button v-if="results.next_batch != null && results.page >= pageCount" type="button" class="chip ai-search-more" :disabled="paging" @click="continueSearch">
+      <div v-else-if="results" class="ai-search-empty">{{ t(results.next_batch != null ? "这批暂未找到匹配，可以继续查找。" : "没有找到相关影像，试试描述场景、物体或动作，或放宽时间线筛选。") }}</div>
+      <button v-if="results && results.next_batch != null && results.page >= pageCount" type="button" class="chip ai-search-more" :disabled="paging" @click="continueSearch">
         {{ t(pending === "more" ? "正在继续查找…" : "继续查找") }}
       </button>
     </template>
