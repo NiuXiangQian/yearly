@@ -566,7 +566,8 @@ def verify_scene_matches(db, indexed, ids, scene, mode):
     records = dict(scene_review_records(db, indexed.where(Media.id.in_(ids)), mode))
     confirmed, conflicting = birthday_evidence(scene, records) if mode == "event" else (set(), set())
     matches = dict.fromkeys(confirmed, 0)
-    priority = set(ids[:STATE_REVIEW_SIZE]) & records.keys() if mode == "action" and SITUATED_STATE.search(scene) else set()
+    review_state = mode == "action" and SITUATED_STATE.search(scene) is not None
+    priority = set(ids[:STATE_REVIEW_SIZE]) & records.keys() if review_state else set()
     batches, batch, length = [], [], 0
     batch_size = 12 if mode == "event" else 24
     for mid in ids:
@@ -584,6 +585,15 @@ def verify_scene_matches(db, indexed, ids, scene, mode):
         return json.dumps(dict(scene=scene, mode=mode, records=[
             {"n": n, "description": record} for n, (_, record) in enumerate(batch, 1)
         ]), ensure_ascii=False)
+
+    def classify_action(batch, model):
+        with SessionLocal() as session:
+            result = chat(session, ACTION_CORRECTION_PROMPT, review_content(batch), ActionCorrections, model=model)
+        return {batch[item.n - 1][0]: item.relevance for item in result.corrections if 1 <= item.n <= len(batch)}
+
+    def screen_state(batch):
+        decisions = classify_action(batch, CHAT_MODEL)
+        return {mid for mid, _ in batch if decisions.get(mid) != "exclude"}
 
     def verify(batch):
         is_action = mode == "action"
@@ -609,25 +619,19 @@ def verify_scene_matches(db, indexed, ids, scene, mode):
                 accepted[mid] = 0
         return accepted
 
-    def correct_action(batch):
-        with SessionLocal() as session:
-            result = chat(session, ACTION_CORRECTION_PROMPT, review_content(batch), ActionCorrections,
-                          model=settings().ai_analysis_model)
-        changes = {}
-        for correction in result.corrections:
-            if 1 <= correction.n <= len(batch):
-                mid, _ = batch[correction.n - 1]
-                changes[mid] = correction.relevance
-        return changes
-
     if batches or priority:
         with ThreadPoolExecutor(max_workers=4) as workers:
-            for batch_matches in workers.map(verify, batches):
-                matches.update(batch_matches)
+            if review_state:
+                for candidates in workers.map(screen_state, batches):
+                    priority.update(candidates)
+            else:
+                for batch_matches in workers.map(verify, batches):
+                    matches.update(batch_matches)
             if mode == "action":
                 selected = [(mid, records[mid]) for mid in ids if mid in matches or mid in priority]
                 review_batches = (selected[start:start + 6] for start in range(0, len(selected), 6))
-                for corrections in workers.map(correct_action, review_batches):
+                model = settings().ai_analysis_model
+                for corrections in workers.map(lambda batch: classify_action(batch, model), review_batches):
                     for mid, relevance in corrections.items():
                         if relevance == "exclude":
                             matches.pop(mid, None)
