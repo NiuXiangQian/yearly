@@ -12,6 +12,7 @@ import unicodedata
 from .map_geography import administrative_place, wrap_longitude
 
 GAZETTEER = Path(__file__).with_name("data") / "map-places.sqlite3"
+MOUNTAIN_VIEWPOINT_METERS = 120_000
 
 
 def normalize_name(value):
@@ -164,8 +165,22 @@ class PlaceTerm:
         # A request for the capture site keeps the actual geographic boundary.
         return bool(self.places) and (
             require_capture or all(p.kind != "country" and distance_m(point, p.coordinate) >
-                                   (120_000 if p.kind == "mountain" else max(15_000, p.radius * 2)) for p in self.places)
+                                   (MOUNTAIN_VIEWPOINT_METERS if p.kind == "mountain" else max(15_000, p.radius * 2))
+                                   for p in self.places)
         )
+
+    def viewing_distance(self, point, location):
+        if not location.country:
+            return None
+        distances = []
+        for p in self.places:
+            if p.country != location.country[0] or p.kind not in ("mountain", "landmark"):
+                continue
+            distance = distance_m(point, p.coordinate)
+            # Smaller landmarks need much closer viewpoints if there is no exact name in the caption.
+            if distance <= (MOUNTAIN_VIEWPOINT_METERS if p.kind == "mountain" else max(2_000, p.radius * 2)):
+                distances.append(distance)
+        return min(distances, default=None)
 
     def in_text(self, value, *, caption=False):
         if not value:
@@ -176,8 +191,8 @@ class PlaceTerm:
                 for match in pattern.finditer(fragment):
                     before = fragment[max(0, match.start() - 24):match.start()]
                     after = fragment[match.end():match.end()+8]
-                    if caption and (re.search(r"(?:类似|疑似|可能|仿|像|不是|并非|resembles?|similar to)[^，,]{0,12}$", before)
-                                    or re.match(r"(?:风格|式样|般)", after)):
+                    if caption and (re.search(r"(?:类似|疑似|可能|仿|像|不是|并非|看不到|未见|resembles?|similar to)[^，,]{0,12}$", before)
+                                    or re.match(r"的?(?:风格|式样|般|图案|海报|模型)", after)):
                         continue
                     return True
         return False

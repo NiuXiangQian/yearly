@@ -367,7 +367,7 @@ def test_place_search_uses_gps_without_visual_keywords_and_excludes_similar_loca
         query = json.loads(content)["query"]
         return schema(scene="", recall_terms=[], start=None, end=None, profile_ids=[],
                       profile_mentions=[], media_type=None, location={
-                          "name": "天坛", "mention": query, "area": None, "capture": False,
+                          "name": "天坛", "mention": query, "area": None, "capture": False, "visual_description": None,
                       })
 
     stub_plan(monkeypatch, planned)
@@ -400,7 +400,7 @@ def test_named_capture_place_and_scene_both_apply(context, provider, vector_inde
     def planned(db, system, content, schema):
         return schema(scene="红色灯光的夜景", recall_terms=[], start=None, end=None, profile_ids=[],
                       profile_mentions=[], media_type=None, location={
-                          "name": "东京塔", "mention": "东京塔", "area": "日本", "capture": True,
+                          "name": "东京塔", "mention": "东京塔", "area": "日本", "capture": True, "visual_description": None,
                       })
 
     stub_plan(monkeypatch, planned)
@@ -408,6 +408,61 @@ def test_named_capture_place_and_scene_both_apply(context, provider, vector_inde
     assert [item["id"] for item in result["items"]] == [tokyo]
     assert vector_index.searches[0]["filter"] == {"must": [{"has_id": [tokyo]}]}
     assert provider[0][1]["input"] == "红色灯光的夜景"
+
+
+def test_landmark_recall_finds_distant_views_without_name_and_rechecks_evidence_on_paging(
+    context, provider, vector_index, monkeypatch,
+):
+    close = upload(context, latitude=35.3608, longitude=138.7275)["media_id"]
+    viewpoint = {"latitude": 35.508, "longitude": 138.764}
+    distant = upload(context, **viewpoint)["media_id"]
+    no_gps = upload(context)["media_id"]
+    station = upload(context, **viewpoint)["media_id"]
+    similar_abroad = upload(context, latitude=39.88, longitude=116.4)["media_id"]
+    caption = "远处一座对称的锥形山，山顶积雪沿沟壑延伸。"
+    for mid, description in (
+        (close, "几个人在山道上休息。"), (distant, caption), (no_gps, caption),
+        (station, "站台上停了一辆有雪山海报的列车。"), (similar_abroad, caption),
+    ):
+        add_index(context, mid, description)
+    sync_vectors(context)
+
+    def planned_or_reviewed(db, system, content, schema=None):
+        payload = json.loads(content)
+        if schema is ai.QueryPlan:
+            query = payload["query"]
+            return schema(scene="", recall_terms=[], start=None, end=None, profile_ids=[],
+                          profile_mentions=[], media_type=None, location={
+                              "name": "富士山", "mention": "富士山", "area": None, "capture": query.startswith("在"),
+                              "visual_description": "对称锥形山体，山顶积雪",
+                          })
+        assert schema is ai.LandmarkMatches
+        candidates = {row["media_id"]: row for row in payload["candidates"]}
+        assert set(candidates) == {distant, no_gps, station}
+        assert candidates[no_gps]["distance_km"] is None and candidates[distant]["distance_km"] > 10
+        return schema(matches=[
+            {"media_id": distant, "evidence": "对称的锥形山"},
+            {"media_id": no_gps, "evidence": "山顶积雪沿沟壑延伸"},
+            {"media_id": station, "evidence": "画面拍到富士山"},  # This fabricated evidence is absent.
+            {"media_id": similar_abroad, "evidence": "对称的锥形山"},
+        ])
+
+    monkeypatch.setattr(ai, "chat", planned_or_reviewed)
+    result = complete_search(context.client.post("/api/ai-search", json={"query": "富士山"}))
+    assert [item["id"] for item in result["items"]] == [close, no_gps, distant]
+    assert {mid for mid in vector_index.searches[0]["filter"]["must"][0]["has_id"]} == {distant, no_gps, station}
+
+    with context.db() as db:
+        db.get(MediaSearchIndex, no_gps).description = "远处是海。"
+        moved = db.get(Media, distant)
+        moved.latitude, moved.longitude = 39.88, 116.4
+        db.commit()
+    page = context.client.get(f"/api/ai-search/results/{result['search_id']}?page=1").json()
+    assert [item["id"] for item in page["items"]] == [close]
+
+    capture = complete_search(context.client.post("/api/ai-search", json={"query": "在富士山拍的照片"}))
+    assert [item["id"] for item in capture["items"]] == [close]
+    assert len(vector_index.searches) == 1
 
 
 def test_unlimited_results_page_in_stable_order_with_current_visibility(context, provider):
