@@ -426,7 +426,8 @@ def test_landmark_recall_finds_distant_views_without_name_and_rechecks_evidence_
     station = upload(context, **viewpoint)["media_id"]
     hills = upload(context, **viewpoint)["media_id"]
     similar_abroad = upload(context, latitude=39.88, longitude=116.4)["media_id"]
-    filmed = upload(context, media_type="video", files=[file_payload(name="clip.mov")], **viewpoint)["media_id"]
+    filmed = upload(context, media_type="video", files=[file_payload(name="clip.mov")], taken="2025-06-06T10:00:00",
+                    **viewpoint)["media_id"]
     caption = "远处一座对称的锥形山，山顶积雪沿沟壑延伸。"
     # The unlocated image falls just below the general similarity threshold.
     weak_embedding = [0.42, (1 - 0.42**2)**0.5] + [0] * (ai.DIMENSIONS - 2)
@@ -444,7 +445,7 @@ def test_landmark_recall_finds_distant_views_without_name_and_rechecks_evidence_
         on_mountain = query == "在富士山拍的照片"
         date = "2025-06-06" if "2025年" in query else None
         return schema(scene="", recall_terms=[], start=date, end=date, profile_ids=[],
-                      profile_mentions=[], media_type=None, conditions=[], verify_scene=None,
+                      profile_mentions=[], media_type="photo" if date else None, conditions=[], verify_scene=None,
                       camera_location={"name": "富士山", "mention": "富士山"} if on_mountain else None,
                       location=None if on_mountain else {
                           "name": "富士山", "mention": "富士山", "area": None,
@@ -462,7 +463,7 @@ def test_landmark_recall_finds_distant_views_without_name_and_rechecks_evidence_
         ("拍到富士山的照片", [close, distant, no_gps]),
         ("在北京拍到富士山", []),
         ("在日本拍到富士山", [close, filmed, distant]),
-        ("2025年6月6日的富士山", [distant]),
+        ("2025年6月6日的富士山", [filmed, distant]),
     ):
         page = complete_search(context.client.post("/api/ai-search", json={"query": query}))
         assert [item["id"] for item in page["items"]] == expected
@@ -558,7 +559,9 @@ def test_compound_scenes_verify_description_evidence_and_keep_semantic_recall(co
                 {"n": 2, "description": "画面：" + visible_caption},
             ]
             checks.append(descriptions)
-            return schema(matches=[{"n": 1, "evidence": ["跑向镜头", "草地上"]},
+            if system.startswith("逐条复核"):
+                return schema(matches=[{"n": 2, "evidence": ["幼犬四爪离地", "一片青草"]}])
+            return schema(matches=[{"n": 1, "evidence": ["狗坐在", "草地上"]},
                                    {"n": 2, "evidence": ["幼犬四爪离地", "一片青草"]}])
         return original(db, system, content, schema)
 
@@ -566,12 +569,12 @@ def test_compound_scenes_verify_description_evidence_and_keep_semantic_recall(co
     act(context, "viewer")
     result = complete_search(context.client.post("/api/ai-search", json={"query": "一只狗在草地上奔跑"}))
     assert [item["id"] for item in result["items"]] == [running]
-    assert len(checks) == 1
+    assert len(checks) == 2
     with context.db() as db:
         db.get(MediaSearchIndex, running).description = "幼犬在草地上趴着。"
         db.commit()
     assert context.client.get(f"/api/ai-search/results/{result['search_id']}?page=1").json()["items"] == []
-    assert len(checks) == 1
+    assert len(checks) == 2
 
 
 def test_unlimited_results_page_in_stable_order_with_current_visibility(context, provider):
