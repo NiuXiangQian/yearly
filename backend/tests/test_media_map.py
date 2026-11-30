@@ -165,3 +165,26 @@ def test_map_stacks_use_visible_originals_and_anchor_to_a_real_photo(context, mo
     result = client.get("/api/media/map", params={**area, "include_covers": True})
     assert len(result.json()["groups"]) == 3
     assert all("covers" not in group for group in result.json()["groups"])
+
+
+def test_dense_street_map_keeps_preview_covers(context):
+    with context.db() as db:
+        for index in range(30):
+            latitude = 39.85 + (index // 5) * 0.002
+            longitude = 116.43 + (index % 5) * 0.002
+            media_id = add_media(db, f"街区照片{index}", latitude, longitude)
+            db.add(MediaFile(
+                media_id=media_id, file_role="original", oss_bucket="fixture",
+                oss_object_key=f"fixture/{media_id}", original_filename="photo.jpg",
+                mime_type="image/jpeg", file_size=10, sha256="0" * 64, crc64="0", upload_status="complete",
+            ))
+        db.commit()
+
+    area = {"south": 39.849, "north": 39.861, "west": 116.429, "east": 116.44}
+    response = context.client.get("/api/media/map", params={**area, "include_covers": True})
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["level"] == "local"
+    assert result["located_total"] == len(result["groups"]) == 30
+    assert all(len(group["covers"]) == 1 for group in result["groups"][:24])
+    assert all("covers" not in group for group in result["groups"][24:])

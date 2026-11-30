@@ -20,10 +20,11 @@ struct NativeCaptureLocation: Identifiable {
 
 struct NativeCaptureMap: View {
     let location: NativeCaptureLocation
+    @State private var projection: NativeMapProjection?
 
     var body: some View {
         VStack(spacing: 0) {
-            CapturePinMap(location: location)
+            CapturePinMap(location: location, projection: projection)
             VStack(alignment: .leading, spacing: 5) {
                 if let name = location.name { Text(name).font(.headline) }
                 Text(location.coordinate.latitude.formatted(.number.precision(.fractionLength(5))) + ", " +
@@ -38,79 +39,36 @@ struct NativeCaptureMap: View {
             .background(NativeTheme.background)
         }
         .navigationTitle("拍摄位置").navigationBarTitleDisplayMode(.inline)
+        .task { projection = await NativeMapProjectionResolver.shared.resolve() }
     }
 }
 
 private struct CapturePinMap: UIViewRepresentable {
     let location: NativeCaptureLocation
+    let projection: NativeMapProjection?
 
     func makeUIView(context: Context) -> MKMapView {
-        let map = MKMapView()
-        let pin = MKPointAnnotation()
-        pin.title = "拍摄位置"
-        pin.coordinate = location.coordinate
-        map.addAnnotation(pin)
-        map.setRegion(MKCoordinateRegion(center: location.coordinate, latitudinalMeters: 1_200,
-                                         longitudinalMeters: 1_200), animated: false)
-        return map
+        MKMapView()
     }
 
-    func updateUIView(_ map: MKMapView, context: Context) {}
+    func updateUIView(_ map: MKMapView, context: Context) {
+        guard let projection else { return }
+        let point = projection.mapCoordinate(for: location.coordinate)
+        if let pin = map.annotations.first as? MKPointAnnotation {
+            guard pin.coordinate.latitude != point.latitude || pin.coordinate.longitude != point.longitude else { return }
+            pin.coordinate = point
+        } else {
+            let pin = MKPointAnnotation()
+            pin.title = "拍摄位置"
+            pin.coordinate = point
+            map.addAnnotation(pin)
+        }
+        map.setRegion(MKCoordinateRegion(center: point, latitudinalMeters: 1_200, longitudinalMeters: 1_200),
+                      animated: false)
+    }
 }
 
 private enum NativeMapLevel: String, Decodable, Hashable { case country, region, local }
-
-private struct NativeMapBounds: Decodable, Hashable {
-    let south: Double
-    let west: Double
-    let north: Double
-    let east: Double
-
-    static let world = Self(south: -85, west: -180, north: 85, east: 180)
-
-    private static func longitude(_ value: Double) -> Double {
-        let wrapped = (value + 180).truncatingRemainder(dividingBy: 360)
-        return (wrapped < 0 ? wrapped + 360 : wrapped) - 180
-    }
-
-    init(south: Double, west: Double, north: Double, east: Double) {
-        self.south = south
-        self.west = west
-        self.north = north
-        self.east = east
-    }
-
-    init?(visibleRect rect: MKMapRect) {
-        let worldWidth = MKMapSize.world.width
-        guard !rect.isNull, !rect.isEmpty, rect.width.isFinite, rect.height.isFinite else { return nil }
-        north = MKMapPoint(x: 0, y: max(0, rect.minY)).coordinate.latitude
-        south = MKMapPoint(x: 0, y: min(worldWidth, rect.maxY)).coordinate.latitude
-        if rect.width >= worldWidth {
-            west = -180
-            east = 180
-        } else {
-            west = Self.longitude(rect.minX / worldWidth * 360 - 180)
-            east = Self.longitude(rect.maxX / worldWidth * 360 - 180)
-        }
-        guard south < north else { return nil }
-    }
-
-    var longitudeSpan: Double { east >= west ? east - west : east - west + 360 }
-
-    func cameraRegion(padded: Bool) -> MKCoordinateRegion {
-        let latitude = min(85, max(-85, (south + north) / 2))
-        return MKCoordinateRegion(
-            center: CLLocationCoordinate2D(latitude: latitude, longitude: Self.longitude(west + longitudeSpan / 2)),
-            span: MKCoordinateSpan(latitudeDelta: min(170, max(0.008, (north - south) * (padded ? 1.27 : 1))),
-                                  longitudeDelta: min(360, max(0.008, longitudeSpan * (padded ? 1.34 : 1))))
-        )
-    }
-
-    var query: [URLQueryItem] {
-        [URLQueryItem(name: "south", value: String(south)), URLQueryItem(name: "west", value: String(west)),
-         URLQueryItem(name: "north", value: String(north)), URLQueryItem(name: "east", value: String(east))]
-    }
-}
 
 private struct NativeMapCover: Decodable, Hashable {
     let media_id: Int
@@ -168,11 +126,53 @@ private struct NativeMapViewport: Hashable {
     }
 }
 
-private struct NativeMapCamera: Equatable {
+private struct NativeMapCamera {
+    private enum Target {
+        case bounds(NativeMapBounds, padded: Bool)
+        case userLocation(CLLocationCoordinate2D)
+    }
+
     let id = UUID()
-    let bounds: NativeMapBounds
     let reportLevel: NativeMapLevel?
-    var padded = true
+    private let target: Target
+
+    init(bounds: NativeMapBounds, reportLevel: NativeMapLevel?, padded: Bool = true) {
+        target = .bounds(bounds, padded: padded)
+        self.reportLevel = reportLevel
+    }
+
+    init(userLocation: CLLocationCoordinate2D) {
+        target = .userLocation(userLocation)
+        reportLevel = .local
+    }
+
+    func region(using projection: NativeMapProjection) -> MKCoordinateRegion {
+        switch target {
+        case let .bounds(bounds, padded):
+            return bounds.cameraRegion(padded: padded, projection: projection)
+        case let .userLocation(coordinate):
+            return MKCoordinateRegion(center: coordinate, latitudinalMeters: 1_200, longitudinalMeters: 1_200)
+        }
+    }
+}
+
+private enum NativeMapLocationFailure: String, Identifiable {
+    case denied, restricted, unavailable
+
+    var id: Self { self }
+
+    var message: String {
+        switch self {
+        case .denied: return "在系统设置中允许「使用 App 期间」访问位置。"
+        case .restricted: return "这台设备限制了位置访问。"
+        case .unavailable: return "暂时无法获取当前位置，请稍后再试。"
+        }
+    }
+}
+
+private enum NativeMapLocationResult {
+    case located(CLLocationCoordinate2D)
+    case failed(NativeMapLocationFailure)
 }
 
 private enum NativeMapPanel: Hashable { case places, media }
@@ -304,6 +304,9 @@ struct NativePhotoMap: View {
     @State private var viewport: NativeMapViewport?
     @State private var selectedGroup: NativeMapSelection?
     @State private var camera: NativeMapCamera?
+    @State private var projection: NativeMapProjection?
+    @State private var locationRequest: UUID?
+    @State private var locationFailure: NativeMapLocationFailure?
     @State private var trail: [NativeMapViewport?] = []
     @State private var panel: NativeMapPanel = .places
     @State private var showingFilter = false
@@ -314,6 +317,7 @@ struct NativePhotoMap: View {
     @State private var pendingPreview: NativeMapPreviewRequest?
     @State private var revision = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openURL) private var openURL
 
     init(timeline: NativeTimelineStore, onMediaChanged: @escaping () -> Void) {
         let draft = NativeTimelineStore(session: timeline.session)
@@ -395,11 +399,15 @@ struct NativePhotoMap: View {
             }
         }
         .nativeSheet(isPresented: $showingFilter) { NativeTimelineFilters(store: filters) }
+        .alert(item: $locationFailure, content: locationAlert)
+        .task { projection = await NativeMapProjectionResolver.shared.resolve() }
         .task { await filters.loadProfiles(); await filters.loadUploaders() }
         .task(id: summaryRequest) {
             let request = summaryRequest
             let overview = viewport == nil
-            if let summary = await results.loadMap(request, debounce: !overview), request == summaryRequest, overview {
+            let previousCamera = camera?.id
+            if let summary = await results.loadMap(request, debounce: !overview),
+               request == summaryRequest, overview, camera?.id == previousCamera {
                 camera = NativeMapCamera(bounds: summary.bounds ?? .world, reportLevel: nil)
             }
         }
@@ -436,27 +444,48 @@ struct NativePhotoMap: View {
 
     private var map: some View {
         NativeMapCanvas(session: results.session, groups: summary?.groups ?? [], selectedID: selectedGroup?.group.id,
-                        camera: camera, onSelect: selectMarker, onExplore: exploreMap) { bounds, level in
+                        camera: camera, projection: projection, locationRequest: locationRequest,
+                        onLocationResult: finishLocation, onSelect: selectMarker, onExplore: exploreMap) { bounds, level in
             let next = NativeMapViewport(bounds: bounds, level: level)
             guard viewport != next else { return }
             viewport = next
             if level == nil && panel == .places { selectedGroup = nil }
         }
         .overlay(alignment: .topTrailing) {
-            HStack(spacing: 8) {
-                if !trail.isEmpty {
-                    Button("返回上一级", action: goBack)
-                        .buttonStyle(NativeActionStyle(compact: true))
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 11))
+            VStack(alignment: .trailing, spacing: 8) {
+                HStack(spacing: 8) {
+                    if !trail.isEmpty {
+                        Button("返回上一级", action: goBack)
+                            .buttonStyle(NativeActionStyle(compact: true))
+                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 11))
+                    }
+                    if viewport != nil || !trail.isEmpty {
+                        Button("显示全部", action: showOverview).buttonStyle(NativeActionStyle(compact: true))
+                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 11))
+                    }
                 }
-                if viewport != nil || !trail.isEmpty {
-                    Button("显示全部", action: showOverview).buttonStyle(NativeActionStyle(compact: true))
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 11))
+                Button { locationRequest = UUID() } label: {
+                    ZStack {
+                        if locationRequest == nil {
+                            Image(systemName: "location").font(.system(size: 19, weight: .semibold))
+                        } else {
+                            ProgressView().controlSize(.small)
+                        }
+                    }
+                    .frame(width: 44, height: 44)
+                    .foregroundStyle(NativeTheme.accent)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 11))
+                    .contentShape(RoundedRectangle(cornerRadius: 11))
                 }
+                .buttonStyle(.plain)
+                .disabled(locationRequest != nil)
+                .accessibilityLabel(locationRequest == nil ? "当前位置" : "正在获取当前位置")
+                .accessibilityHint("将地图移到你所在的位置")
+                .accessibilityIdentifier("photo-map-user-location")
             }.padding(12)
         }
         .overlay(alignment: .topLeading) {
-            if results.mapLoading || pendingPreview != nil {
+            if projection == nil || results.mapLoading || pendingPreview != nil {
                 ProgressView().padding(12).background(.regularMaterial, in: Circle())
                     .accessibilityLabel(pendingPreview == nil ? "正在读取地图地点" : "正在打开影像").padding(12)
             }
@@ -469,6 +498,32 @@ struct NativePhotoMap: View {
                 }.padding(8).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12)).padding(12)
             }
         }
+    }
+
+    private func finishLocation(_ result: NativeMapLocationResult) {
+        locationRequest = nil
+        switch result {
+        case .located(let coordinate):
+            pendingPreview = nil
+            selectedGroup = nil
+            showingUnlocated = false
+            panel = .places
+            setTray(.compact)
+            camera = NativeMapCamera(userLocation: coordinate)
+        case .failed(let failure):
+            locationFailure = failure
+        }
+    }
+
+    private func locationAlert(_ failure: NativeMapLocationFailure) -> Alert {
+        let title = Text("当前位置")
+        let message = Text(failure.message)
+        guard failure == .denied else {
+            return Alert(title: title, message: message, dismissButton: .default(Text("好")))
+        }
+        return Alert(title: title, message: message, primaryButton: .default(Text("打开设置")) {
+            if let settings = URL(string: UIApplication.openSettingsURLString) { openURL(settings) }
+        }, secondaryButton: .cancel(Text("取消")))
     }
 
     private func trayExtent(size: CGSize, wide: Bool) -> CGFloat {
@@ -880,11 +935,14 @@ private struct NativeMapMediaPreview: View {
 
 private final class NativeMapAnnotation: NSObject, MKAnnotation {
     let group: NativeMapGroup
-    var coordinate: CLLocationCoordinate2D { group.coordinate }
+    let coordinate: CLLocationCoordinate2D
     var title: String? { group.title }
     var subtitle: String? { "\(group.count) 项影像" }
 
-    init(group: NativeMapGroup) { self.group = group }
+    init(group: NativeMapGroup, coordinate: CLLocationCoordinate2D) {
+        self.group = group
+        self.coordinate = coordinate
+    }
 }
 
 private final class NativeMapPhotoAnnotationView: MKAnnotationView {
@@ -976,6 +1034,9 @@ private struct NativeMapCanvas: UIViewRepresentable {
     let groups: [NativeMapGroup]
     let selectedID: String?
     let camera: NativeMapCamera?
+    let projection: NativeMapProjection?
+    let locationRequest: UUID?
+    let onLocationResult: (NativeMapLocationResult) -> Void
     let onSelect: (NativeMapGroup) -> Void
     let onExplore: () -> Void
     let onMove: (NativeMapBounds, NativeMapLevel?) -> Void
@@ -991,6 +1052,7 @@ private struct NativeMapCanvas: UIViewRepresentable {
         view.showsCompass = false
         view.register(MKMarkerAnnotationView.self, forAnnotationViewWithReuseIdentifier: "media-count")
         view.register(NativeMapPhotoAnnotationView.self, forAnnotationViewWithReuseIdentifier: "media-cover")
+        context.coordinator.attach(to: view)
         return view
     }
 
@@ -999,16 +1061,27 @@ private struct NativeMapCanvas: UIViewRepresentable {
         coordinator.onSelect = onSelect
         coordinator.onExplore = onExplore
         coordinator.onMove = onMove
+        coordinator.onLocationResult = onLocationResult
+        guard let projection else { return }
+        let projectionChanged = coordinator.projection != projection
+        coordinator.projection = projection
         coordinator.updateSelection(selectedID, in: view)
         coordinator.updateGroups(groups, in: view)
-        if let camera, coordinator.cameraID != camera.id { coordinator.move(camera, in: view) }
+        if let camera, projectionChanged || coordinator.cameraID != camera.id { coordinator.move(camera, in: view) }
+        if let locationRequest { coordinator.locate(with: locationRequest) }
     }
 
-    final class Coordinator: NSObject, MKMapViewDelegate {
+    static func dismantleUIView(_ view: MKMapView, coordinator: Coordinator) {
+        coordinator.detach()
+    }
+
+    final class Coordinator: NSObject, MKMapViewDelegate, CLLocationManagerDelegate {
         let session: NativeSession
         var onSelect: ((NativeMapGroup) -> Void)?
         var onExplore: (() -> Void)?
         var onMove: ((NativeMapBounds, NativeMapLevel?) -> Void)?
+        var onLocationResult: ((NativeMapLocationResult) -> Void)?
+        var projection = NativeMapProjection.wgs84
         var cameraID: UUID?
         private var changingCamera = false
         private var ready = false
@@ -1018,8 +1091,98 @@ private struct NativeMapCanvas: UIViewRepresentable {
         private var annotations: [String: NativeMapAnnotation] = [:]
         private var selectedID: String?
         private var photoAnnotations: [NativeMapAnnotation] = []
+        private let locationManager = CLLocationManager()
+        private weak var mapView: MKMapView?
+        private var lastLocationRequest: UUID?
+        private var waitingForLocation = false
+        private var locationTimeout: Task<Void, Never>?
 
         init(session: NativeSession) { self.session = session }
+
+        func attach(to mapView: MKMapView) {
+            self.mapView = mapView
+            locationManager.delegate = self
+            updateLocationAuthorization()
+        }
+
+        func detach() {
+            locationTimeout?.cancel()
+            viewportReport?.cancel()
+            locationManager.delegate = nil
+            mapView?.delegate = nil
+            mapView?.showsUserLocation = false
+            mapView = nil
+        }
+
+        func locate(with request: UUID) {
+            guard lastLocationRequest != request else { return }
+            lastLocationRequest = request
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.mapView != nil else { return }
+                self.waitingForLocation = true
+                if self.locationManager.authorizationStatus == .notDetermined {
+                    self.locationManager.requestWhenInUseAuthorization()
+                }
+                self.updateLocationAuthorization()
+            }
+        }
+
+        func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+            updateLocationAuthorization()
+        }
+
+        private func updateLocationAuthorization() {
+            guard let mapView else { return }
+            switch locationManager.authorizationStatus {
+            case .authorizedAlways, .authorizedWhenInUse:
+                mapView.showsUserLocation = true
+                guard waitingForLocation else { return }
+                useLocation(mapView.userLocation)
+                guard waitingForLocation, locationTimeout == nil else { return }
+                locationTimeout = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 12_000_000_000)
+                    guard !Task.isCancelled else { return }
+                    self?.finishLocation(.failed(.unavailable))
+                }
+            case .denied:
+                mapView.showsUserLocation = false
+                finishLocation(.failed(.denied))
+            case .restricted:
+                mapView.showsUserLocation = false
+                finishLocation(.failed(.restricted))
+            case .notDetermined:
+                break
+            @unknown default:
+                finishLocation(.failed(.unavailable))
+            }
+        }
+
+        private func useLocation(_ user: MKUserLocation) {
+            guard waitingForLocation, let fix = user.location, fix.horizontalAccuracy >= 0,
+                  abs(fix.timestamp.timeIntervalSinceNow) < 60, CLLocationCoordinate2DIsValid(user.coordinate) else { return }
+            // Use the map's user annotation directly, in the same space as the blue dot.
+            finishLocation(.located(user.coordinate))
+        }
+
+        private func finishLocation(_ result: NativeMapLocationResult) {
+            guard waitingForLocation else { return }
+            waitingForLocation = false
+            locationTimeout?.cancel()
+            locationTimeout = nil
+            onLocationResult?(result)
+        }
+
+        func mapView(_ mapView: MKMapView, didUpdate userLocation: MKUserLocation) {
+            useLocation(userLocation)
+        }
+
+        func mapView(_ mapView: MKMapView, didFailToLocateUserWithError error: any Error) {
+            switch (error as? CLError)?.code {
+            case .denied: updateLocationAuthorization()
+            case .locationUnknown: break
+            default: finishLocation(.failed(.unavailable))
+            }
+        }
 
         func updateSelection(_ id: String?, in view: MKMapView) {
             guard selectedID != id else { return }
@@ -1036,9 +1199,12 @@ private struct NativeMapCanvas: UIViewRepresentable {
             for id in annotations.keys.filter({ !active.contains($0) }) {
                 if let old = annotations.removeValue(forKey: id) { view.removeAnnotation(old) }
             }
-            for group in groups where annotations[group.id]?.group != group {
+            for group in groups {
+                let point = projection.mapCoordinate(for: group.coordinate)
+                if let existing = annotations[group.id], existing.group == group,
+                   existing.coordinate.latitude == point.latitude, existing.coordinate.longitude == point.longitude { continue }
                 if let old = annotations[group.id] { view.removeAnnotation(old) }
-                let annotation = NativeMapAnnotation(group: group)
+                let annotation = NativeMapAnnotation(group: group, coordinate: point)
                 annotations[group.id] = annotation
                 view.addAnnotation(annotation)
             }
@@ -1058,11 +1224,11 @@ private struct NativeMapCanvas: UIViewRepresentable {
             viewportReport?.cancel()
             DispatchQueue.main.async { [weak self, weak view] in
                 guard let self, let view, self.cameraID == camera.id else { return }
-                view.setRegion(camera.bounds.cameraRegion(padded: camera.padded), animated: false)
+                view.setRegion(camera.region(using: self.projection), animated: false)
                 DispatchQueue.main.async { [weak self, weak view] in
                     guard let self, let view, self.cameraID == camera.id else { return }
                     if let level = camera.reportLevel, let bounds = NativeMapBounds(visibleRect: view.visibleMapRect) {
-                        self.onMove?(bounds, level)
+                        self.onMove?(bounds.gpsBounds(using: self.projection), level)
                     }
                     self.reportedSize = view.bounds.size
                     self.changingCamera = false
@@ -1091,7 +1257,7 @@ private struct NativeMapCanvas: UIViewRepresentable {
                 try? await Task.sleep(nanoseconds: 250_000_000)
                 guard !Task.isCancelled, let self, let mapView,
                       let bounds = NativeMapBounds(visibleRect: mapView.visibleMapRect) else { return }
-                self.onMove?(bounds, nil)
+                self.onMove?(bounds.gpsBounds(using: self.projection), nil)
             }
         }
 

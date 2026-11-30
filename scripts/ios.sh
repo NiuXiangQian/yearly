@@ -39,6 +39,9 @@ verify() {
   swiftc -frontend -parse "$IOS_ROOT"/Yearly/*.swift "$IOS_ROOT"/YearlyShare/*.swift
   swiftc "$IOS_ROOT/Yearly/SiteOrigin.swift" "$IOS_ROOT/Tests/main.swift" -o "$BUILD_ROOT/policy-tests"
   "$BUILD_ROOT/policy-tests"
+  cp "$IOS_ROOT/Yearly/MainlandMapBoundary.json" "$BUILD_ROOT/"
+  swiftc "$IOS_ROOT/Yearly/NativeMapProjection.swift" "$IOS_ROOT/Tests/NativeMapProjectionTests.swift" -o "$BUILD_ROOT/map-projection-tests"
+  "$BUILD_ROOT/map-projection-tests"
   swiftc -typecheck "$IOS_ROOT/Yearly/UploadCore.swift" "$IOS_ROOT/Yearly/SiteOrigin.swift" \
     "$IOS_ROOT/Yearly/UploadAPI.swift" "$IOS_ROOT/Yearly/OriginalMetadata.swift" \
     "$IOS_ROOT/Yearly/PhotoOriginals.swift" "$IOS_ROOT/Yearly/UploadQueue.swift" "$IOS_ROOT/Yearly/NativeSession.swift" "$IOS_ROOT/Yearly/SharedPhotoImport.swift"

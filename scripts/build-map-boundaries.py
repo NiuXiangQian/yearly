@@ -62,13 +62,19 @@ def main():
     parser.add_argument("countries", type=Path)
     parser.add_argument("regions", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--ios-mainland", type=Path, help="Write the mainland polygons for iOS map projection")
     args = parser.parse_args()
     args.output.parent.mkdir(parents=True, exist_ok=True)
+    mainland = []
     with args.output.open("wb") as output, gzip.GzipFile(filename="", fileobj=output, mode="wb", mtime=0) as compressed:
         for level, source in [("country", args.countries), ("region", args.regions)]:
             for code, name, rings in encode(source, level == "region"):
                 encoded = json.dumps([level, code, name, rings], ensure_ascii=False, separators=(",", ":"))
                 compressed.write((encoded + "\n").encode())
+                if args.ios_mainland and level == "country" and code == "CHN":
+                    mainland.append(json.dumps(rings, separators=(",", ":")))
+    if args.ios_mainland:
+        args.ios_mainland.write_text("[\n" + ",\n".join(mainland) + "\n]\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

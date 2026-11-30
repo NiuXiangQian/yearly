@@ -64,13 +64,15 @@ GPS 经纬度优先从 EXIF 或 QuickTime ISO6709 获取。iOS 可使用同一�
 
 ## iOS 照片地图
 
-在时间线点「地图」。首次打开按可见影像的经纬度取景。跨国时按国家或地区聚合，跨省时按省、州等一级行政区聚合，拉近后按地理范围聚合。地图下方默认显示「地点」列表。拖动或缩放地图时，影像面板收到底部；上滑面板或点「查看地点／影像」可展开。聚合标记落在组内实际拍摄坐标上。点位较少时，每个标记最多显示三张缩略图，点击后可全屏左右滑动浏览整组并继续加载后续影像。仅显示数量的标记打开地点影像列表。可点「放大看地点」继续缩小范围，再用「返回上一级」回到上一层，或点「显示全部」恢复总览。影像可以展开浏览，下滑自动加载更多，打开单张后可在已加载影像中左右切换。筛选沿用人物、宠物、上传人、类型及归档日期，地图内调整筛选时保留时间线的设置。手机定位权限不参与此流程。
+在时间线点「地图」。首次打开按可见影像的经纬度取景。跨国时按国家或地区聚合，跨省时按省、州等一级行政区聚合，拉近后按地理范围聚合。地图下方默认显示「地点」列表。拖动或缩放地图时，影像面板收到底部；上滑面板或点「查看地点／影像」可展开。聚合标记落在组内实际拍摄坐标上。街区视图最多为 24 个标记显示缩略图，每个标记最多显示三张，点击后可全屏左右滑动浏览整组并继续加载后续影像。仅显示数量的标记打开地点影像列表。可点「放大看地点」继续缩小范围，再用「返回上一级」回到上一层，或点「显示全部」恢复总览。影像可以展开浏览，下滑自动加载更多，打开单张后可在已加载影像中左右切换。筛选沿用人物、宠物、上传人、类型及归档日期，地图内调整筛选时保留时间线的设置。
+
+点右上角的「当前位置」可跳到附近。首次使用时可以授权 App 在使用期间访问位置，授权后蓝点标出当前所在的位置。浏览照片地图使用影像的拍摄坐标。
 
 地图读现有媒体记录上的经纬度，手动修改或清除坐标后会重新加载结果。坐标不完整的影像可以从「无坐标」打开，原有地点名称仍会显示。实况照片作为一项。回收站、头像、未完成上传和账号不可见的影像不参与列表、数量或聚合。
 
-打开单张影像后，在「影像操作」或「影像信息」点「查看拍摄位置」，地图直接标出这张影像存储的坐标。详情接口的 `capture_location` 是离线计算的地点文字，附近地标只表示与其接近。缺少坐标时影像信息会显示「暂无拍摄坐标」。
+打开单张影像后，在「影像操作」或「影像信息」点「查看拍摄位置」，地图标出这张影像的拍摄坐标。使用 GCJ‑02 底图时，iOS 将大陆拍摄坐标和地图取景转到对应底图坐标，再将可见范围换算成 WGS‑84 查询。详情接口的 `capture_location` 是离线计算的地点文字，附近地标只表示与其接近。缺少坐标时影像信息会显示「暂无拍摄坐标」。
 
-iOS 通过 MapKit 加载底图。服务端用随版本部署的 Natural Earth 5.1.2 国家和一级行政区边界进行离线归类。边界经过简化，归属适用于相册浏览。未匹配到行政区的坐标仍显示在地理聚合里。可用原项目的 [Natural Earth 数据与条款](https://www.naturalearthdata.com/about/terms-of-use/)，以版本 [v5.1.2](https://github.com/nvkelso/natural-earth-vector/tree/v5.1.2/geojson) 的 `ne_10m_admin_0_countries.geojson` 与 `ne_10m_admin_1_states_provinces.geojson` 运行 `python3 scripts/build-map-boundaries.py <countries> <regions> backend/app/data/map-boundaries.jsonl.gz` 更新内置数据。部署照片地图时，先部署含数据文件的服务端，再更新 iOS app。
+iOS 通过 MapKit 加载底图。服务端用随版本部署的 Natural Earth 5.1.2 国家和一级行政区边界进行离线归类。边界经过简化，归属适用于相册浏览。未匹配到行政区的坐标仍显示在地理聚合里。使用 `ne_10m_admin_0_countries.geojson` 和 `ne_10m_admin_1_states_provinces.geojson` 运行 `python3 scripts/build-map-boundaries.py <countries> <regions> backend/app/data/map-boundaries.jsonl.gz --ios-mainland ios/Yearly/MainlandMapBoundary.json` 可同时更新服务端和 iOS 的内置边界。部署照片地图时，先更新服务端，再更新 iOS App。[Natural Earth 数据](https://github.com/nvkelso/natural-earth-vector/tree/v5.1.2/geojson) · [使用条款](https://www.naturalearthdata.com/about/terms-of-use/)
 
 地标名称来自 Natural Earth 5.1.2 城市数据、Wikidata 世界遗产坐标和 Audiala Places 2026-09-28。服务端在本地查经纬度，覆盖范围取决于数据集。Audiala Places 按 CC BY 4.0 提供，Yearly 保留其中适合相册搜索的地点和中、英、日名称，并为各类地标配置附近距离。 [Data by Audiala](https://audiala.com) · [输入文件与许可证](https://github.com/audiala/open-data/tree/642436da66ccd372c858adc863aea49ca85b0999) · [Wikidata 数据许可](https://www.wikidata.org/wiki/Wikidata:Licensing)
 
@@ -88,7 +90,7 @@ SELECT ?item ?coord ?zh ?en WHERE {
 python3 scripts/build-map-places.py <countries> <cities> <landmark-csv> <heritage-tsv> map-places.sqlite3
 ```
 
-- `GET /api/media/map` 返回聚合层级、点位、数量和取景范围。初始请求覆盖全部匹配影像，带 `south`、`west`、`north`、`east` 时仅查询地图范围。可选的 `include_covers=true` 为最多 8 个点位的视野返回 `covers`，每个点位最多带 3 项可见且有已完成原件的影像。西边界大于东边界表示跨越 180° 经线。
+- `GET /api/media/map` 返回聚合层级、点位、数量和取景范围。初始请求覆盖全部匹配影像，带 `south`、`west`、`north`、`east` 时按 WGS‑84 查询地图范围。带 `include_covers=true` 时，`local` 层级为前 24 个点位返回 `covers`，其它层级在最多 8 个点位时返回。每个点位最多带 3 项可见且有已完成原件的影像。西边界大于东边界表示跨越 180° 经线。
 - `GET /api/media/map/items` 按页返回对应范围、聚合或无坐标列表的影像。聚合选择带 `level`、`group` 和原范围。两个接口共用现有可见性规则与归档日期筛选，`start` 含当天，`end` 为排他上界。
 
 ## 视频解析与时间可信度

@@ -21,6 +21,7 @@ router = APIRouter(prefix="/api/media/map")
 MapLevel = Literal["country", "region", "local"]
 MediaType = Literal["photo", "video", "live_photo"]
 MAX_COVER_GROUPS = 8
+MAX_LOCAL_COVER_GROUPS = 24
 MAX_COVER_MEDIA = 3
 
 LOCATED = and_(
@@ -214,8 +215,11 @@ def map_summary(filters: Annotated[MapFilters, Query()], db=Depends(get_db), use
     if window is None or filters.include_unlocated:
         unlocated = db.scalar(filters.media(select(func.count()).select_from(Media), user).where(not_(LOCATED)))
     groups = group_annotations(rows, level, span)
-    if filters.include_covers and len(groups) <= MAX_COVER_GROUPS:
-        add_covers(db, filters, user, groups)
+    if filters.include_covers:
+        if level == "local":
+            add_covers(db, filters, user, groups[:MAX_LOCAL_COVER_GROUPS])
+        elif len(groups) <= MAX_COVER_GROUPS:
+            add_covers(db, filters, user, groups)
     for group in groups:
         group.pop("cover_coordinates")
     return {
