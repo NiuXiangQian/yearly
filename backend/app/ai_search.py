@@ -56,6 +56,7 @@ LIVE_MOTION_FRAMES = 7
 LIVE_MOTION_BATCH = 12
 LIVE_MOTION_RETRY_SECONDS = 60
 STATE_REVIEW_SIZE = 24
+STATE_SETTING_SCORE = 0.28
 
 
 class SearchIn(BaseModel):
@@ -718,7 +719,9 @@ def search(data: SearchIn, db=Depends(get_db), user=Depends(current_user),
 
 
 CAMERA_CLAUSE = re.compile(r"(?:^|[，,。；;\s日号])在([^，。！？；,!?;\n]{1,40}?)(?:拍摄到|拍到|拍下)")
-SITUATED_STATE = re.compile(r"(?:在[^，。！？；,!?;\n]{1,24}?|[里上旁中])(?:睡着|入睡|睡觉|打盹|躺着|坐着|趴着|站着|侧卧|闭着眼)")
+SITUATED_STATE = re.compile(r"(?:在(?P<setting>[^，。！？；,!?;\n]{1,24}?)|[里上旁中])"
+                           r"(?:睡着|入睡|睡觉|打盹|躺着|坐着|趴着|站着|侧卧|闭着眼)")
+STATE_LOCATIVE_SUFFIX = re.compile(r"(?:里面|里边|上面|旁边|之中|[里内上旁中])$")
 MEDIA_TYPE_TERMS = {
     "photo": re.compile(r"照片|相片|图片|图像|\b(?:photo|picture|image|still)s?\b", re.IGNORECASE),
     "video": re.compile(r"视频|录像|影片|短片|\b(?:video|clip|movie)s?\b|\bfootage\b", re.IGNORECASE),
@@ -872,12 +875,24 @@ def first_search(data, db, user):
     if not ids:
         return finish(SearchResults(data, plan, []))
     query_text = scene if places or plan.verify_scene == "action" else data.query if scene == data.query else f"{data.query}\n{scene}"
-    vector = embed(db, query_text)
+    state = SITUATED_STATE.search(scene) if plan.verify_scene == "action" and len(ids) > STATE_REVIEW_SIZE else None
+    setting = STATE_LOCATIVE_SUFFIX.sub("", state["setting"]).strip() if state and state["setting"] else ""
+    if setting:
+        vector, setting_vector = embed_texts(db, [query_text, setting])
+    else:
+        vector, setting_vector = embed(db, query_text), None
     min_score = settings().ai_search_min_score
     score_floor = max(0, min_score - RECALL_SCORE_MARGIN) if plan.recall_terms or plan.verify_scene else min_score
     started_query = time.monotonic()
     try:
-        ranked = search_vector_index().search(vector, ids, score_floor)
+        vectors = search_vector_index()
+        ranked = vectors.search(vector, ids, score_floor)
+        if setting_vector and len(ranked) > STATE_REVIEW_SIZE:
+            setting_scores = dict(vectors.search(setting_vector, [mid for mid, _ in ranked], STATE_SETTING_SCORE))
+            if setting_scores:
+                priority = {mid for mid, _ in ranked[:STATE_REVIEW_SIZE]}
+                ranked = sorted((pair for pair in ranked if pair[0] in priority or pair[0] in setting_scores),
+                                key=lambda pair: (pair[1] + 0.25 * setting_scores.get(pair[0], 0), pair[0]), reverse=True)
     except httpx.HTTPError as exc:
         log.warning("Qdrant search failed: %s", type(exc).__name__)
         raise HTTPException(503, "影像搜索索引暂时不可用，请稍后重试") from None

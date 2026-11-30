@@ -658,6 +658,50 @@ def test_query_with_a_state_in_a_place_gets_verified(context, provider, monkeypa
     assert [item["id"] for item in result["items"]] == [closed_eyes]
 
 
+def test_located_state_uses_semantic_setting_and_keeps_high_scene_scores(context, provider, monkeypatch):
+    unrelated = [upload(context)["media_id"] for _ in range(ai.STATE_REVIEW_SIZE)]
+    for mid in unrelated:
+        add_index(context, mid, "一个人在屋里走动。")
+    high_score = upload(context)["media_id"]
+    implied_setting = upload(context)["media_id"]
+    add_index(context, high_score, "婴儿在推车内闭眼休息。")
+    add_index(context, implied_setting, "婴儿在带轮遮阳篷座椅中双眼闭合。")
+    candidates = [(high_score, 0.8), *((mid, 0.55) for mid in unrelated), (implied_setting, 0.44)]
+    searches, reviewed = [], set()
+
+    def search(vector_value, ids, floor):
+        searches.append((vector_value[0], set(ids)))
+        return candidates if vector_value[0] > 0 else [(implied_setting, 0.55)]
+
+    def embed_scenes(db, texts):
+        assert texts == ["宝宝在推车里睡着", "推车"]
+        return [vector(), vector(-1)]
+
+    original = ai.chat
+
+    def planned(db, system, content, schema=None, *, model=None):
+        if schema is ai.QueryPlan:
+            return schema(scene="宝宝在推车里睡着", recall_terms=[], start=None, end=None, profile_ids=[],
+                          profile_mentions=[], media_type=None, location=None, camera_location=None, conditions=[],
+                          verify_scene="action")
+        if schema is ai.ActionCorrections:
+            records = json.loads(content)["records"]
+            reviewed.update(entry["description"] for entry in records)
+            return schema(corrections=[{"n": entry["n"], "relevance": "direct" if "婴儿" in entry["description"] else "exclude"}
+                                       for entry in records])
+        if schema is ai.ActionMatches:
+            return schema(matches=[])
+        return original(db, system, content, schema, model=model)
+
+    monkeypatch.setattr(ai, "search_vector_index", lambda: SimpleNamespace(search=search))
+    monkeypatch.setattr(ai, "embed_texts", embed_scenes)
+    monkeypatch.setattr(ai, "chat", planned)
+    result = complete_search(context.client.post("/api/ai-search", json={"query": "宝宝在推车里睡着"}))
+    assert [item["id"] for item in result["items"]] == [high_score, implied_setting]
+    assert searches == [(1, {mid for mid, _ in candidates}), (-1, {mid for mid, _ in candidates})]
+    assert "画面：婴儿在带轮遮阳篷座椅中双眼闭合。" in reviewed
+
+
 def test_unlimited_results_page_in_stable_order_with_current_visibility(context, provider):
     ids = [upload(context)["media_id"] for _ in range(41)]
     for mid in ids:
