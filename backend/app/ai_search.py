@@ -468,24 +468,28 @@ BIRTHDAY_SIGN = re.compile(r"happy\s+birthday|生日快乐", re.IGNORECASE)
 OTHER_CELEBRATION = re.compile(r"百日宴|百天|100\s*(?:天|days)|周年(?:纪念|快乐)", re.IGNORECASE)
 
 
-def confirmed_birthdays(scene, records):
+def birthday_evidence(scene, records):
     terms = set(re.split(r"[\s、，,]+", scene))
     if terms == {"蜡烛"} or not terms <= BIRTHDAY_SCENE_TERMS:
-        return set()
-    return {
-        mid for mid, record in records.items()
-        if "蛋糕" in record and not OTHER_CELEBRATION.search(record)
-        and (BIRTHDAY_EVIDENCE.search(record) or BIRTHDAY_SIGN.search(record))
-    }
+        return set(), set()
+    confirmed, conflicting = set(), set()
+    for mid, record in records.items():
+        birthday = BIRTHDAY_EVIDENCE.search(record) or BIRTHDAY_SIGN.search(record)
+        other = OTHER_CELEBRATION.search(record)
+        if birthday and "蛋糕" in record and not other:
+            confirmed.add(mid)
+        elif other and not birthday:
+            conflicting.add(mid)
+    return confirmed, conflicting
 
 
 def verify_scene_matches(db, indexed, ids, scene, mode):
     records = dict(scene_review_records(db, indexed.where(Media.id.in_(ids)), mode))
-    matches = confirmed_birthdays(scene, records) if mode == "event" else set()
+    matches, conflicting = birthday_evidence(scene, records) if mode == "event" else (set(), set())
     batches, batch, length = [], [], 0
     batch_size = 12 if mode == "event" else 24
     for mid in ids:
-        if mid in matches or not (record := records.get(mid)):
+        if mid in matches or mid in conflicting or not (record := records.get(mid)):
             continue
         if batch and (len(batch) >= batch_size or length + len(record) > 24_000):
             batches.append(batch)

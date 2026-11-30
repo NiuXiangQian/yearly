@@ -580,8 +580,10 @@ def test_compound_scenes_verify_description_evidence_and_keep_semantic_recall(co
 def test_celebration_keeps_explicit_visual_evidence_when_model_omits_it(context, provider, monkeypatch):
     birthday = upload(context)["media_id"]
     first_hundred_days = upload(context)["media_id"]
+    ambiguous = upload(context)["media_id"]
     add_index(context, birthday, "一人戴着写有 Happy Birthday 的帽子，手里端着蛋糕。")
     add_index(context, first_hundred_days, "桌上摆着插有蜡烛的蛋糕，蛋糕上写着 100days。")
+    add_index(context, ambiguous, "人群围坐着，桌面放了一个蛋糕。")
     sync_vectors(context)
     original = ai.chat
 
@@ -592,7 +594,7 @@ def test_celebration_keeps_explicit_visual_evidence_when_model_omits_it(context,
                           verify_scene="event")
         if schema is ai.SceneMatches:
             records = json.loads(content)["records"]
-            assert len(records) == 1 and "100days" in records[0]["description"]
+            assert records == [{"n": 1, "description": "画面：人群围坐着，桌面放了一个蛋糕。"}]
             return schema(matches=[])
         return original(db, system, content, schema)
 
