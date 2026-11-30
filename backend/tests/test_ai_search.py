@@ -367,7 +367,8 @@ def test_place_search_uses_gps_without_visual_keywords_and_excludes_similar_loca
         query = json.loads(content)["query"]
         return schema(scene="", recall_terms=[], start=None, end=None, profile_ids=[],
                       profile_mentions=[], media_type=None, location={
-                          "name": "天坛", "mention": query, "area": None, "capture": False, "visual_description": None,
+                          "name": "天坛", "mention": query, "area": None, "capture": False,
+                          "visual_description": None, "visual_features": [],
                       })
 
     stub_plan(monkeypatch, planned)
@@ -400,7 +401,8 @@ def test_named_capture_place_and_scene_both_apply(context, provider, vector_inde
     def planned(db, system, content, schema):
         return schema(scene="红色灯光的夜景", recall_terms=[], start=None, end=None, profile_ids=[],
                       profile_mentions=[], media_type=None, location={
-                          "name": "东京塔", "mention": "东京塔", "area": "日本", "capture": True, "visual_description": None,
+                          "name": "东京塔", "mention": "东京塔", "area": "日本", "capture": True,
+                          "visual_description": None, "visual_features": [],
                       })
 
     stub_plan(monkeypatch, planned)
@@ -418,37 +420,34 @@ def test_landmark_recall_finds_distant_views_without_name_and_rechecks_evidence_
     distant = upload(context, **viewpoint)["media_id"]
     no_gps = upload(context)["media_id"]
     station = upload(context, **viewpoint)["media_id"]
+    hills = upload(context, **viewpoint)["media_id"]
     similar_abroad = upload(context, latitude=39.88, longitude=116.4)["media_id"]
     caption = "远处一座对称的锥形山，山顶积雪沿沟壑延伸。"
     # The unlocated image falls just below the general similarity threshold.
     weak_embedding = [0.42, (1 - 0.42**2)**0.5] + [0] * (ai.DIMENSIONS - 2)
     for mid, description in (
         (close, "几个人在山道上休息。"), (distant, caption), (no_gps, caption),
-        (station, "站台上停了一辆有雪山海报的列车。"), (similar_abroad, caption),
+        (station, "站台列车上的海报印着一座锥形山与白雪。"),
+        (hills, "阴天里可见层叠的绿色山丘和田地。"),
+        (similar_abroad, caption),
     ):
         add_index(context, mid, description, weak_embedding if mid == no_gps else None)
     sync_vectors(context)
 
-    def planned_or_reviewed(db, system, content, schema=None):
-        payload = json.loads(content)
-        if schema is ai.QueryPlan:
-            query = payload["query"]
-            return schema(scene="", recall_terms=[], start=None, end=None, profile_ids=[],
-                          profile_mentions=[], media_type=None, location={
-                              "name": "富士山", "mention": "富士山", "area": None, "capture": query.startswith("在"),
-                              "visual_description": "对称锥形山体，山顶积雪",
-                          })
-        assert schema is ai.LandmarkMatches
-        candidates = {row["media_id"]: row for row in payload["candidates"]}
-        assert set(candidates) == {distant, no_gps, station}
-        assert candidates[no_gps]["distance_km"] is None and candidates[distant]["distance_km"] > 10
-        return schema(media_ids=[distant, no_gps, similar_abroad])
+    def planned(db, system, content, schema):
+        query = json.loads(content)["query"]
+        return schema(scene="", recall_terms=[], start=None, end=None, profile_ids=[],
+                      profile_mentions=[], media_type=None, location={
+                          "name": "富士山", "mention": "富士山", "area": None, "capture": query.startswith("在"),
+                          "visual_description": "对称锥形山体，山顶积雪",
+                          "visual_features": [["圆锥", "锥形", "锥状"], ["积雪", "白雪", "雪顶"]],
+                      })
 
-    monkeypatch.setattr(ai, "chat", planned_or_reviewed)
+    stub_plan(monkeypatch, planned)
     result = complete_search(context.client.post("/api/ai-search", json={"query": "富士山"}))
     assert [item["id"] for item in result["items"]] == [close, distant, no_gps]
     for search in vector_index.searches:
-        assert set(search["filter"]["must"][0]["has_id"]) == {distant, no_gps, station}
+        assert set(search["filter"]["must"][0]["has_id"]) == {distant, no_gps}
 
     with context.db() as db:
         db.get(MediaSearchIndex, no_gps).description = "远处是海。"

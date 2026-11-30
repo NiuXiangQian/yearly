@@ -169,18 +169,14 @@ class PlaceTerm:
                                    for p in self.places)
         )
 
-    def viewing_distance(self, point, location):
-        if not location.country:
-            return None
-        distances = []
-        for p in self.places:
-            if p.country != location.country[0] or p.kind not in ("mountain", "landmark"):
-                continue
-            distance = distance_m(point, p.coordinate)
-            # Smaller landmarks need much closer viewpoints if there is no exact name in the caption.
-            if distance <= (MOUNTAIN_VIEWPOINT_METERS if p.kind == "mountain" else max(2_000, p.radius * 2)):
-                distances.append(distance)
-        return min(distances, default=None)
+    def has_plausible_viewpoint(self, point, location):
+        # Smaller landmarks need closer viewpoints when verified from visual features.
+        return bool(location.country and any(
+            p.country == location.country[0] and p.kind in ("mountain", "landmark")
+            and distance_m(point, p.coordinate) <= (
+                MOUNTAIN_VIEWPOINT_METERS if p.kind == "mountain" else max(2_000, p.radius * 2)
+            ) for p in self.places
+        ))
 
     def in_text(self, value, *, caption=False):
         if not value:
