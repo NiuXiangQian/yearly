@@ -1159,15 +1159,29 @@ private struct NativeTimelineMediaPager: View {
                 selectAdjacent(pendingStep)
             }
         }
-        while !Task.isCancelled && (step > 0 ? store.cursor != nil : store.hasNewer) {
-            let edge = (step > 0 ? store.items.last : store.items.first)?.stableID
-            if step > 0 { await store.load(more: true) }
-            else { await store.loadNewer() }
-            guard !Task.isCancelled else { return }
+        while !Task.isCancelled {
             let known = Set(pages.map(\.stableID))
-            let added = store.items.filter { $0.kind == "media" && !known.contains($0.stableID) }
-            if !added.isEmpty {
-                pages = store.mediaPages(step > 0 ? pages + added : added + pages)
+            let loaded = store.mediaPages(store.items)
+            if let first = loaded.firstIndex(where: { known.contains($0.stableID) }),
+               let last = loaded.lastIndex(where: { known.contains($0.stableID) }) {
+                let leading = loaded[..<first]
+                let trailing = loaded[(last + 1)...]
+                if !leading.isEmpty || !trailing.isEmpty {
+                    pages = Array(leading) + pages + Array(trailing)
+                    if step > 0 ? !trailing.isEmpty : !leading.isEmpty { return }
+                }
+            }
+            // The timeline underneath can already be loading the same cursor.
+            if store.loading {
+                for await loading in store.$loading.values where !loading { break }
+                continue
+            }
+            let edge = (step > 0 ? store.items.last : store.items.first)?.stableID
+            if step > 0, store.cursor != nil {
+                await store.load(more: true)
+            } else if step < 0, store.hasNewer {
+                await store.loadNewer()
+            } else {
                 return
             }
             if (step > 0 ? store.items.last : store.items.first)?.stableID == edge { return }
