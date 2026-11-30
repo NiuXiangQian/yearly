@@ -8,6 +8,12 @@ private func nativePreviewPath(mediaID: Int, fileID: Int, purpose: String, inTra
 }
 
 struct NativeMediaImage: View {
+    private struct LoadedImage {
+        let source: String
+        let purpose: String
+        let image: UIImage
+    }
+
     @ObservedObject var session: NativeSession
     let mediaID: Int
     let fileID: Int
@@ -16,60 +22,105 @@ struct NativeMediaImage: View {
     var background = Color(.secondarySystemBackground)
     var contentMode: ContentMode = .fit
     var showsStatus = true
-    @State private var image: UIImage?
-    @State private var failure = ""
+    var preloadsThumbnail = false
+    @State private var loaded: LoadedImage?
+    @State private var failure: (request: String, message: String)?
     @State private var attempt = 0
+
     var body: some View {
+        let cachePrefix = "\(session.site.url.absoluteString)|\(session.account?.id ?? -1)|\(mediaID)|\(fileID)|"
+        let source = "\(cachePrefix)\(purpose)|\(inTrash)"
+        let requestedPurpose = preloadsThumbnail ? "thumbnail" : purpose
+        let currentAttempt = preloadsThumbnail ? 0 : attempt
+        let request = "\(source)|\(requestedPurpose)|\(currentAttempt)"
+        let image = loaded?.source == source ? loaded?.image : nil
+        let failureMessage = failure?.request == request ? failure?.message : nil
         ZStack {
             background
             if let image {
                 Image(uiImage: image).resizable().aspectRatio(contentMode: contentMode)
                     .accessibilityLabel("影像预览")
+                    .overlay(alignment: .bottom) {
+                        if showsStatus, let failureMessage {
+                            retryPreview(failureMessage).padding(.horizontal, 12)
+                                .background(Color.black.opacity(0.72), in: Capsule())
+                                .padding(8)
+                        }
+                    }
             } else if !showsStatus {
                 Image(systemName: "photo").font(.caption).foregroundStyle(.secondary)
                     .accessibilityLabel("影像预览")
-            } else if !failure.isEmpty {
-                VStack(spacing: 0) {
-                    Image(systemName: "photo.badge.exclamationmark").accessibilityHidden(true)
-                    Button { attempt += 1 } label: { Text("重试预览").frame(minWidth: 44, minHeight: 44) }
-                        .accessibilityHint(failure)
-                }.font(.caption)
+            } else if let failureMessage {
+                retryPreview(failureMessage)
             } else {
                 ProgressView().accessibilityLabel("正在载入预览")
             }
         }
-        .task(id: "\(mediaID)-\(fileID)-\(purpose)-\(attempt)") {
-            let owner = session.account?.id
-            let cachePrefix = "\(session.site.url.absoluteString)|\(owner ?? -1)|\(mediaID)|\(fileID)|"
-            let cacheKey = cachePrefix + purpose
-            let scope = session.cacheScope
-            failure = ""
-            if !inTrash, attempt == 0, let cached = await NativeImageCache.image(for: cacheKey, scope: scope) {
-                guard !Task.isCancelled, session.account?.id == owner else { return }
-                image = cached; return
+        .task(id: request, priority: preloadsThumbnail ? .utility : .userInitiated) {
+            await load(request: request, source: source, cachePrefix: cachePrefix,
+                       requestedPurpose: requestedPurpose, readsCache: !inTrash && currentAttempt == 0)
+        }
+        .onDisappear {
+            loaded = nil
+            failure = nil
+        }
+    }
+
+    private func retryPreview(_ message: String) -> some View {
+        VStack(spacing: 0) {
+            Image(systemName: "photo.badge.exclamationmark").accessibilityHidden(true)
+            Button { attempt += 1 } label: { Text("重试预览").frame(minWidth: 44, minHeight: 44) }
+                .accessibilityHint(message)
+        }.font(.caption)
+    }
+
+    private func load(request: String, source: String, cachePrefix: String, requestedPurpose: String, readsCache: Bool) async {
+        guard !Task.isCancelled, failure?.request != request else { return }
+        if let loaded, loaded.source == source,
+           loaded.purpose == purpose || loaded.purpose == requestedPurpose { return }
+
+        let owner = session.account?.id
+        let scope = session.cacheScope
+        let cacheKey = cachePrefix + requestedPurpose
+        let thumbnailKey = cachePrefix + "thumbnail"
+        if readsCache {
+            if let cached = NativeImageCache.memoryImage(for: cachePrefix + purpose) {
+                loaded = LoadedImage(source: source, purpose: purpose, image: cached)
+                return
             }
-            image = nil
-            if purpose == "preview", !inTrash, attempt == 0 {
-                let thumbnail = await NativeImageCache.image(for: cachePrefix + "thumbnail", scope: scope)
-                guard !Task.isCancelled, session.account?.id == owner else { return }
-                image = thumbnail
+            if requestedPurpose == "preview", loaded?.source != source,
+               let thumbnail = NativeImageCache.memoryImage(for: thumbnailKey) {
+                loaded = LoadedImage(source: source, purpose: "thumbnail", image: thumbnail)
             }
-            do {
-                let path = nativePreviewPath(mediaID: mediaID, fileID: fileID, purpose: purpose, inTrash: inTrash)
-                let resource: NativeMediaResource = try await session.get(path)
-                guard let raw = resource.url, let url = AppConfiguration.httpsURL(raw) else {
-                    throw UploadFailure(message: "预览正在准备。")
+            let cached = await NativeImageCache.image(for: cacheKey, scope: scope)
+            guard !Task.isCancelled, session.account?.id == owner else { return }
+            if let cached {
+                loaded = LoadedImage(source: source, purpose: requestedPurpose, image: cached)
+                return
+            }
+            if requestedPurpose == "preview", loaded?.source != source {
+                let thumbnail = await NativeImageCache.image(for: thumbnailKey, scope: scope)
+                guard !Task.isCancelled, session.account?.id == owner else { return }
+                if let thumbnail {
+                    loaded = LoadedImage(source: source, purpose: "thumbnail", image: thumbnail)
                 }
-                let result = try await NativeMediaNetwork.image(url, maximumDimension: purpose == "thumbnail" ? 512 : 2048)
-                try Task.checkCancellation()
-                guard session.account?.id == owner else { return }
-                if !inTrash { NativeImageCache.insert(result, for: cacheKey, scope: scope) }
-                image = result
-            } catch {
-                if !Task.isCancelled { image = nil; failure = friendly(error) }
             }
         }
-        .onDisappear { image = nil }
+
+        do {
+            let path = nativePreviewPath(mediaID: mediaID, fileID: fileID, purpose: requestedPurpose, inTrash: inTrash)
+            let resource: NativeMediaResource = try await session.get(path)
+            guard let raw = resource.url, let url = AppConfiguration.httpsURL(raw) else {
+                throw UploadFailure(message: "预览正在准备。")
+            }
+            let result = try await NativeMediaNetwork.image(url, maximumDimension: requestedPurpose == "thumbnail" ? 512 : 2048)
+            try Task.checkCancellation()
+            guard session.account?.id == owner else { return }
+            if !inTrash { NativeImageCache.insert(result, for: cacheKey, scope: scope) }
+            loaded = LoadedImage(source: source, purpose: requestedPurpose, image: result)
+        } catch {
+            if !Task.isCancelled { failure = (request, friendly(error)) }
+        }
     }
 }
 
@@ -1337,7 +1388,7 @@ struct NativeMediaDetail: View {
                 if let file = page.primary {
                     NativeMediaImage(session: session, mediaID: page.id, fileID: file.id,
                                      purpose: page.media_type == "video" ? "thumbnail" : "preview",
-                                     inTrash: inTrash, background: .black, showsStatus: active)
+                                     inTrash: inTrash, background: .black, showsStatus: active, preloadsThumbnail: !active)
                         .foregroundStyle(.white).tint(.white)
                         .scaleEffect(active ? zoom : 1).offset(active ? offset : .zero)
                         .gesture(DragGesture().onChanged { value in
@@ -1356,7 +1407,7 @@ struct NativeMediaDetail: View {
                 }
             }
             .overlay {
-                if let player, playingID == page.id {
+                if active, let player, playingID == page.id {
                     VideoPlayer(player: player).onDisappear { player.pause() }
                         .overlay {
                             if page.media_type == "live_photo" {
@@ -1364,12 +1415,12 @@ struct NativeMediaDetail: View {
                                     .buttonStyle(.plain).accessibilityLabel("从头播放实况照片")
                             }
                         }
-                } else if page.media_type == "video" {
+                } else if active, page.media_type == "video" {
                     videoPlayControl
                 }
             }
             .overlay(alignment: .topLeading) {
-                if page.media_type == "live_photo" { liveBadge }
+                if active, page.media_type == "live_photo" { liveBadge }
             }
     }
 

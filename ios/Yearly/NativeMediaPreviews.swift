@@ -16,10 +16,12 @@ import ImageIO
     }()
     private static let disk = NativeLocalCache()
     private static let io = DispatchQueue(label: "family.yearly.image-cache", qos: .utility)
+    static func memoryImage(for key: String) -> UIImage? {
+        guard let entry = cache.object(forKey: key as NSString), Date().timeIntervalSince(entry.created) < 120 else { return nil }
+        return entry.image
+    }
     static func image(for key: String, scope: String? = nil) async -> UIImage? {
-        if let entry = cache.object(forKey: key as NSString), Date().timeIntervalSince(entry.created) < 120 {
-            return entry.image
-        }
+        if let image = memoryImage(for: key) { return image }
         guard let scope else { return nil }
         let disk = disk
         let image: UIImage? = await withCheckedContinuation { continuation in
@@ -62,6 +64,7 @@ enum NativeMediaNetwork {
     }()
     static func image(_ url: URL, maximumDimension: Int) async throws -> UIImage {
         let (data, response) = try await session.data(from: url)
+        try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse, http.statusCode == 200, data.count <= 20 * 1024 * 1024,
               let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
               let bitmap = CGImageSourceCreateThumbnailAtIndex(source, 0, [

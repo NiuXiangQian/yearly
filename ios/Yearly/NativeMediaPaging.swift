@@ -38,9 +38,6 @@ struct NativePreviewPager<Item: Identifiable, Content: View>: View {
     let swipeEnabled: Bool
     @ViewBuilder let content: (Item, Bool) -> Content
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @GestureState private var dragging = false
-    @State private var horizontal: Bool?
-    @State private var displacement: CGFloat = 0
 
     private var pages: [Page] {
         [previousItem.map { Page(item: $0, step: -1) }, Page(item: item, step: 0),
@@ -52,7 +49,6 @@ struct NativePreviewPager<Item: Identifiable, Content: View>: View {
             let size = geometry.size
             let stride = size.width + 12
             ZStack {
-                Color.black
                 // Keep the visible and adjacent images mounted as their positions change.
                 ForEach(pages) { page in
                     let active = page.id == item.id
@@ -61,27 +57,54 @@ struct NativePreviewPager<Item: Identifiable, Content: View>: View {
                         .clipped()
                         .allowsHitTesting(active)
                         .accessibilityHidden(!active)
-                        .offset(x: page.step * stride + displacement)
+                        .offset(x: page.step * stride)
+                        .animation(reduceMotion ? nil : NativePreviewSwipe.snapAnimation, value: page.step)
+                        // A new neighbor starts offscreen as the strip moves back to center.
+                        .transition(.asymmetric(insertion: .offset(x: page.step * stride), removal: .identity))
                 }
             }
             .frame(width: size.width, height: size.height)
-            .clipped()
-            .contentShape(Rectangle())
-            .animation(reduceMotion ? nil : NativeMotion.spring, value: item.id)
-            .simultaneousGesture(swipe(stride: stride), including: swipeEnabled ? .all : .subviews)
+            .modifier(NativePreviewSwipe(stride: stride, hasPreviousPage: previousItem != nil,
+                                         hasNextPage: nextItem != nil, previous: previous, next: next,
+                                         enabled: swipeEnabled))
         }
-        .onChange(of: dragging) { if !$0 { settle() } }
+    }
+}
+
+// The drag updates one transform. Building the media pages does not depend on the finger position.
+private struct NativePreviewSwipe: ViewModifier {
+    static let snapAnimation = Animation.spring(response: 0.23, dampingFraction: 0.94)
+
+    let stride: CGFloat
+    let hasPreviousPage: Bool
+    let hasNextPage: Bool
+    let previous: (() -> Void)?
+    let next: (() -> Void)?
+    let enabled: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @GestureState private var dragging = false
+    @State private var horizontal: Bool?
+    @State private var displacement: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        ZStack {
+            Color.black
+            content.offset(x: displacement)
+        }
+        .clipped()
+        .contentShape(Rectangle())
+        .simultaneousGesture(swipe, including: enabled ? .all : .subviews)
+        .onChange(of: dragging) { if !$0, horizontal != nil { settle() } }
     }
 
-    private func swipe(stride: CGFloat) -> some Gesture {
+    private var swipe: some Gesture {
         DragGesture(minimumDistance: 12)
             .updating($dragging) { _, dragging, _ in dragging = true }
             .onChanged { value in
                 let x = value.translation.width
                 if horizontal == nil { horizontal = abs(x) > abs(value.translation.height) * 1.25 }
                 guard horizontal == true, !reduceMotion else { return }
-                let neighbor = x > 0 ? previousItem : nextItem
-                if neighbor != nil {
+                if x > 0 ? hasPreviousPage : hasNextPage {
                     displacement = max(-stride, min(x, stride))
                 } else {
                     displacement = x * 0.28 / (1 + abs(x) / stride)
@@ -99,7 +122,7 @@ struct NativePreviewPager<Item: Identifiable, Content: View>: View {
 
     private func settle(_ move: (() -> Void)? = nil) {
         horizontal = nil
-        withAnimation(reduceMotion ? nil : NativeMotion.spring) {
+        withAnimation(reduceMotion ? nil : Self.snapAnimation) {
             displacement = 0
             move?()
         }

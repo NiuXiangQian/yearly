@@ -272,7 +272,7 @@ private struct UploadTaskMedia: View {
             let source = UploadPreviewSource(item: item, queue: queue, session: session)
             guard active else {
                 stopPlayback()
-                if thumbnail == nil, case let .image(image) = content { thumbnail = image }
+                if case .image = content { return }
                 content = nil
                 if thumbnail == nil {
                     let image = await source.thumbnail(pixels: 512)
@@ -280,6 +280,7 @@ private struct UploadTaskMedia: View {
                 }
                 return
             }
+            if case .image = content { return }
             loading = true
             let loaded = await source.content()
             guard !Task.isCancelled, item.ownerID == session.account?.id else { return }
