@@ -22,7 +22,6 @@ struct NativeSearchCompletion: Decodable {
     let page: Int
     let total: Int
     let page_size: Int
-    let next_batch: Int?
     let indexed: Int?
     let filters: Filters?
 }

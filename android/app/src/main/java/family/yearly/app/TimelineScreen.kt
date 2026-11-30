@@ -909,13 +909,12 @@ fun EmptyState(title: String, detail: String = "") {
 
 
 @OptIn(ExperimentalMaterial3Api::class)
-private data class SearchResultPage(val searchId: String, val page: Int, val total: Int, val pageSize: Int, val items: List<Memory>, val nextBatch: Int?) {
+private data class SearchResultPage(val searchId: String, val page: Int, val total: Int, val pageSize: Int, val items: List<Memory>) {
     val pageCount get() = (total + pageSize - 1) / pageSize
 }
 
 private fun org.json.JSONObject.searchResultPage() = SearchResultPage(
     getString("search_id"), getInt("page"), getInt("total"), getInt("page_size"), objects("items").map(::Memory),
-    if (isNull("next_batch")) null else getInt("next_batch"),
 )
 
 @Composable
@@ -931,7 +930,6 @@ private fun AISearchSheet(model: AppModel, close: () -> Unit, locate: (Memory) -
     var results by remember { mutableStateOf<SearchResultPage?>(null) }
     var streamed by remember { mutableStateOf<List<Memory>>(emptyList()) }
     var paging by remember { mutableStateOf(false) }
-    var continuing by remember { mutableStateOf(false) }
     fun changePage(current: SearchResultPage, page: Int) {
         if (busy || paging) return
         paging = true
@@ -944,29 +942,6 @@ private fun AISearchSheet(model: AppModel, close: () -> Unit, locate: (Memory) -
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { error = e.message ?: "翻页失败，请重试" }
             finally { paging = false }
-        }
-    }
-    fun continueSearch(current: SearchResultPage) {
-        if (busy || paging || current.nextBatch == null) return
-        paging = true
-        continuing = true
-        error = ""
-        scope.launch {
-            try {
-                var next = current.nextBatch
-                while (next != null) {
-                    streamed = emptyList()
-                    val value = model.api.searchMemories(json("search_id" to current.searchId, "next_batch" to next)) {
-                        streamed = streamed + it
-                    }.searchResultPage()
-                    results = value
-                    streamed = emptyList()
-                    if (value.total > current.total) break
-                    next = value.nextBatch
-                }
-            } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { error = e.message ?: "继续查找失败，请重试" }
-            finally { continuing = false; paging = false }
         }
     }
     var reload by remember { mutableIntStateOf(0) }
@@ -1027,7 +1002,6 @@ private fun AISearchSheet(model: AppModel, close: () -> Unit, locate: (Memory) -
                 val label = when (stage) {
                     "understanding" -> "正在理解描述…"
                     "matching" -> "正在查找候选影像…"
-                    "ranking" -> "正在核对画面并筛选结果…"
                     else -> "正在提交搜索…"
                 }
                 LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -1053,8 +1027,7 @@ private fun AISearchSheet(model: AppModel, close: () -> Unit, locate: (Memory) -
                     }
                 }
                 if (currentPage != null && items.isEmpty()) item {
-                    Text(if (currentPage.nextBatch != null) "这批暂未找到匹配，可以继续查找。"
-                         else "没有找到相关影像，试试描述场景、物体或动作，或放宽时间线筛选。")
+                    Text("没有找到相关影像，试试描述场景、物体或动作，或放宽时间线筛选。")
                 }
                 items(items.size, key = { items[it].id }) { index ->
                     val memory = items[index]
@@ -1062,11 +1035,6 @@ private fun AISearchSheet(model: AppModel, close: () -> Unit, locate: (Memory) -
                         PreviewImage(model.api, memory, Modifier.fillMaxWidth().height(200.dp))
                         Text(memory.day + if (memory.type == "video") " · 视频" else "", Modifier.padding(12.dp))
                         TextButton({ locate(memory) }) { Text("在时间线查看") }
-                    }
-                }
-                if (currentPage != null && currentPage.nextBatch != null && currentPage.page >= currentPage.pageCount) item {
-                    TextButton({ continueSearch(currentPage) }, enabled = !paging && !busy) {
-                        Text(if (continuing) "正在继续查找…" else "继续查找")
                     }
                 }
             } else if (!busy) item {

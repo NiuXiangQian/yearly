@@ -88,7 +88,6 @@ export interface SearchPage {
   page: number;
   total: number;
   page_size: number;
-  next_batch: number | null;
   filters?: { start?: string; end?: string; media_type?: string } | null;
 }
 

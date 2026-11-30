@@ -26,6 +26,7 @@ def main():
     search.add_argument("--watch", action="store_true")
     search.add_argument("--retry-failed", action="store_true")
     search.add_argument("--limit", type=int, default=100)
+    search.add_argument("--sync-only", action="store_true", help="从 MySQL 同步现成向量到 Qdrant")
     organization = sub.add_parser("organize-memories")
     organization.add_argument("--watch", action="store_true")
     organization.add_argument("--limit", type=int, default=10000)
@@ -53,7 +54,10 @@ def main():
             parser.error("--limit 必须大于 0")
         logging.basicConfig(level=logging.INFO)
         logging.getLogger("oss2").setLevel(logging.WARNING)
-        print("已处理索引:", build_index(OSSStorage(internal=True), args.limit, args.watch, args.retry_failed))
+        logging.getLogger("httpx").setLevel(logging.WARNING)
+        storage = None if args.sync_only else OSSStorage(internal=True)
+        count = build_index(storage, args.limit, args.watch, args.retry_failed, args.sync_only)
+        print("已同步向量:" if args.sync_only else "已处理索引:", count)
     elif args.command == "generate-previews":
         import logging
         import signal

@@ -4,20 +4,16 @@ Web、iOS 和 Android 时间线新增「智能找回忆」。输入「去年夏�
 
 搜索沿用入口的人物、上传人、媒体类型及日期范围。当前智能搜索的日期均指归档日期；语句中的日期进一步收窄范围，包含起止日。人物并列提及时要求同时关联这些档案。自然语言中的“照片”包含 Live Photo 静态照片，显式类型筛选仍保持原有区分。人物身份来自用户已经标记的档案，AI 不做人脸身份识别。
 
-在线搜索先理解场景、日期、人物和类型，再按条件过滤。有场景时，服务端按向量相似度挑出优先候选，首轮最多并行核对 4 批、每批最多 12 项。AI 阅读候选的完整画面描述、已有标签和档案信息。充分证据的结果按相似度逐条推送，当前轮核对结束后再推送排在后面的间接证据结果。只搜已关联人物、日期或媒体类型时，直接按归档时间和影像 ID 倒序推送。
+在线搜索先理解场景、日期、人物和类型。MySQL 返回当前账号有权访问且符合筛选条件的媒体 ID。有场景时生成一次 512 维查询向量，Qdrant 只在这些 ID 内做精确余弦搜索。每个媒体比较画面描述和当前上下文两组向量，以较高分为准，只返回达到配置门槛的结果。只搜人物、日期或媒体类型时，直接按归档时间和影像 ID 倒序返回。
 
-每页读取 20 项。iOS 滚到底部接着加载已找到的结果，Web 和 Android 可翻页。还有候选时可以点「继续查找」，扫描到新增匹配或剩余范围查完。新结果追加到当前列表，原来的顺序保持稳定。后续候选同样保留完整描述的证据判断，整个搜索可以覆盖全部候选。现场拍摄的证据可以来自多个可见线索，无需包含搜索原词。场景核对计入现有月度预算。
+`POST /api/ai-search` 接收描述和显式筛选，通过 `text/event-stream` 逐条发送首页 20 项。每个事件的 `data` 是一行 JSON。
 
-`POST /api/ai-search` 接收描述和显式筛选，通过 `text/event-stream` 发送当前页。每个事件的 `data` 是一行 JSON。
+- `stage` 提供当前阶段，值为 `understanding` 或 `matching`。
+- `result` 每次带一项当前可见的匹配影像。客户端收到即显示，可打开预览或定位时间线。
+- `done` 提供 `item_ids`、`search_id`、`page`、`page_size`、`total`、`indexed` 和 `filters`。`total` 是当前可见的匹配数。
+- `error` 带 `status` 和 `detail`。开流前被拒绝时返回常规 HTTP 错误。流中断时可以重新搜索。
 
-- `stage` 提供当前阶段，值为 `understanding`、`matching` 或 `ranking`。首次搜索和继续查找都走这条连接。
-- `result` 每次带一项已核对、当前可见的影像，字段与分页接口中的影像一致。客户端收到即显示，可立即打开预览或定位时间线。
-- `done` 提供 `item_ids`、`search_id`、`page`、`page_size`、`total`、`next_batch`。客户端按 `item_ids` 确定该页最终内容，首次搜索还有 `indexed` 和 `filters`。`total` 是目前已核对并符合条件的可见结果数。
-- `error` 带 `status` 和 `detail`。请求在开流前被拒绝时仍返回常规 HTTP 错误。收到 `done` 前流中断或报错时，可以留住已收到的影像并重试；本轮候选进度只在核对成功后提交。
-
-`next_batch` 为 `null` 时表示没有待核对候选，否则可将 `{ "search_id": "…", "next_batch": 48 }` POST 到同一路径，读取最早包含新结果的一页。重试同一批次会读取已完成的结果。反向代理应关闭该入口的响应缓冲。
-
-`GET /api/ai-search/results/{search_id}?page=2` 读取已经找到的结果，每页重新核验权限、索引状态和筛选条件。翻页不再调用模型。当前单进程服务按账号临时缓存候选及结果，闲置 30 分钟、缓存被淘汰或服务重启后可重新提交搜索。iOS 的筛选只作用于当次搜索，停止后可以立即修改描述并重新提交。
+反向代理应关闭该入口的响应缓冲。`GET /api/ai-search/results/{search_id}?page=2` 读取已匹配的结果，每页重新核验权限、索引状态和筛选条件。翻页只读取缓存的排序和 MySQL 中的详情。单进程服务按账号缓存媒体 ID，闲置 30 分钟、缓存被淘汰或服务重启后可重新提交搜索。iOS 滚动加载，Web 和 Android 可翻页。
 
 模型解析的人物条件需附带搜索原文中的明确称呼作为依据，内部校验后只保留有依据的档案 ID；“一家人、全家、家人”等泛称不自动指定家庭成员。原文依据字段仅用于服务端解析，不新增到客户端响应。界面明确选择的人物筛选继续生效。
 
@@ -31,6 +27,8 @@ Web、iOS 和 Android 时间线新增「智能找回忆」。输入「去年夏�
 
 ```dotenv
 AI_SEARCH_ENABLED=true
+AI_SEARCH_VECTOR_URL=http://127.0.0.1:6333
+AI_SEARCH_MIN_SCORE=0.46
 AI_ANALYSIS_MODEL=gpt-6.1-sol
 OPENAI_API_KEY=在环境配置中填写
 AI_MONTHLY_BUDGET_USD=100
@@ -38,18 +36,32 @@ AI_MONTHLY_BUDGET_USD=100
 
 默认关闭。启用意味着允许将压缩画面发送至 OpenAI 官方 API。照片只读已生成的展示预览；视频从已生成的压缩视频抽帧，不取冷归档原件。上传和预览任务独立运行。
 
+在 API 同一台服务器上运行 Qdrant，数据保存在 `yearly-search-vectors` 卷。下例供原生 API 或使用 host 网络的 API 容器连接。
+
+```bash
+docker volume create yearly-search-vectors
+docker run -d --name yearly-qdrant --restart unless-stopped \
+  --memory 256m --cpus 1 --publish 127.0.0.1:6333:6333 \
+  --mount type=volume,source=yearly-search-vectors,target=/qdrant/storage \
+  qdrant/qdrant:v1.20.2
+curl --fail http://127.0.0.1:6333/readyz
+```
+
+Qdrant 按 MySQL 数据库名创建 `<数据库名>_media_v1` 集合。MySQL 的 `media_search_index` 保留画面和上下文两组向量。首次接入或更换 Qdrant 数据卷时，暂停同库索引任务，用 `--sync-only` 导入 MySQL 已完成的索引，再恢复后台任务。导入只读取 MySQL 和写入 Qdrant。
+
 ```bash
 ./scripts/manage.sh test migrate
+./scripts/manage.sh test build-search-index --sync-only
 # 先少量验证，再按批次补建；新上传的内容也由同一任务处理。
 ./scripts/manage.sh test build-search-index --limit 100
 ./scripts/manage.sh test build-search-index --limit 100 --retry-failed
-# 持续等待新影像，最多处理指定数量后退出。
+# 持续建立新索引并同步到 Qdrant。
 ./scripts/manage.sh test build-search-index --watch --limit 10000
 ```
 
 生产部署替换为 `production`。可使用 `deploy/yearly-ai-search.service`，修改路径和环境配置后由 systemd 启动。API 与索引进程需要重启才能读取新的环境配置。先启动正常的预览任务，缺少预览的影像会留待后续扫描，不会误标为已经完成。
 
-一次性全量索引完成后，仍需保留上述 `--watch` 工作进程，新上传的影像才会自动建立索引。它每 15 秒检查预览已就绪、尚无索引的影像；已完成的影像不会重复分析。上传请求与原始媒体接口保持不变。
+一次性全量索引完成后，仍需保留上述 `--watch` 工作进程，新上传的影像才会自动建立索引。它在预览就绪后写入 MySQL，并定期把新增、更新和删除同步到 Qdrant。上下文改动后只同步有效向量。Qdrant 暂时不可用时，已写入 MySQL 的数据可由下一轮同步或 `--sync-only` 补齐。
 
 Docker 部署可使用 `deploy/yearly-ai-search-docker.service`。先创建名为 `yearly-ai-search` 的容器，复用 API 的镜像、后端代码和私有配置挂载，使用独立可写 `/tmp`，启动命令为 `python -u -m app.cli build-search-index --watch --limit 10000`。再安装并启用该 unit：
 
@@ -66,11 +78,11 @@ sudo systemctl status yearly-ai-search-docker.service
 
 ## 模型与成本
 
-后台画面描述默认使用 `gpt-6.1-sol`（low reasoning），可通过 `AI_ANALYSIS_MODEL` 在 `gpt-6.1-sol` / `gpt-4.1-mini` 间选择；在线拆解查询及筛选候选固定使用快速模型 `gpt-4.1-mini`。`text-embedding-3-small` 根据新描述重新生成 512 维文本向量。MySQL 存储索引，单家庭规模无需额外向量数据库。
+后台画面描述默认使用 `gpt-6.1-sol`（low reasoning），可通过 `AI_ANALYSIS_MODEL` 在 `gpt-6.1-sol` / `gpt-4.1-mini` 间选择；在线拆解查询使用 `gpt-4.1-mini`。`text-embedding-3-small` 生成 512 维文本向量，场景检索由 Qdrant 计算相似度。
 
-按当前官方标准单价记录 token 费用：GPT-6.1 Sol 输入 $2 / 百万、缓存输入 $0.10 / 百万、输出 $10 / 百万；GPT-4.1 mini 输入 $0.40 / 百万、缓存输入 $0.10 / 百万、输出 $1.60 / 百万；embedding 输入 $0.02 / 百万。Sol 每次预留 $0.10，快速模型每次预留 $0.05，embedding 预留 $0.005，成功后按含推理 token 的 usage 结算。按上海时区自然月累计，每次请求预留额度，成功后按 usage 结算，状态不明的失败保留预留额。这个计数是本应用的费用估算，不是 OpenAI 账单；不包含同一密钥在其他应用的用量。价格变更时需同步更新代码。配置预算最高为 $100，默认 $80。
+按当前官方标准单价记录 token 费用：GPT-6.1 Sol 输入 $2 / 百万、缓存输入 $0.10 / 百万、输出 $10 / 百万；GPT-4.1 mini 输入 $0.40 / 百万、缓存输入 $0.10 / 百万、输出 $1.60 / 百万；embedding 输入 $0.02 / 百万。Sol 每次预留 $0.10，快速模型每次预留 $0.05，embedding 预留 $0.005，成功后按含推理 token 的 usage 结算。按上海时区自然月累计，每次请求预留额度，成功后按 usage 结算，状态不明的失败保留预留额。这个计数是本应用的费用估算，不是 OpenAI 账单；不包含同一密钥在其他应用的用量。价格变更时需同步更新代码。配置预算最高为 $100，默认 $100。
 
-仅按人物、日期、类型查询时只需解析条件。场景查询另生成查询向量，并在现有月预算内分轮阅读完整描述。较长描述会提前拆批，模型引用的证据需能在对应记录中找到。进程复用 OpenAI HTTP 连接，减少代理连接与 TLS 握手。反向代理应允许 180 秒读取超时。密钥仅用于 `https://api.openai.com/v1`，不会使用第三方兼容端点。
+仅按人物、日期、类型查询时只需解析条件。场景查询额外生成一次查询向量。进程复用 OpenAI HTTP 连接，减少代理连接与 TLS 握手。反向代理应允许 180 秒读取超时。密钥仅用于 `https://api.openai.com/v1`，不会使用第三方兼容端点。
 
 需要代理时，在服务端环境配置中设置 `OPENAI_PROXY_URL=http://127.0.0.1:7890`，只影响 OpenAI 请求，API 与索引进程共用该设置。留空时沿用进程的标准代理环境变量，依赖也支持 SOCKS。Clash 使用规则模式时，可将 `DOMAIN,api.openai.com,🇯🇵 日本Y04 | IEPL` 放在规则首位，固定使用指定节点；节点凭据和订阅不要写进仓库。容器只有采用 host 网络时才能用上述宿主机回环地址。
 
@@ -80,7 +92,7 @@ sudo systemctl status yearly-ai-search-docker.service
 
 新增迁移 `0018` 只创建 `media_search_index`、`ai_spend`，不修改现有媒体字段或枚举。原件、用户标题、标签、人物关系均不被 AI 改写。索引在删除媒体行时级联移除；移入回收站或禁止分享后，查询立即按现有权限排除。
 
-候选和关联人物先经过现有 `visible_query` 权限过滤，再交给模型。查询只返回合法候选 ID，返回前再次检查可见性。公共分享链接不能调用智能搜索。只读家庭账号可以搜索自己的可见范围。
+查询理解只使用当前可见范围内的标签和人物。Qdrant 接收 MySQL 已筛选的媒体 ID；返回详情与后续翻页都由 MySQL 检查当前可见性。公共分享链接不能调用智能搜索。只读家庭账号可以搜索自己的可见范围。
 
 索引与本应用费用计数不进入便携影像备份；原始影像和元数据照常备份，恢复后可重建索引。恢复到新站点时请核对 OpenAI 实际账单和剩余额度。
 

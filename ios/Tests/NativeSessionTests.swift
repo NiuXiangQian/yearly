@@ -66,7 +66,7 @@ private final class SessionHTTP: URLProtocol {
             headers["Content-Type"] = "text/event-stream"
             body = """
             event: stage
-            data: {"stage":"ranking"}
+            data: {"stage":"matching"}
 
             event: result
             data: {"id":42,"media_type":"photo"}
@@ -689,23 +689,23 @@ private final class SessionHTTP: URLProtocol {
         let (searchCompletion, searchItems) = try await session.searchMemories(["query": "海边玩沙"],
             onStage: { stages.append($0) }, onResult: { (item: NativeTimelineItem) in streamed.append(item.id) })
         let aiResult = NativeSearchPage(searchCompletion, items: searchItems)
-        precondition(stages == ["ranking"] && streamed == [42])
+        precondition(stages == ["matching"] && streamed == [42])
         precondition(aiResult.items.first?.id == 42)
         let aiRequest = SessionHTTP.requests.last!
         precondition(aiRequest.httpMethod == "POST" && aiRequest.timeoutInterval == 150)
         precondition(aiRequest.value(forHTTPHeaderField: "Accept") == "text/event-stream")
         precondition(aiRequest.value(forHTTPHeaderField: "X-CSRF-Token") == "test-csrf")
         precondition(aiRequest.value(forHTTPHeaderField: "Origin") == "https://native.invalid")
-        func searchPage(_ ids: ClosedRange<Int>, page: Int, total: Int, nextBatch: Int? = nil) -> NativeSearchPage {
+        func searchPage(_ ids: ClosedRange<Int>, page: Int, total: Int) -> NativeSearchPage {
             NativeSearchPage(items: ids.map { NativeTimelineItem(id: $0) }, search_id: "sample", page: page, total: total,
-                             page_size: 20, next_batch: nextBatch, indexed: nil, filters: nil)
+                             page_size: 20, indexed: nil, filters: nil)
         }
-        var searchResults = NativeSearchResults(query: "多多", firstPage: searchPage(1...20, page: 1, total: 25, nextBatch: 48))
-        precondition(searchResults.items.map(\.id) == Array(1...20) && searchResults.nextPage == 2 && searchResults.nextBatch == 48)
-        searchResults.append(searchPage(21...25, page: 2, total: 25, nextBatch: 48))
-        precondition(searchResults.items.map(\.id) == Array(1...25) && searchResults.nextPage == nil && searchResults.nextBatch == 48)
+        var searchResults = NativeSearchResults(query: "多多", firstPage: searchPage(1...20, page: 1, total: 25))
+        precondition(searchResults.items.map(\.id) == Array(1...20) && searchResults.nextPage == 2)
+        searchResults.append(searchPage(21...25, page: 2, total: 25))
+        precondition(searchResults.items.map(\.id) == Array(1...25) && searchResults.nextPage == nil)
         searchResults.append(searchPage(21...27, page: 2, total: 27))
-        precondition(searchResults.items.map(\.id) == Array(1...27) && searchResults.nextBatch == nil)
+        precondition(searchResults.items.map(\.id) == Array(1...27))
 
         searchResults = NativeSearchResults(query: "多多", firstPage: searchPage(1...20, page: 1, total: 41))
         searchResults.remove(2)

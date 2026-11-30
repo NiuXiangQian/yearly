@@ -558,7 +558,6 @@ struct NativeSearchPage: Decodable {
     let page: Int
     let total: Int
     let page_size: Int
-    let next_batch: Int?
     let indexed: Int?
     let filters: Filters?
 }
@@ -566,7 +565,7 @@ struct NativeSearchPage: Decodable {
 extension NativeSearchPage {
     init(_ completion: NativeSearchCompletion, items: [NativeTimelineItem]) {
         self.init(items: items, search_id: completion.search_id, page: completion.page, total: completion.total,
-                  page_size: completion.page_size, next_batch: completion.next_batch,
+                  page_size: completion.page_size,
                   indexed: completion.indexed, filters: completion.filters)
     }
 }
@@ -579,7 +578,6 @@ struct NativeSearchResults {
     private(set) var items: [NativeTimelineItem] = []
     private(set) var total = 0
     private(set) var page = 0
-    private(set) var nextBatch: Int?
     private var pageSize = 1
 
     var nextPage: Int? { page * pageSize < total ? page + 1 : nil }
@@ -596,7 +594,6 @@ struct NativeSearchResults {
         page = result.page
         pageSize = result.page_size
         total = result.total
-        nextBatch = result.next_batch
         guard total > 0 else {
             items.removeAll()
             return

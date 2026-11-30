@@ -30,6 +30,8 @@ class Settings(BaseSettings):
     max_file_size: int = 50 * 1024**3
     session_hours: int = 30 * 24
     ai_search_enabled: bool = False
+    ai_search_vector_url: str = "http://127.0.0.1:6333"
+    ai_search_min_score: float = Field(default=0.46, ge=0, le=1)
     openai_api_key: str = Field(default="", repr=False)
     openai_proxy_url: str = Field(default="", repr=False)
     ai_analysis_model: Literal["gpt-4.1-mini", "gpt-6.1-sol"] = "gpt-6.1-sol"

@@ -3,7 +3,6 @@ import SwiftUI
 struct NativeAISearch: View {
     private enum PageFailure {
         case page(Int, String)
-        case more(String)
         case expired
     }
 
@@ -47,7 +46,6 @@ struct NativeAISearch: View {
         switch stage {
         case "understanding": "正在理解描述…"
         case "matching": "正在查找候选影像…"
-        case "ranking": "正在核对候选画面…"
         default: "正在查找…"
         }
     }
@@ -253,8 +251,7 @@ struct NativeAISearch: View {
         let items = (results?.items ?? []) + streamedItems
         let total = (results?.total ?? 0) + streamedItems.count
         VStack(alignment: .leading, spacing: 5) {
-            Text(total > 0 ? "已找到 \(total) 项回忆" :
-                results?.nextBatch != nil ? "这批暂未找到匹配" : "未找到相关影像")
+            Text(total > 0 ? "已找到 \(total) 项回忆" : "未找到相关影像")
                 .font(.headline).accessibilityAddTraits(.isHeader)
             if let results, results.query != term || resultScope != filters, let resultScope {
                 Text("“\(results.query)”  ·  \(scopeText(resultScope))")
@@ -264,8 +261,7 @@ struct NativeAISearch: View {
                 Text("识别到 \(interpreted)").font(.footnote).foregroundStyle(NativeTheme.secondaryText)
             }
             if let results, total == 0 {
-                Text(results.nextBatch != nil ? "可以继续查找剩余影像。" :
-                    results.indexed == 0 ? "当前范围暂无已分析的影像，可以调整筛选。" : "试试换个物品、动作或地点，也可以放宽筛选。")
+                Text(results.indexed == 0 ? "当前范围暂无已分析的影像，可以调整筛选。" : "试试换个物品、动作或地点，也可以放宽筛选。")
                     .font(.subheadline).foregroundStyle(NativeTheme.secondaryText)
             }
         }
@@ -326,25 +322,17 @@ struct NativeAISearch: View {
         VStack(spacing: 8) {
             if pageTask != nil {
                 ProgressView("正在加载结果…").tint(NativeTheme.accent)
-            } else if busy && stage == "more" {
-                ProgressView("正在继续查找…").tint(NativeTheme.accent)
             } else if let pageFailure {
                 switch pageFailure {
                 case let .page(page, detail):
                     Text(detail).font(.footnote).foregroundStyle(NativeTheme.inputError)
                     Button("重试加载") { loadPage(page) }.buttonStyle(NativeActionStyle(compact: true))
-                case let .more(detail):
-                    Text(detail).font(.footnote).foregroundStyle(NativeTheme.inputError)
-                    Button("重试继续查找") { continueSearch(results) }.buttonStyle(NativeActionStyle(compact: true))
                 case .expired:
                     Text("搜索结果已过期").font(.footnote).foregroundStyle(NativeTheme.secondaryText)
                     Button("重新搜索") { repeatSearch(results) }.buttonStyle(NativeActionStyle(compact: true))
                 }
             } else if let nextPage = results.nextPage {
                 Button("加载更多结果") { loadPage(nextPage) }.buttonStyle(NativeActionStyle(compact: true))
-            } else if results.nextBatch != nil {
-                Button("继续查找") { continueSearch(results) }
-                    .buttonStyle(NativeActionStyle(kind: results.total == 0 ? .primary : .secondary, compact: true))
             }
         }
         .frame(maxWidth: .infinity).multilineTextAlignment(.center).disabled(busy)
@@ -371,35 +359,6 @@ struct NativeAISearch: View {
             } catch {
                 if !Task.isCancelled {
                     pageFailure = (error as? NativeAPIError)?.status == 410 ? .expired : .page(page, friendly(error))
-                }
-            }
-        }
-    }
-
-    private func continueSearch(_ current: NativeSearchResults) {
-        guard !busy, let nextBatch = current.nextBatch else { return }
-        queryFocused = false
-        searchFailure = nil; pageFailure = nil; stage = "more"
-        searchTask = Task {
-            defer { if !Task.isCancelled { searchTask = nil } }
-            do {
-                var next: Int? = nextBatch
-                while let batch = next {
-                    streamedItems = []
-                    let (completion, items) = try await store.session.searchMemories(
-                        ["search_id": current.searchID, "next_batch": batch], onResult: { (item: NativeTimelineItem) in
-                            if results?.items.contains(where: { $0.id == item.id }) != true { streamedItems.append(item) }
-                        })
-                    try Task.checkCancellation()
-                    let value = NativeSearchPage(completion, items: items)
-                    results?.append(value)
-                    streamedItems = []
-                    if value.total > current.total { break }
-                    next = value.next_batch
-                }
-            } catch {
-                if !Task.isCancelled {
-                    pageFailure = (error as? NativeAPIError)?.status == 410 ? .expired : .more(friendly(error))
                 }
             }
         }

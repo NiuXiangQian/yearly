@@ -12,15 +12,14 @@ const query = ref("");
 const busy = ref(false), composing = ref(false);
 const error = ref("");
 const stage = ref("waiting"), elapsed = ref(0);
-const stageLabels: Record<string, string> = { waiting: "正在提交搜索…", understanding: "正在理解描述…", matching: "正在查找候选影像…", ranking: "正在核对画面并筛选结果…" };
+const stageLabels: Record<string, string> = { waiting: "正在提交搜索…", understanding: "正在理解描述…", matching: "正在查找候选影像…" };
 let activeSearch: AbortController | undefined;
 onUnmounted(() => activeSearch?.abort());
 const results = ref<SearchPage>();
 const streamed = ref<SearchItem[]>([]);
 const visibleItems = computed(() => streamed.value.length ? streamed.value : results.value?.items ?? []);
 const pageCount = computed(() => results.value ? Math.ceil(results.value.total / results.value.page_size) : 0);
-const pending = ref<"page" | "more">();
-const paging = computed(() => pending.value !== undefined);
+const paging = ref(false);
 const detail = ref<number | null>(null);
 const status = ref<{ enabled: boolean; indexed: number; total: number; failed: number }>();
 const interpreted = computed(() => results.value?.filters);
@@ -50,7 +49,7 @@ async function search() {
 }
 async function changePage(page: number) {
   if (!results.value || paging.value || busy.value || page < 1 || page > pageCount.value) return;
-  pending.value = "page";
+  paging.value = true;
   error.value = "";
   try {
     const value = await api<SearchPage>(`/ai-search/results/${results.value.search_id}?page=${page}`);
@@ -58,27 +57,7 @@ async function changePage(page: number) {
     streamed.value = [];
   }
   catch (e) { error.value = (e as Error).message; }
-  finally { pending.value = undefined; }
-}
-async function continueSearch() {
-  const current = results.value;
-  if (!current || current.next_batch == null || paging.value || busy.value) return;
-  pending.value = "more";
-  error.value = "";
-  const controller = new AbortController(); activeSearch = controller;
-  try {
-    let next = current.next_batch;
-    while (!controller.signal.aborted) {
-      streamed.value = [];
-      const result = await searchMemories({ search_id: current.search_id, next_batch: next }, controller.signal,
-        item => streamed.value.push(item));
-      results.value = { ...result, filters: current.filters };
-      streamed.value = [];
-      if (result.total > current.total || result.next_batch == null) break;
-      next = result.next_batch;
-    }
-  } catch (e) { if (!controller.signal.aborted) error.value = (e as Error).message; }
-  finally { activeSearch = undefined; pending.value = undefined; }
+  finally { paging.value = false; }
 }
 onMounted(loadStatus);
 </script>
@@ -119,10 +98,7 @@ onMounted(loadStatus);
           <p>{{ item.search_description }}</p>
         </div>
       </div>
-      <div v-else-if="results" class="ai-search-empty">{{ t(results.next_batch != null ? "这批暂未找到匹配，可以继续查找。" : "没有找到相关影像，试试描述场景、物体或动作，或放宽时间线筛选。") }}</div>
-      <button v-if="results && results.next_batch != null && results.page >= pageCount" type="button" class="chip ai-search-more" :disabled="paging" @click="continueSearch">
-        {{ t(pending === "more" ? "正在继续查找…" : "继续查找") }}
-      </button>
+      <div v-else-if="results" class="ai-search-empty">{{ t("没有找到相关影像，试试描述场景、物体或动作，或放宽时间线筛选。") }}</div>
     </template>
     <div v-else-if="!busy" class="ai-search-examples">
       <span>{{ t("试着找找") }}</span>
@@ -154,6 +130,5 @@ onMounted(loadStatus);
 .ai-search-examples { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 24px 0; }
 .ai-search-examples .chip { min-height: 40px; white-space: normal; text-align: left; }
 .ai-search-empty { padding: 32px 0; line-height: 1.8; color: var(--muted); }
-.ai-search-more { margin-top: 16px; min-height: 44px; }
 @media (max-width: 600px) { .ai-search-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .ai-search-form { flex-wrap: wrap; } .ai-search-form input { flex-basis: 100%; } .ai-search-form button { width: 100%; } }
 </style>
