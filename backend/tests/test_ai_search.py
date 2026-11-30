@@ -91,7 +91,8 @@ def provider(monkeypatch, vector_index):
             return {"data": [{"embedding": vector()}]}
         schema = payload.get("response_format", {}).get("json_schema", {}).get("name")
         if schema == "QueryPlan":
-            content = json.dumps(dict(scene="海边玩沙", start=None, end=None, profile_ids=[], profile_mentions=[], media_type=None))
+            content = json.dumps(dict(scene="海边玩沙", recall_terms=[], start=None, end=None,
+                                      profile_ids=[], profile_mentions=[], media_type=None))
         else:
             content = "海边玩沙的孩子，旁边有蓝色小桶。"
         return {"choices": [{"finish_reason": "stop", "message": {"content": content}}]}
@@ -253,7 +254,7 @@ def test_inferred_date_person_and_type_are_intersected(context, provider, monkey
     real_chat = ai.chat
     def planned(db, system, content, schema=None):
         if schema is ai.QueryPlan:
-            return schema(scene='', start='2025-06-01',end='2025-08-31',profile_ids=[person['id']],profile_mentions=['哥哥'],media_type='photo')
+            return schema(scene='', recall_terms=[], start='2025-06-01',end='2025-08-31',profile_ids=[person['id']],profile_mentions=['哥哥'],media_type='photo')
         return real_chat(db,system,content,schema)
     monkeypatch.setattr(ai,'chat',planned)
     response=context.client.post('/api/ai-search',json={'query':'去年夏天哥哥的照片'})
@@ -282,7 +283,7 @@ def test_person_filters_require_specific_mentions_in_query(context, provider, mo
 
     def planned(db, system, content, schema=None):
         if schema is ai.QueryPlan:
-            return schema(scene="过生日吃蛋糕", start=None, end=None,
+            return schema(scene="过生日吃蛋糕", recall_terms=[], start=None, end=None,
                           profile_ids=[mother], profile_mentions=[mention], media_type=None)
 
 
@@ -317,6 +318,35 @@ def test_small_scope_uses_vector_recall_and_streams_progress(context, provider):
     assert [value["stage"] for event, value in events if event == "stage"] == ["understanding", "matching"]
     assert events[-2][1]["id"] == mid
     assert events[-1][1]["item_ids"] == [mid]
+
+
+@pytest.mark.parametrize("anchor_score", [0.62, 0.45])
+def test_supplemental_recall_requires_a_strong_match_and_scene_evidence(context, provider, vector_index, monkeypatch, anchor_score):
+    def planned(db, system, content, schema):
+        return schema(scene="海边玩沙", recall_terms=[["海边", "沙"], ["海岸", "沙堡"]],
+                      start=None, end=None, profile_ids=[], profile_mentions=[], media_type=None)
+
+    stub_plan(monkeypatch, planned)
+    ids = []
+    for description, tags, score in [
+        ("海边玩沙", [], anchor_score),
+        ("在海岸堆了沙堡", [], 0.43),
+        ("一个孩子蹲在地上", ["海边", "沙滩"], 0.40),
+        ("在海岸散步", [], 0.445),
+        ("在海岸堆了沙堡", [], 0.37),
+    ]:
+        mid = upload(context)["media_id"]
+        ids.append(mid)
+        add_index(context, mid, description, [score, (1 - score**2)**0.5] + [0] * (ai.DIMENSIONS - 2))
+        if tags:
+            assert context.client.put(f"/api/media/{mid}", json={"tags": tags}).status_code == 200
+    sync_vectors(context)
+
+    result = complete_search(context.client.post("/api/ai-search", json={"query": "海边玩沙"}))
+    assert [item["id"] for item in result["items"]] == (ids[:3] if anchor_score > 0.46 else [])
+    assert len(vector_index.searches) == 1
+    assert [endpoint for endpoint, _ in provider] == ["embeddings"]
+    assert "recall_terms" not in result["filters"]
 
 
 def test_unlimited_results_page_in_stable_order_with_current_visibility(context, provider):

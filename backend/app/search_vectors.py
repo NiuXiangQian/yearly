@@ -54,7 +54,8 @@ class SearchVectorIndex:
             "params": {"exact": True}, "score_threshold": min_score, "limit": len(ids),
             "with_payload": False, "with_vector": False,
         })
-        return [point["id"] for point in sorted(result["points"], key=lambda point: (-point["score"], -point["id"]))]
+        points = sorted(result["points"], key=lambda point: (-point["score"], -point["id"]))
+        return [(point["id"], point["score"]) for point in points]
 
 
 @lru_cache(maxsize=2)

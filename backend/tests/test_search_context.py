@@ -26,7 +26,7 @@ def test_mother_birthday_uses_live_tags_and_confirmed_identity_and_respects_corr
     def plan(db,system,content,schema=None):
         payload=json.loads(content)
         assert '生日' in payload['tag_library']
-        return schema(scene='生日庆祝、生日蛋糕、蜡烛',start=None,end=None,profile_ids=[mom],profile_mentions=['妈妈'],media_type=None)
+        return schema(scene='生日庆祝、生日蛋糕、蜡烛',recall_terms=[],start=None,end=None,profile_ids=[mom],profile_mentions=['妈妈'],media_type=None)
     stub_plan(monkeypatch, plan)
     def search():
         sync_vectors(context)
