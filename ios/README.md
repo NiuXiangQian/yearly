@@ -76,7 +76,7 @@ xcrun devicectl device process launch --device "$YEARLY_DEVICE_ID" family.yearly
    ```
 
 3. 首次启用或更换共用证书时，在指定签名 Mac 的 Xcode → Settings → Accounts → Manage Certificates 导出包含证书和私钥的 `.p12`，使用至少 24 个字符的随机密码，并将密码存入密码管理器。必须运行 `./scripts/ios.sh signing-publish /安全路径/Yearly.p12`，先将 `identity.p12` 上传到私有 OSS 对应的证书指纹目录，再发布 `profiles.zip`。两个对象都开启服务端加密，密码通过独立渠道交接。
-4. 交付前，在另一台 Mac 执行 `./scripts/ios.sh signing-fetch-key "$HOME/Downloads/Yearly.p12"`，双击下载的文件并输入密码，将证书和私钥导入登录钥匙串。两台分别执行 `./scripts/ios.sh signing-check`，确认指纹与三个到期时间一致。换机时沿用这套恢复步骤，恢复后即可构建或接手续签。日常按上面的 `device` 命令构建。需要 Release 时设置 `YEARLY_DEVICE_CONFIGURATION=Release`。
+4. 发布后运行 `./scripts/ios.sh signing-fetch-key /安全路径/Yearly-readback.p12`，确认备份能用保存的密码恢复同一证书和私钥，再用 `./scripts/ios.sh signing-check` 核对 OSS 描述文件。另一台 Mac 首次构建或接手续签时，使用同一命令下载 `.p12`，双击文件并输入密码，将证书和私钥导入登录钥匙串，然后运行 `./scripts/ios.sh signing-check`，确认指纹、三个到期时间和设备覆盖。日常按上面的 `device` 命令构建。需要 Release 时设置 `YEARLY_DEVICE_CONFIGURATION=Release`。
 5. 同一张证书续签时，先核验 OSS 上的 `identity.p12` 可下载、密码可取得，再由指定签名 Mac 更新三个覆盖全部 iPhone 的描述文件。运行 `./scripts/ios.sh signing-publish` 更新描述文件包，复用现有私钥备份。随后在两台 iPhone 上覆盖安装，分别启动验收。需要更换证书时，先确认两台 iPhone 上的安装受影响范围，再按第 3、4 步发布和恢复新证书的签名材料。
 
 OSS 路径包含 Team ID、主 Bundle ID 和证书 SHA-1。共用签名配置缺失、证书过期或被吊销、任一描述文件过期或少一台设备、OSS 读取失败时，`device` 会在构建前报错。签名记录上传失败时，修复后重跑构建再安装。首次配置时可用 `signing-check` 检查本机描述文件。
