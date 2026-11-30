@@ -11,6 +11,7 @@ struct NativeAISearch: View {
     let onLocate: (NativeTimelineItem) -> Void
     @NativeDismiss private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var queryFocused: Bool
     @State private var query = ""
     @State private var filters: NativeTimelineFilterSelection
@@ -37,6 +38,11 @@ struct NativeAISearch: View {
     }
 
     private static let mediaNames = ["photo": "照片", "video": "视频", "live_photo": "实况"]
+    private static let progressTint = Color(UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.69, green: 0.79, blue: 0.68, alpha: 1)
+            : UIColor(red: 0.30, green: 0.42, blue: 0.33, alpha: 1)
+    })
     private var historyKey: NativeInputHistory.Key { .account(.sceneSearch, scope: store.session.cacheScope) }
     private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var tooLong: Bool { term.unicodeScalars.count > 200 }
@@ -44,9 +50,9 @@ struct NativeAISearch: View {
     private var canSearch: Bool { !busy && !term.isEmpty && !tooLong }
     private var stageLabel: String {
         switch stage {
-        case "understanding": "正在理解描述…"
-        case "matching": "正在查找候选影像…"
-        default: "正在查找…"
+        case "understanding": "正在理解描述"
+        case "matching": "正在匹配影像"
+        default: "正在准备搜索"
         }
     }
 
@@ -82,10 +88,6 @@ struct NativeAISearch: View {
                 }
                 .buttonStyle(.borderless).disabled(busy)
                 .accessibilityLabel("搜索筛选").accessibilityValue(scopeText(filters))
-                if busy && stage != "more" {
-                    ProgressView(stageLabel).tint(NativeTheme.accent).font(.subheadline)
-                        .padding(.bottom, 8)
-                }
             }
             .frame(maxWidth: 720).padding(.horizontal, 16).padding(.top, 2)
             .frame(maxWidth: .infinity).background(NativeTheme.surface)
@@ -107,9 +109,9 @@ struct NativeAISearch: View {
                                 .disabled(!canSearch)
                         }
                     }
-                    if results != nil || !streamedItems.isEmpty {
+                    if busy || results != nil || !streamedItems.isEmpty {
                         resultsContent(results)
-                    } else if !busy && searchFailure == nil {
+                    } else if searchFailure == nil {
                         suggestions
                     }
                 }
@@ -250,27 +252,72 @@ struct NativeAISearch: View {
     @ViewBuilder private func resultsContent(_ results: NativeSearchResults?) -> some View {
         let items = (results?.items ?? []) + streamedItems
         let total = (results?.total ?? 0) + streamedItems.count
-        VStack(alignment: .leading, spacing: 5) {
-            Text(total > 0 ? "已找到 \(total) 项回忆" : "未找到相关影像")
-                .font(.headline).accessibilityAddTraits(.isHeader)
-            if let results, results.query != term || resultScope != filters, let resultScope {
-                Text("“\(results.query)”  ·  \(scopeText(resultScope))")
-                    .font(.footnote).foregroundStyle(NativeTheme.secondaryText)
-            }
-            if let interpreted = results?.filters.map(inferredText), !interpreted.isEmpty {
-                Text("识别到 \(interpreted)").font(.footnote).foregroundStyle(NativeTheme.secondaryText)
-            }
-            if let results, total == 0 {
-                Text(results.indexed == 0 ? "当前范围暂无已分析的影像，可以调整筛选。" : "试试换个物品、动作或地点，也可以放宽筛选。")
-                    .font(.subheadline).foregroundStyle(NativeTheme.secondaryText)
+        let receiving = busy && results == nil
+        if receiving {
+            searchProgress(received: items.count)
+        } else {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(total > 0 ? "已找到 \(total) 项回忆" : "未找到相关影像")
+                    .font(.headline).accessibilityAddTraits(.isHeader)
+                if let results, results.query != term || resultScope != filters, let resultScope {
+                    Text("“\(results.query)”  ·  \(scopeText(resultScope))")
+                        .font(.footnote).foregroundStyle(NativeTheme.secondaryText)
+                }
+                if let interpreted = results?.filters.map(inferredText), !interpreted.isEmpty {
+                    Text("识别到 \(interpreted)").font(.footnote).foregroundStyle(NativeTheme.secondaryText)
+                }
+                if let results, total == 0 {
+                    Text(results.indexed == 0 ? "当前范围暂无已分析的影像，可以调整筛选。" : "试试换个物品、动作或地点，也可以放宽筛选。")
+                        .font(.subheadline).foregroundStyle(NativeTheme.secondaryText)
+                }
             }
         }
-        if !items.isEmpty {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 230 : 134), spacing: 12)], spacing: 14) {
+        if receiving || !items.isEmpty {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 230 : 134), spacing: 12,
+                                         alignment: .top)], spacing: 14) {
                 ForEach(items) { item in resultTile(item) }
+                if receiving {
+                    ForEach(items.count..<max(items.count, 2), id: \.self) { _ in
+                        VStack(alignment: .leading, spacing: 0) {
+                            RoundedRectangle(cornerRadius: 12)
+                                .fill(NativeTheme.secondaryText.opacity(0.10))
+                                .aspectRatio(1, contentMode: .fit)
+                            Capsule().fill(NativeTheme.secondaryText.opacity(0.15))
+                                .frame(width: 66, height: 7).frame(height: 44)
+                        }
+                        .accessibilityHidden(true)
+                    }
+                }
             }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: items.isEmpty)
         }
         if let results { resultsFooter(results) }
+    }
+
+    private func searchProgress(received: Int) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "photo.on.rectangle.angled")
+                .font(.system(size: 20, weight: .medium))
+                .foregroundStyle(Self.progressTint)
+                .frame(width: 44, height: 44)
+                .background(Self.progressTint.opacity(0.11), in: RoundedRectangle(cornerRadius: 12))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(received == 0 ? stageLabel : "已找到 \(received) 项回忆")
+                    .font(.headline)
+                Text(received == 0 ? "找到的影像会陆续显示" : "正在接收这一页的结果")
+                    .font(.subheadline).foregroundStyle(NativeTheme.secondaryText)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            if !reduceMotion {
+                ProgressView().tint(Self.progressTint).accessibilityHidden(true)
+            }
+        }
+        .padding(14)
+        .background(NativeTheme.surface, in: RoundedRectangle(cornerRadius: 16))
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("search-progress")
     }
 
     private func resultTile(_ item: NativeTimelineItem) -> some View {
