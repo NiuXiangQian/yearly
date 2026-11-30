@@ -1052,6 +1052,7 @@ private struct NativeMapCanvas: UIViewRepresentable {
         view.showsCompass = false
         view.register(MKMarkerAnnotationView.self, forAnnotationViewWithReuseIdentifier: "media-count")
         view.register(NativeMapPhotoAnnotationView.self, forAnnotationViewWithReuseIdentifier: "media-cover")
+        view.register(MKUserLocationView.self, forAnnotationViewWithReuseIdentifier: "current-location")
         context.coordinator.attach(to: view)
         return view
     }
@@ -1262,6 +1263,12 @@ private struct NativeMapCanvas: UIViewRepresentable {
         }
 
         func mapView(_ mapView: MKMapView, viewFor annotation: any MKAnnotation) -> MKAnnotationView? {
+            if annotation is MKUserLocation {
+                let dot = mapView.dequeueReusableAnnotationView(withIdentifier: "current-location", for: annotation)
+                dot.displayPriority = .required
+                dot.zPriority = .max
+                return dot
+            }
             guard let annotation = annotation as? NativeMapAnnotation else { return nil }
             let group = annotation.group
             let marker: MKAnnotationView
