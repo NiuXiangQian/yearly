@@ -332,8 +332,9 @@ def test_supplemental_recall_requires_a_strong_match_and_scene_evidence(context,
         ("海边玩沙", [], anchor_score),
         ("在海岸堆了沙堡", [], 0.43),
         ("一个孩子蹲在地上", ["海边", "沙滩"], 0.40),
+        ("另一张海岸沙堡照片", [], 0.37),
         ("在海岸散步", [], 0.445),
-        ("在海岸堆了沙堡", [], 0.37),
+        ("在海岸堆了沙堡", [], 0.35),
     ]:
         mid = upload(context)["media_id"]
         ids.append(mid)
@@ -343,7 +344,7 @@ def test_supplemental_recall_requires_a_strong_match_and_scene_evidence(context,
     sync_vectors(context)
 
     result = complete_search(context.client.post("/api/ai-search", json={"query": "海边玩沙"}))
-    assert [item["id"] for item in result["items"]] == (ids[:3] if anchor_score > 0.46 else [])
+    assert [item["id"] for item in result["items"]] == (ids[:4] if anchor_score > 0.46 else [])
     assert len(vector_index.searches) == 1
     assert [endpoint for endpoint, _ in provider] == ["embeddings"]
     assert "recall_terms" not in result["filters"]

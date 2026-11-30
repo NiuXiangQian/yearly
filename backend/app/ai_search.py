@@ -44,7 +44,7 @@ log = logging.getLogger(__name__)
 CHAT_MODEL = "gpt-4.1-mini"
 EMBED_MODEL = "text-embedding-3-small"
 PAGE_SIZE = 20
-RECALL_SCORE_MARGIN = 0.08
+RECALL_SCORE_MARGIN = 0.10
 VECTOR_SYNC_SECONDS = 15
 VECTOR_SYNC_BATCH = 128
 
