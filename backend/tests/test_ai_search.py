@@ -535,10 +535,20 @@ def test_falling_snow_requires_evidence_in_the_scene(context, provider, monkeypa
 def test_compound_scenes_verify_description_evidence_and_keep_semantic_recall(context, provider, monkeypatch):
     sitting = upload(context)["media_id"]
     running = upload(context)["media_id"]
+    related = upload(context)["media_id"]
+    wrong_subject = upload(context)["media_id"]
+    video = upload(context, media_type="video", files=[file_payload(name="clip.mov")])["media_id"]
     hidden = upload(context)["media_id"]
-    visible_caption = "幼犬四爪离地，跃过一片青草。"
-    add_index(context, sitting, "一只狗坐在草地上。")
-    add_index(context, running, visible_caption, [0.4, (1 - 0.4**2)**0.5] + [0] * (ai.DIMENSIONS - 2))
+    sitting_caption = "一只狗坐在草地上。"
+    still_caption = "幼犬四爪离地，跃过一片青草。"
+    related_caption = "一只小狗在干草坡上朝镜头迈步。"
+    wrong_subject_caption = "一名小孩在草坪上奔跑。"
+    video_caption = "0.0秒：犬进入青草覆盖的空地。\n0.6秒：犬侧身追逐同伴。"
+    for mid, caption, score in (
+        (sitting, sitting_caption, 1), (running, still_caption, 0.4), (related, related_caption, 1),
+        (wrong_subject, wrong_subject_caption, 1), (video, video_caption, 0.44),
+    ):
+        add_index(context, mid, caption, [score, (1 - score**2)**0.5] + [0] * (ai.DIMENSIONS - 2))
     add_index(context, hidden, "一只狗在草地上奔跑。")
     with context.db() as db:
         db.get(Media, hidden).share_allowed = False
@@ -547,33 +557,49 @@ def test_compound_scenes_verify_description_evidence_and_keep_semantic_recall(co
     original = ai.chat
     checks = []
 
-    def planned(db, system, content, schema=None):
+    def planned(db, system, content, schema=None, *, model=None):
         if schema is ai.QueryPlan:
             return schema(scene="一只狗在草地上奔跑", recall_terms=[], start=None, end=None, profile_ids=[],
                           profile_mentions=[], media_type=None, location=None, camera_location=None, conditions=[],
                           verify_scene="action")
-        if schema is ai.SceneMatches:
-            descriptions = json.loads(content)["records"]
-            assert descriptions == [
-                {"n": 1, "description": "画面：一只狗坐在草地上。"},
-                {"n": 2, "description": "画面：" + visible_caption},
-            ]
+        if schema is ai.ActionMatches:
+            descriptions = {entry["description"]: entry["n"] for entry in json.loads(content)["records"]}
+            assert descriptions.keys() == {"画面：" + caption for caption in (
+                sitting_caption, still_caption, related_caption, wrong_subject_caption, video_caption,
+            )}
             checks.append(descriptions)
-            if system.startswith("逐条复核"):
-                return schema(matches=[{"n": 2, "evidence": ["幼犬四爪离地", "一片青草"]}])
-            return schema(matches=[{"n": 1, "evidence": ["狗坐在", "草地上"]},
-                                   {"n": 2, "evidence": ["幼犬四爪离地", "一片青草"]}])
-        return original(db, system, content, schema)
+            return schema(matches=[
+                {"n": descriptions["画面：" + sitting_caption], "relevance": "related",
+                 "subject": "一只狗", "action": "坐在", "environment": "草地上"},
+                {"n": descriptions["画面：" + still_caption], "relevance": "direct",
+                 "subject": "幼犬", "action": "四爪离地跃过", "environment": "一片青草"},
+                {"n": descriptions["画面：" + related_caption], "relevance": "direct",
+                 "subject": "小狗", "action": "朝镜头迈步", "environment": "干草坡"},
+                {"n": descriptions["画面：" + wrong_subject_caption], "relevance": "direct",
+                 "subject": "小狗", "action": "奔跑", "environment": "草坪"},
+                {"n": descriptions["画面：" + video_caption], "relevance": "direct",
+                 "subject": "犬", "action": "侧身追逐同伴", "environment": "青草覆盖的空地"},
+            ])
+        if schema is ai.ActionCorrections:
+            descriptions = {entry["description"]: entry["n"] for entry in json.loads(content)["records"]}
+            assert "画面：" + wrong_subject_caption not in descriptions
+            checks.append(descriptions)
+            return schema(corrections=[
+                {"n": descriptions["画面：" + sitting_caption], "relevance": "exclude"},
+                {"n": descriptions["画面：" + related_caption], "relevance": "related"},
+            ])
+        return original(db, system, content, schema, model=model)
 
     monkeypatch.setattr(ai, "chat", planned)
     act(context, "viewer")
     result = complete_search(context.client.post("/api/ai-search", json={"query": "一只狗在草地上奔跑"}))
-    assert [item["id"] for item in result["items"]] == [running]
+    assert [item["id"] for item in result["items"]] == [video, running, related]
     assert len(checks) == 2
     with context.db() as db:
         db.get(MediaSearchIndex, running).description = "幼犬在草地上趴着。"
         db.commit()
-    assert context.client.get(f"/api/ai-search/results/{result['search_id']}?page=1").json()["items"] == []
+    page = context.client.get(f"/api/ai-search/results/{result['search_id']}?page=1").json()
+    assert [item["id"] for item in page["items"]] == [video, related]
     assert len(checks) == 2
 
 
@@ -706,6 +732,34 @@ def test_video_frame_coverage_scales_with_duration(tmp_path,monkeypatch,duration
     assert len(seconds)==expected
     assert seconds[-1] >= duration*.8
     assert len([x for x in captured if x["type"]=="image_url"])==expected
+
+
+@pytest.mark.parametrize("has_motion", [True, False])
+def test_live_photo_search_combines_still_with_available_motion(monkeypatch, has_motion):
+    db = SimpleNamespace(
+        get=lambda *args: SimpleNamespace(image_key="previews/still.webp"),
+        scalar=lambda _: SimpleNamespace(object_key="previews/motion.mp4") if has_motion else None,
+    )
+    storage = SimpleNamespace(bucket=SimpleNamespace(get_object=lambda _: io.BytesIO(b"still")))
+    monkeypatch.setattr(ai, "image_input", lambda raw: {"type": "image_url", "image_url": raw.decode()})
+    calls, captured = [], []
+
+    def frames(storage, preview, interval, count):
+        calls.append((preview.object_key, interval, count))
+        return [{"type": "image_url", "image_url": "motion"}], [0.0, 0.5]
+
+    monkeypatch.setattr(ai, "video_description_frames", frames)
+    monkeypatch.setattr(ai, "chat", lambda db, system, content, **kwargs: captured.extend(content) or "实况描述")
+    monkeypatch.setattr(ai, "embed", lambda *args: vector())
+    description, _, seconds = ai.analyze_media(
+        db, storage, SimpleNamespace(media_type="live_photo"), SimpleNamespace(sha256="test", media_id=1),
+    )
+    assert description == "实况描述"
+    assert [part["image_url"] for part in captured if part["type"] == "image_url"] == (
+        ["still", "motion"] if has_motion else ["still"]
+    )
+    assert seconds == ([0.0, 0.5] if has_motion else [])
+    assert calls == ([("previews/motion.mp4", 0.5, 7)] if has_motion else [])
 
 
 def test_parallel_budget_reservations_do_not_deadlock_or_exceed_limit(mysql_engine, monkeypatch):
