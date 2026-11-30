@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the offline gazetteer from Natural Earth, Audiala Places and Wikidata."""
+"""Build the offline gazetteer from the public sources in docs/storage-and-metadata.md."""
 
 import argparse
 from collections import defaultdict
@@ -44,6 +44,16 @@ PLACE_RADII = {
     "neighbourhood": 550, "park": 950, "palace": 550, "theme-park": 1_100, "zoo": 850,
 }
 
+# These points add coverage for a specific building and a neighbourhood.
+# The radii represent nearby capture locations rather than administrative boundaries.
+SUPPLEMENTAL_PLACES = (
+    # Getty CONA 700089730
+    ("landmark", "CHN", 39.8822, 116.4066, 200, ("祈年殿", "Hall of Prayer for Good Harvests")),
+    # GeoNames 1865047
+    ("neighbourhood", "JPN", 35.71691, 139.79575, 800, ("浅草", "Asakusa", "淺草")),
+)
+LANDMARK_ALIASES = {"Q243": ("埃菲尔铁塔", "艾菲尔铁塔", "埃菲爾鐵塔")}
+
 
 def landmark_rows(path, countries):
     with path.open(encoding="utf-8", newline="") as source:
@@ -60,7 +70,7 @@ def landmark_rows(path, countries):
             country = candidates[0]
             if len(candidates) > 1 and (actual := administrative_place(lat, lon, "country")) and actual[0] in candidates:
                 country = actual[0]
-            names = [p["name_zh"], p["name_en"], p["name_ja"]]
+            names = [p["name_zh"], p["name_en"], p["name_ja"], *LANDMARK_ALIASES.get(p["wikidata_id"], ())]
             if category == "park" and p["name_zh"].endswith("公园"):
                 names.append(p["name_zh"].removesuffix("公园"))
             if category == "tower" and p["name_zh"].endswith("铁塔"):
@@ -110,6 +120,7 @@ def main():
     all_rows.extend(city_rows(args.cities))
     all_rows.extend(landmark_rows(args.landmarks, codes))
     all_rows.extend(heritage_rows(args.heritage))
+    all_rows.extend(SUPPLEMENTAL_PLACES)
     seen = set()
     with sqlite3.connect(args.output) as db:
         db.executescript("""

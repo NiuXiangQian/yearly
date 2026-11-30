@@ -1,5 +1,6 @@
 from datetime import date
 
+from app.capture_geography import PlaceTerm, capture_place
 from app.map_geography import administrative_place, geographic_bounds
 from app.models import Child, Media, MediaChild, MediaFile, TimelineDay, TimelineFolder
 
@@ -114,6 +115,18 @@ def test_offline_boundary_data_and_bounds():
     assert administrative_place(37.7726, -122.4602, "country")[1] == "美国"
     assert administrative_place(0, 0, "country") is None
     assert geographic_bounds([(1, 180), (2, -180)]) == {"south": 1, "north": 2, "west": -180, "east": -180}
+
+
+def test_local_landmarks_and_aliases_are_resolved_from_the_bundled_map():
+    unrelated = (35.65858, 139.74543)
+    for name, point in (
+        ("祈年殿", (39.8822, 116.4066)),
+        ("浅草", (35.7110, 139.7967)),
+        ("埃菲尔铁塔", (48.85826, 2.29450)),
+    ):
+        term = PlaceTerm.from_name(name)
+        assert term.at_coordinate(point, capture_place(*point))
+        assert not term.at_coordinate(unrelated, capture_place(*unrelated))
 
 
 def test_map_stacks_use_visible_originals_and_anchor_to_a_real_photo(context, monkeypatch):

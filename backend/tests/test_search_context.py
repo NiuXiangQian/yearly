@@ -2,7 +2,7 @@ import json
 from fastapi import HTTPException
 from app import ai_search as ai
 from app.models import Media, MediaSearchIndex, Child
-from test_ai_search import provider, vector_index, add_index, vector, stub_plan, complete_search, sync_vectors
+from test_ai_search import provider, vector_index, add_index, vector, complete_search, sync_vectors
 from test_faces import confirm, image_media
 from test_auto_faces import indexed
 from conftest import upload
@@ -23,11 +23,19 @@ def test_mother_birthday_uses_live_tags_and_confirmed_identity_and_respects_corr
     unknown=upload(context)['media_id']
     for mid in [birthday,street,other,unknown]:add_index(context,mid,'室内合照',vector(-1) if mid in [birthday,street] else vector())
     for mid in [birthday,other,unknown]:context.client.put(f'/api/media/{mid}',json={'tags':['生日']})
+    chat = ai.chat
     def plan(db,system,content,schema=None):
         payload=json.loads(content)
-        assert '生日' in payload['tag_library']
-        return schema(scene='生日庆祝、生日蛋糕、蜡烛',recall_terms=[],start=None,end=None,profile_ids=[mom],profile_mentions=['妈妈'],media_type=None,location=None)
-    stub_plan(monkeypatch, plan)
+        if schema is ai.QueryPlan:
+            assert '生日' in payload['tag_library']
+            return schema(scene='生日庆祝、生日蛋糕、蜡烛', recall_terms=[], start=None, end=None, profile_ids=[mom],
+                          profile_mentions=['妈妈'], media_type=None, location=None, camera_location=None, conditions=[],
+                          verify_scene='event')
+        if schema is ai.SceneMatches:
+            assert payload['records'] == [{'n': 1, 'description': '画面：室内合照\n标签：生日'}]
+            return schema(matches=[{'n': 1, 'evidence': ['标签：生日']}])
+        return chat(db, system, content, schema)
+    monkeypatch.setattr(ai, 'chat', plan)
     def search():
         sync_vectors(context)
         return complete_search(context.client.post('/api/ai-search',json={'query':'妈妈过生日'}))

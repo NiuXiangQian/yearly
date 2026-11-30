@@ -94,7 +94,8 @@ def provider(monkeypatch, vector_index):
         schema = payload.get("response_format", {}).get("json_schema", {}).get("name")
         if schema == "QueryPlan":
             content = json.dumps(dict(scene="海边玩沙", recall_terms=[], start=None, end=None,
-                                      profile_ids=[], profile_mentions=[], media_type=None, location=None))
+                                      profile_ids=[], profile_mentions=[], media_type=None, location=None,
+                                      camera_location=None, conditions=[], verify_scene=None))
         else:
             content = "海边玩沙的孩子，旁边有蓝色小桶。"
         return {"choices": [{"finish_reason": "stop", "message": {"content": content}}]}
@@ -257,7 +258,9 @@ def test_inferred_date_person_and_type_are_intersected(context, provider, monkey
     real_chat = ai.chat
     def planned(db, system, content, schema=None):
         if schema is ai.QueryPlan:
-            return schema(scene='', recall_terms=[], start='2025-06-01',end='2025-08-31',profile_ids=[person['id']],profile_mentions=['哥哥'],media_type='photo', location=None)
+            return schema(scene='', recall_terms=[], start='2025-06-01', end='2025-08-31',
+                          profile_ids=[person['id']], profile_mentions=['哥哥'], media_type='photo', location=None,
+                          camera_location=None, conditions=[], verify_scene=None)
         return real_chat(db,system,content,schema)
     monkeypatch.setattr(ai,'chat',planned)
     response=context.client.post('/api/ai-search',json={'query':'去年夏天哥哥的照片'})
@@ -287,7 +290,8 @@ def test_person_filters_require_specific_mentions_in_query(context, provider, mo
     def planned(db, system, content, schema=None):
         if schema is ai.QueryPlan:
             return schema(scene="过生日吃蛋糕", recall_terms=[], start=None, end=None,
-                          profile_ids=[mother], profile_mentions=[mention], media_type=None, location=None)
+                          profile_ids=[mother], profile_mentions=[mention], media_type=None, location=None,
+                          camera_location=None, conditions=[], verify_scene=None)
 
 
     stub_plan(monkeypatch, planned)
@@ -327,7 +331,8 @@ def test_small_scope_uses_vector_recall_and_streams_progress(context, provider):
 def test_supplemental_recall_requires_a_strong_match_and_scene_evidence(context, provider, vector_index, monkeypatch, anchor_score):
     def planned(db, system, content, schema):
         return schema(scene="海边玩沙", recall_terms=[["海边", "沙"], ["海岸", "沙堡"]],
-                      start=None, end=None, profile_ids=[], profile_mentions=[], media_type=None, location=None)
+                      start=None, end=None, profile_ids=[], profile_mentions=[], media_type=None, location=None,
+                      camera_location=None, conditions=[], verify_scene=None)
 
     stub_plan(monkeypatch, planned)
     ids = []
@@ -366,8 +371,8 @@ def test_place_search_uses_gps_without_visual_keywords_and_excludes_similar_loca
     def planned(db, system, content, schema):
         query = json.loads(content)["query"]
         return schema(scene="", recall_terms=[], start=None, end=None, profile_ids=[],
-                      profile_mentions=[], media_type=None, location={
-                          "name": "天坛", "mention": query, "area": None, "capture": False,
+                      profile_mentions=[], media_type=None, conditions=[], verify_scene=None, camera_location=None, location={
+                          "name": "天坛", "mention": query, "area": None,
                           "visual_description": None, "visual_features": [],
                       })
 
@@ -400,10 +405,9 @@ def test_named_capture_place_and_scene_both_apply(context, provider, vector_inde
 
     def planned(db, system, content, schema):
         return schema(scene="红色灯光的夜景", recall_terms=[], start=None, end=None, profile_ids=[],
-                      profile_mentions=[], media_type=None, location={
-                          "name": "东京塔", "mention": "东京塔", "area": "日本", "capture": True,
-                          "visual_description": None, "visual_features": [],
-                      })
+                      profile_mentions=[], media_type=None, location=None,
+                      camera_location={"name": "东京塔", "mention": "东京塔"},
+                      conditions=[{"kind": "night", "mention": "夜景"}], verify_scene=None)
 
     stub_plan(monkeypatch, planned)
     result = complete_search(context.client.post("/api/ai-search", json={"query": "在日本东京塔拍的红色夜景"}))
@@ -415,18 +419,19 @@ def test_named_capture_place_and_scene_both_apply(context, provider, vector_inde
 def test_landmark_recall_finds_distant_views_without_name_and_rechecks_evidence_on_paging(
     context, provider, vector_index, monkeypatch,
 ):
-    close = upload(context, latitude=35.3608, longitude=138.7275)["media_id"]
+    close = upload(context, latitude=35.3608, longitude=138.7275, taken="2025-06-05T10:00:00")["media_id"]
     viewpoint = {"latitude": 35.508, "longitude": 138.764}
-    distant = upload(context, **viewpoint)["media_id"]
+    distant = upload(context, **viewpoint, taken="2025-06-06T10:00:00")["media_id"]
     no_gps = upload(context)["media_id"]
     station = upload(context, **viewpoint)["media_id"]
     hills = upload(context, **viewpoint)["media_id"]
     similar_abroad = upload(context, latitude=39.88, longitude=116.4)["media_id"]
+    filmed = upload(context, media_type="video", files=[file_payload(name="clip.mov")], **viewpoint)["media_id"]
     caption = "远处一座对称的锥形山，山顶积雪沿沟壑延伸。"
     # The unlocated image falls just below the general similarity threshold.
     weak_embedding = [0.42, (1 - 0.42**2)**0.5] + [0] * (ai.DIMENSIONS - 2)
     for mid, description in (
-        (close, "几个人在山道上休息。"), (distant, caption), (no_gps, caption),
+        (close, "几个人在山道上休息。"), (distant, caption), (no_gps, caption), (filmed, caption),
         (station, "站台列车上的海报印着一座锥形山与白雪。"),
         (hills, "阴天里可见层叠的绿色山丘和田地。"),
         (similar_abroad, caption),
@@ -436,18 +441,31 @@ def test_landmark_recall_finds_distant_views_without_name_and_rechecks_evidence_
 
     def planned(db, system, content, schema):
         query = json.loads(content)["query"]
-        return schema(scene="", recall_terms=[], start=None, end=None, profile_ids=[],
-                      profile_mentions=[], media_type=None, location={
-                          "name": "富士山", "mention": "富士山", "area": None, "capture": query.startswith("在"),
+        on_mountain = query == "在富士山拍的照片"
+        date = "2025-06-06" if "2025年" in query else None
+        return schema(scene="", recall_terms=[], start=date, end=date, profile_ids=[],
+                      profile_mentions=[], media_type=None, conditions=[], verify_scene=None,
+                      camera_location={"name": "富士山", "mention": "富士山"} if on_mountain else None,
+                      location=None if on_mountain else {
+                          "name": "富士山", "mention": "富士山", "area": None,
                           "visual_description": "对称锥形山体，山顶积雪",
                           "visual_features": [["圆锥", "锥形", "锥状"], ["积雪", "白雪", "雪顶"]],
                       })
 
     stub_plan(monkeypatch, planned)
     result = complete_search(context.client.post("/api/ai-search", json={"query": "富士山"}))
-    assert [item["id"] for item in result["items"]] == [close, distant, no_gps]
+    assert [item["id"] for item in result["items"]] == [close, filmed, distant, no_gps]
     for search in vector_index.searches:
-        assert set(search["filter"]["must"][0]["has_id"]) == {distant, no_gps}
+        assert set(search["filter"]["must"][0]["has_id"]) == {distant, no_gps, filmed}
+
+    for query, expected in (
+        ("拍到富士山的照片", [close, distant, no_gps]),
+        ("在北京拍到富士山", []),
+        ("在日本拍到富士山", [close, filmed, distant]),
+        ("2025年6月6日的富士山", [distant]),
+    ):
+        page = complete_search(context.client.post("/api/ai-search", json={"query": query}))
+        assert [item["id"] for item in page["items"]] == expected
 
     with context.db() as db:
         db.get(MediaSearchIndex, no_gps).description = "远处是海。"
@@ -455,11 +473,105 @@ def test_landmark_recall_finds_distant_views_without_name_and_rechecks_evidence_
         moved.latitude, moved.longitude = 39.88, 116.4
         db.commit()
     page = context.client.get(f"/api/ai-search/results/{result['search_id']}?page=1").json()
-    assert [item["id"] for item in page["items"]] == [close]
+    assert [item["id"] for item in page["items"]] == [close, filmed]
 
+    search_count = len(vector_index.searches)
     capture = complete_search(context.client.post("/api/ai-search", json={"query": "在富士山拍的照片"}))
     assert [item["id"] for item in capture["items"]] == [close]
-    assert len(vector_index.searches) == 2
+    assert len(vector_index.searches) == search_count
+
+
+def test_day_night_and_aliases_use_the_same_landmark(context, provider, monkeypatch):
+    coordinates = {"latitude": 35.65858, "longitude": 139.74543}
+    day = upload(context, **coordinates)["media_id"]
+    night = upload(context, **coordinates)["media_id"]
+    add_index(context, day, "钢架塔伸向浅蓝色的天空。")
+    add_index(context, night, "夜晚的东京塔亮起橙色灯光，天空是深蓝色。")
+    planned_queries = []
+
+    def planned(db, system, content, schema):
+        query = json.loads(content)["query"]
+        planned_queries.append(query)
+        conditions = [{"kind": kind, "mention": word} for kind, word in (("day", "白天"), ("night", "夜景")) if word in query]
+        return schema(scene="", recall_terms=[], start=None, end=None, profile_ids=[], profile_mentions=[], media_type=None,
+                      conditions=conditions, verify_scene=None, camera_location=None, location={
+                          "name": "东京铁塔", "mention": "东京铁塔" if query.startswith("东京铁塔") else "东京塔", "area": None,
+                          "visual_description": None, "visual_features": [],
+                      })
+
+    stub_plan(monkeypatch, planned)
+    for query, expected in (
+        ("东京塔", [night, day]), ("东京铁塔", [night, day]), ("东京塔的白天照片", [day]), ("东京塔的夜景", [night]),
+    ):
+        page = complete_search(context.client.post("/api/ai-search", json={"query": query}))
+        assert [item["id"] for item in page["items"]] == expected
+    assert planned_queries[:2] == ["东京铁塔", "东京铁塔"]
+
+    with context.db() as db:
+        db.get(MediaSearchIndex, night).description = "阳光照亮塔身。"
+        db.commit()
+    assert context.client.get(f"/api/ai-search/results/{page['search_id']}?page=1").json()["items"] == []
+    assert not provider
+
+
+def test_falling_snow_requires_evidence_in_the_scene(context, provider, monkeypatch):
+    falling = upload(context)["media_id"]
+    peak = upload(context)["media_id"]
+    pattern = upload(context)["media_id"]
+    add_index(context, falling, "路灯下，雪花正在缓缓飘落。")
+    add_index(context, peak, "蓝天白云，锥形山体顶部有白色积雪。")
+    add_index(context, pattern, "粉色布料上印有飘雪花状图案。")
+
+    stub_plan(monkeypatch, lambda db, system, content, schema: schema(
+        scene="", recall_terms=[], start=None, end=None, profile_ids=[], profile_mentions=[], media_type=None,
+        location=None, camera_location=None, conditions=[{"kind": "snowfall", "mention": "下雪"}], verify_scene=None,
+    ))
+    page = complete_search(context.client.post("/api/ai-search", json={"query": "下雪的照片"}))
+    assert [item["id"] for item in page["items"]] == [falling]
+    assert not provider
+
+
+def test_compound_scenes_verify_description_evidence_and_keep_semantic_recall(context, provider, monkeypatch):
+    sitting = upload(context)["media_id"]
+    running = upload(context)["media_id"]
+    hidden = upload(context)["media_id"]
+    visible_caption = "幼犬四爪离地，跃过一片青草。"
+    add_index(context, sitting, "一只狗坐在草地上。")
+    add_index(context, running, visible_caption, [0.4, (1 - 0.4**2)**0.5] + [0] * (ai.DIMENSIONS - 2))
+    add_index(context, hidden, "一只狗在草地上奔跑。")
+    with context.db() as db:
+        db.get(Media, hidden).share_allowed = False
+        db.commit()
+    sync_vectors(context)
+    original = ai.chat
+    checks = []
+
+    def planned(db, system, content, schema=None):
+        if schema is ai.QueryPlan:
+            return schema(scene="一只狗在草地上奔跑", recall_terms=[], start=None, end=None, profile_ids=[],
+                          profile_mentions=[], media_type=None, location=None, camera_location=None, conditions=[],
+                          verify_scene="action")
+        if schema is ai.SceneMatches:
+            descriptions = json.loads(content)["records"]
+            assert descriptions == [
+                {"n": 1, "description": "画面：一只狗坐在草地上。"},
+                {"n": 2, "description": "画面：" + visible_caption},
+            ]
+            checks.append(descriptions)
+            return schema(matches=[{"n": 1, "evidence": ["跑向镜头", "草地上"]},
+                                   {"n": 2, "evidence": ["幼犬四爪离地", "一片青草"]}])
+        return original(db, system, content, schema)
+
+    monkeypatch.setattr(ai, "chat", planned)
+    act(context, "viewer")
+    result = complete_search(context.client.post("/api/ai-search", json={"query": "一只狗在草地上奔跑"}))
+    assert [item["id"] for item in result["items"]] == [running]
+    assert len(checks) == 1
+    with context.db() as db:
+        db.get(MediaSearchIndex, running).description = "幼犬在草地上趴着。"
+        db.commit()
+    assert context.client.get(f"/api/ai-search/results/{result['search_id']}?page=1").json()["items"] == []
+    assert len(checks) == 1
 
 
 def test_unlimited_results_page_in_stable_order_with_current_visibility(context, provider):

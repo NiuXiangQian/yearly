@@ -76,6 +76,8 @@ iOS 通过 MapKit 加载底图。服务端用随版本部署的 Natural Earth 5.
 
 地标名称来自 Natural Earth 5.1.2 城市数据、Wikidata 世界遗产坐标和 Audiala Places 2026-09-28。服务端在本地查经纬度，覆盖范围取决于数据集。Audiala Places 按 CC BY 4.0 提供，Yearly 保留其中适合相册搜索的地点和中、英、日名称，并为各类地标配置附近距离。 [Data by Audiala](https://audiala.com) · [输入文件与许可证](https://github.com/audiala/open-data/tree/642436da66ccd372c858adc863aea49ca85b0999) · [Wikidata 数据许可](https://www.wikidata.org/wiki/Wikidata:Licensing)
 
+地点生成脚本还补录了祈年殿和浅草的参考点，以及埃菲尔铁塔常用的中文别名。浅草用街区中心点和附近距离匹配。 [Getty 祈年殿条目](https://www.getty.edu/cona/CONAFullSubject.aspx?subid=700089730) · [GeoNames 浅草条目](https://www.geonames.org/1865047/asakusa.html) · [Wikidata 埃菲尔铁塔条目](https://www.wikidata.org/wiki/Q243)
+
 用 Natural Earth 的 `ne_10m_admin_0_countries.geojson`、`ne_10m_populated_places.geojson`、Audiala 的 `audiala-places.csv` 和以下 Wikidata 查询的 TSV 输出重建地点库。将输出写入新文件，检查后替换发布包中的 `backend/app/data/map-places.sqlite3`。
 
 ```sparql
