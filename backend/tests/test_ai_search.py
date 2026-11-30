@@ -577,6 +577,30 @@ def test_compound_scenes_verify_description_evidence_and_keep_semantic_recall(co
     assert len(checks) == 2
 
 
+def test_celebration_keeps_explicit_visual_evidence_when_model_omits_it(context, provider, monkeypatch):
+    birthday = upload(context)["media_id"]
+    first_hundred_days = upload(context)["media_id"]
+    add_index(context, birthday, "一人戴着写有 Happy Birthday 的帽子，手里端着蛋糕。")
+    add_index(context, first_hundred_days, "桌上摆着插有蜡烛的蛋糕，蛋糕上写着 100days。")
+    sync_vectors(context)
+    original = ai.chat
+
+    def planned(db, system, content, schema=None):
+        if schema is ai.QueryPlan:
+            return schema(scene="生日庆祝、生日蛋糕、蜡烛", recall_terms=[], start=None, end=None, profile_ids=[],
+                          profile_mentions=[], media_type=None, location=None, camera_location=None, conditions=[],
+                          verify_scene="event")
+        if schema is ai.SceneMatches:
+            records = json.loads(content)["records"]
+            assert len(records) == 1 and "100days" in records[0]["description"]
+            return schema(matches=[])
+        return original(db, system, content, schema)
+
+    monkeypatch.setattr(ai, "chat", planned)
+    result = complete_search(context.client.post("/api/ai-search", json={"query": "过生日"}))
+    assert [item["id"] for item in result["items"]] == [birthday]
+
+
 def test_unlimited_results_page_in_stable_order_with_current_visibility(context, provider):
     ids = [upload(context)["media_id"] for _ in range(41)]
     for mid in ids:

@@ -462,12 +462,30 @@ def scene_review_records(db, indexed, mode):
             yield mid, "\n".join(parts)
 
 
+BIRTHDAY_SCENE_TERMS = {"过生日", "庆祝生日", "生日庆祝", "庆生", "生日蛋糕", "生日", "蜡烛"}
+BIRTHDAY_EVIDENCE = re.compile(r"生日(?:场景|庆祝|聚会|派对)|庆祝生日|庆生现场")
+BIRTHDAY_SIGN = re.compile(r"happy\s+birthday|生日快乐", re.IGNORECASE)
+OTHER_CELEBRATION = re.compile(r"百日宴|百天|100\s*(?:天|days)|周年(?:纪念|快乐)", re.IGNORECASE)
+
+
+def confirmed_birthdays(scene, records):
+    terms = set(re.split(r"[\s、，,]+", scene))
+    if terms == {"蜡烛"} or not terms <= BIRTHDAY_SCENE_TERMS:
+        return set()
+    return {
+        mid for mid, record in records.items()
+        if "蛋糕" in record and not OTHER_CELEBRATION.search(record)
+        and (BIRTHDAY_EVIDENCE.search(record) or BIRTHDAY_SIGN.search(record))
+    }
+
+
 def verify_scene_matches(db, indexed, ids, scene, mode):
     records = dict(scene_review_records(db, indexed.where(Media.id.in_(ids)), mode))
+    matches = confirmed_birthdays(scene, records) if mode == "event" else set()
     batches, batch, length = [], [], 0
     batch_size = 12 if mode == "event" else 24
     for mid in ids:
-        if not (record := records.get(mid)):
+        if mid in matches or not (record := records.get(mid)):
             continue
         if batch and (len(batch) >= batch_size or length + len(record) > 24_000):
             batches.append(batch)
@@ -476,9 +494,6 @@ def verify_scene_matches(db, indexed, ids, scene, mode):
         length += len(record)
     if batch:
         batches.append(batch)
-    if not batches:
-        return {}
-
     def verify(batch, *, confirm_action=False):
         if confirm_action:
             task = ("逐条复核严格的动作搜索。明确指定的主体必须在描述中出现，并在要求的环境里做该动作。"
@@ -504,19 +519,19 @@ def verify_scene_matches(db, indexed, ids, scene, mode):
             if not 1 <= match.n <= len(batch):
                 continue
             mid, record = batch[match.n - 1]
-            if len(set(match.evidence)) >= evidence_count and all(quote.strip() and quote in record for quote in match.evidence):
+            if len({quote for quote in match.evidence if quote.strip() and quote in record}) >= evidence_count:
                 matches.append(mid)
         return matches
 
-    matches = set()
-    with ThreadPoolExecutor(max_workers=min(4, len(batches))) as workers:
-        for batch_matches in workers.map(verify, batches):
-            matches.update(batch_matches)
-        if mode == "action" and matches:
-            candidates = [tuple(pair for pair in batch if pair[0] in matches) for batch in batches]
-            matches = {mid for batch_matches in workers.map(
-                lambda batch: verify(batch, confirm_action=True), filter(None, candidates),
-            ) for mid in batch_matches}
+    if batches:
+        with ThreadPoolExecutor(max_workers=min(4, len(batches))) as workers:
+            for batch_matches in workers.map(verify, batches):
+                matches.update(batch_matches)
+            if mode == "action" and matches:
+                candidates = [tuple(pair for pair in batch if pair[0] in matches) for batch in batches]
+                matches = {mid for batch_matches in workers.map(
+                    lambda batch: verify(batch, confirm_action=True), filter(None, candidates),
+                ) for mid in batch_matches}
     return {mid: hashlib.sha256(records[mid].encode()).hexdigest() for mid in ids if mid in matches}
 
 
