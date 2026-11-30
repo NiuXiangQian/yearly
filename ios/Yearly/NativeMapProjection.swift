@@ -59,6 +59,10 @@ enum NativeMapProjection: Equatable {
         default: return nil
         }
     }
+
+    static func fallback(region: String?) -> Self {
+        region == "CN" ? .gcj02 : .wgs84
+    }
 }
 
 private enum MainlandMapBoundary {
@@ -104,20 +108,25 @@ final class NativeMapProjectionResolver {
 
     func resolve() async -> NativeMapProjection {
         if let lastResult, Date().timeIntervalSince(lastResult.date) < 600 { return lastResult.projection }
-        if let pending { return await pending.value ?? lastResult?.projection ?? .wgs84 }
+        // Search and tile loading can fail independently. Keep the last verified mode,
+        // or use the system region for a cold start until a lookup succeeds.
+        let fallback = lastResult?.projection ?? NativeMapProjection.fallback(region: Locale.current.region?.identifier)
+        if let pending { return await pending.value ?? fallback }
 
-        let lookup = Task { await Self.search() }
+        let lookup = Task { () -> NativeMapProjection? in
+            if let projection = await Self.search("方庄地铁站", timeout: 3) { return projection }
+            return await Self.search("方庄站", timeout: 2)
+        }
         pending = lookup
         let detected = await lookup.value
         pending = nil
         if let detected { lastResult = (detected, Date()) }
-        return detected ?? lastResult?.projection ?? .wgs84
+        return detected ?? fallback
     }
 
-    private static func search() async -> NativeMapProjection? {
+    private static func search(_ query: String, timeout: TimeInterval) async -> NativeMapProjection? {
         let request = MKLocalSearch.Request()
-        request.naturalLanguageQuery = "方庄地铁站"
-        request.resultTypes = .pointOfInterest
+        request.naturalLanguageQuery = query
         request.region = MKCoordinateRegion(center: NativeMapProjection.calibrationAmap,
                                            latitudinalMeters: 2_000, longitudinalMeters: 2_000)
         let search = MKLocalSearch(request: request)
@@ -137,7 +146,7 @@ final class NativeMapProjectionResolver {
                 } ?? []
                 DispatchQueue.main.async { complete(NativeMapProjection.calibrated(from: positions)) }
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + timeout) {
                 guard !finished else { return }
                 complete(nil)
                 search.cancel()

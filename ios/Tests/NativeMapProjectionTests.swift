@@ -14,6 +14,8 @@ struct NativeMapProjectionTests {
         precondition(NativeMapProjection.calibrated(from: [NativeMapProjection.calibrationAmap]) == .gcj02)
         precondition(NativeMapProjection.calibrated(from: [gps, NativeMapProjection.calibrationAmap]) == nil)
         precondition(NativeMapProjection.calibrated(from: []) == nil)
+        precondition(NativeMapProjection.fallback(region: "CN") == .gcj02)
+        precondition(NativeMapProjection.fallback(region: "US") == .wgs84)
 
         for (latitude, longitude) in [(37.5665, 126.9780), (22.2819, 114.1584), (25.0330, 121.5654),
                                       (22.1987, 113.5439), (47.9188, 106.9176), (37.7726, -122.4602)] {
