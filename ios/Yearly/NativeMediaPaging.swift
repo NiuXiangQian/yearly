@@ -83,7 +83,8 @@ struct NativePreviewPager<Item: Identifiable, Content: View>: UIViewControllerRe
 
     final class Controller: UIViewController, UIScrollViewDelegate, UIGestureRecognizerDelegate {
         private enum Motion {
-            case swipe(step: Int, target: CGFloat)
+            case dragging
+            case swipe(target: CGFloat)
             case selection(Item.ID)
         }
 
@@ -93,9 +94,10 @@ struct NativePreviewPager<Item: Identifiable, Content: View>: UIViewControllerRe
         private var pager: NativePreviewPager
         private var environment: EnvironmentValues
         private var window: Window
+        private var windowStart = 0
         private var motion: Motion?
         private var stride: CGFloat { scroll.bounds.width + NativePreviewPager.spacing }
-        private var restingOffset: CGFloat { CGFloat(window.activeIndex) * stride }
+        private var restingOffset: CGFloat { offset(for: window.activeIndex) }
 
         init(pager: NativePreviewPager, environment: EnvironmentValues) {
             self.pager = pager
@@ -140,8 +142,7 @@ struct NativePreviewPager<Item: Identifiable, Content: View>: UIViewControllerRe
         override func viewDidLayoutSubviews() {
             super.viewDidLayoutSubviews()
             let widthChanged = scroll.bounds.width != view.bounds.width
-            if widthChanged, case .selection = motion {
-                motion = nil
+            if widthChanged, !scroll.isDragging, motion != nil {
                 replaceWindow(with: pager.window)
             } else {
                 layoutPages(recenter: widthChanged)
@@ -173,12 +174,13 @@ struct NativePreviewPager<Item: Identifiable, Content: View>: UIViewControllerRe
             // UIKit moves the existing views without rebuilding them during either drag or deceleration.
             if scroll.isDragging || scroll.isDecelerating { return }
             switch motion {
-            case .swipe: return
+            case .dragging, .swipe: return
             case .selection(let target) where target == pager.item.id: return
             default: break
             }
             let nextWindow = pager.window
             if window.activeID == nextWindow.activeID,
+               windowStart == 0,
                window.items.map(\.id) == nextWindow.items.map(\.id) {
                 window = nextWindow
                 refreshStrip()
@@ -197,7 +199,7 @@ struct NativePreviewPager<Item: Identifiable, Content: View>: UIViewControllerRe
                 replaceWindow(with: nextWindow)
                 return
             }
-            let target = CGFloat(index) * stride
+            let target = offset(for: index)
             if abs(scroll.contentOffset.x - target) <= 1 {
                 replaceWindow(with: nextWindow)
             } else {
@@ -210,42 +212,61 @@ struct NativePreviewPager<Item: Identifiable, Content: View>: UIViewControllerRe
             host.rootView = Strip(window: window, environment: environment, content: pager.content)
         }
 
-        private func replaceWindow(with window: Window) {
+        private func replaceWindow(with window: Window, preservingPosition: Bool = false) {
+            let previousIndex = preservingPosition ? self.window.items.firstIndex { $0.id == window.activeID } : nil
+            // Keep shared pages at their existing coordinates while UIKit owns the drag offset.
+            windowStart = previousIndex.map { windowStart + $0 - window.activeIndex } ?? 0
             motion = nil
             self.window = window
             UIView.performWithoutAnimation {
                 refreshStrip()
-                layoutPages(recenter: true)
+                layoutPages(recenter: previousIndex == nil)
                 host.view.layoutIfNeeded()
             }
         }
 
+        private func offset(for index: Int) -> CGFloat { CGFloat(windowStart + index) * stride }
+
         private func layoutPages(recenter: Bool) {
             scroll.frame = view.bounds
+            let leading = offset(for: 0)
             let size = CGSize(width: CGFloat(window.items.count) * stride - NativePreviewPager.spacing,
                               height: scroll.bounds.height)
-            host.view.frame = CGRect(origin: .zero, size: size)
-            scroll.contentSize = size
+            let trailing = leading + size.width
+            host.view.frame = CGRect(origin: CGPoint(x: leading, y: 0), size: size)
+            scroll.contentSize = CGSize(width: max(0, trailing), height: size.height)
+            let insets = UIEdgeInsets(top: 0, left: -leading, bottom: 0, right: min(0, trailing))
+            if scroll.contentInset != insets { scroll.contentInset = insets }
             if recenter { scroll.setContentOffset(CGPoint(x: restingOffset, y: 0), animated: false) }
         }
 
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
-            if case .selection = motion { replaceWindow(with: pager.window) }
-            motion = nil
+            let nextWindow = pager.window
+            if window.activeID != nextWindow.activeID || window.items.map(\.id) != nextWindow.items.map(\.id) {
+                replaceWindow(with: nextWindow, preservingPosition: true)
+            }
+            motion = .dragging
         }
 
         func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint,
                                        targetContentOffset: UnsafeMutablePointer<CGPoint>) {
-            let translation = -scroll.panGestureRecognizer.translation(in: view).x
-            let step = turnStep(translation: translation, velocity: velocity.x * 1000)
+            guard case .dragging = motion else {
+                // A touch interrupting deceleration can end the previous drag again.
+                if case .swipe(let target) = motion { targetContentOffset.pointee.x = target }
+                return
+            }
+            let translation = scroll.panGestureRecognizer.translation(in: view)
+            let step = horizontalPreviewPan(translation) ? turnStep(translation: -translation.x, velocity: velocity.x * 1000) : 0
             let index = window.activeIndex + step
-            let target = window.items.indices.contains(index) ? CGFloat(index) * stride : restingOffset
-            motion = .swipe(step: step, target: target)
+            let target = window.items.indices.contains(index) ? offset(for: index) : restingOffset
+            motion = .swipe(target: target)
             targetContentOffset.pointee = CGPoint(x: target, y: 0)
+            // A new drag can interrupt deceleration. Commit this turn before it starts.
+            move(step)
         }
 
         func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-            guard !decelerate, case .swipe(_, let target) = motion else { return }
+            guard !decelerate, case .swipe(let target) = motion else { return }
             if abs(scroll.contentOffset.x - target) > 1 {
                 scroll.setContentOffset(CGPoint(x: target, y: 0), animated: true)
             } else {
@@ -257,12 +278,11 @@ struct NativePreviewPager<Item: Identifiable, Content: View>: UIViewControllerRe
         func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) { finishMotion() }
 
         private func finishMotion() {
-            let completed = motion
-            motion = nil
-            if case .swipe(let step, _) = completed, window.activeID == pager.item.id {
-                if move(step) { return }
-                scroll.setContentOffset(CGPoint(x: restingOffset, y: 0), animated: false)
+            switch motion {
+            case .dragging, nil: return
+            default: break
             }
+            motion = nil
             updateSelection()
         }
 
@@ -302,8 +322,10 @@ private final class NativePreviewScrollView: UIScrollView {
     var accessibilityTurn: ((UIAccessibilityScrollDirection) -> Bool)?
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        if gestureRecognizer === panGestureRecognizer, !horizontalPreviewPan(panGestureRecognizer.velocity(in: self)) {
-            return false
+        if gestureRecognizer === panGestureRecognizer {
+            let velocity = panGestureRecognizer.velocity(in: self)
+            // UIKit can start a new pan at touch-down while the scroll view is decelerating.
+            if velocity != .zero, !horizontalPreviewPan(velocity) { return false }
         }
         return super.gestureRecognizerShouldBegin(gestureRecognizer)
     }
