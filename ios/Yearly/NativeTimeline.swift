@@ -1435,7 +1435,7 @@ struct NativeMediaDetail: View {
                     NativeMediaImage(session: session, mediaID: page.id, fileID: file.id,
                                      purpose: video ? "thumbnail" : "preview",
                                      inTrash: inTrash, background: .black, showsStatus: active, preloadsThumbnail: !active,
-                                     showsLoadingPlaceholder: !ended)
+                                     showsLoadingPlaceholder: showsPoster && !ended)
                         .foregroundStyle(.white).tint(.white)
                         .opacity(showsPoster ? 1 : 0)
                         .animation(ended && !reduceMotion ? .easeOut(duration: 0.16) : nil, value: showsPoster)
