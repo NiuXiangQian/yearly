@@ -1,5 +1,6 @@
 import SwiftUI
 import ImageIO
+import AVKit
 
 // Decoded images stay in bounded memory; processed previews also persist in the app cache.
 @MainActor enum NativeImageCache {
@@ -74,6 +75,44 @@ enum NativeMediaNetwork {
                 kCGImageSourceShouldCacheImmediately: true
               ] as CFDictionary) else { throw UploadFailure(message: "图片预览暂时不可用，请重试。") }
         return UIImage(cgImage: bitmap)
+    }
+}
+
+struct NativePreviewVideo: UIViewControllerRepresentable {
+    let player: AVPlayer
+    let showsControls: Bool
+    let onFirstFrame: (AVPlayer) -> Void
+
+    final class Coordinator {
+        var readiness: NSKeyValueObservation?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIViewController(context: Context) -> AVPlayerViewController {
+        let controller = AVPlayerViewController()
+        controller.videoGravity = .resizeAspect
+        controller.showsPlaybackControls = showsControls
+        controller.allowsPictureInPicturePlayback = showsControls
+        return controller
+    }
+
+    func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
+        guard controller.player !== player else { return }
+        context.coordinator.readiness?.invalidate()
+        controller.player = player
+        context.coordinator.readiness = controller.observe(\.isReadyForDisplay, options: [.initial, .new]) { _, change in
+            guard change.newValue == true else { return }
+            Task { @MainActor in
+                guard controller.player === player, controller.isReadyForDisplay else { return }
+                onFirstFrame(player)
+            }
+        }
+    }
+
+    static func dismantleUIViewController(_ controller: AVPlayerViewController, coordinator: Coordinator) {
+        coordinator.readiness?.invalidate()
+        controller.player = nil
     }
 }
 

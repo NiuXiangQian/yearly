@@ -1,5 +1,5 @@
 import SwiftUI
-import AVKit
+import AVFoundation
 import UniformTypeIdentifiers
 
 private func nativePreviewPath(mediaID: Int, fileID: Int, purpose: String, inTrash: Bool) -> String {
@@ -23,6 +23,7 @@ struct NativeMediaImage: View {
     var contentMode: ContentMode = .fit
     var showsStatus = true
     var preloadsThumbnail = false
+    var showsLoadingPlaceholder = true
     @State private var loaded: LoadedImage?
     @State private var failure: (request: String, message: String)?
     @State private var attempt = 0
@@ -36,7 +37,7 @@ struct NativeMediaImage: View {
         let image = loaded?.source == source ? loaded?.image : nil
         let failureMessage = failure?.request == request ? failure?.message : nil
         ZStack {
-            background
+            image != nil || showsLoadingPlaceholder ? background : .clear
             if let image {
                 Image(uiImage: image).resizable().aspectRatio(contentMode: contentMode)
                     .accessibilityLabel("影像预览")
@@ -52,7 +53,7 @@ struct NativeMediaImage: View {
                     .accessibilityLabel("影像预览")
             } else if let failureMessage {
                 retryPreview(failureMessage)
-            } else {
+            } else if showsLoadingPlaceholder {
                 ProgressView().accessibilityLabel("正在载入预览")
             }
         }
@@ -1213,6 +1214,18 @@ private struct NativeTimelineMediaPager: View {
 }
 
 struct NativeMediaDetail: View {
+    private struct Playback {
+        enum Phase { case preparing, visible, ended }
+
+        let mediaID: Int
+        var player: AVPlayer?
+        var phase: Phase = .preparing
+        var audioRequested = false
+    }
+
+    // Audio session changes can block and must run in order when switching previews.
+    private static let audioQueue = DispatchQueue(label: "family.yearly.preview-audio", qos: .userInitiated)
+
     @ObservedObject var session: NativeSession
     let initial: NativeTimelineItem
     let profiles: [UploadProfile]
@@ -1229,10 +1242,10 @@ struct NativeMediaDetail: View {
     var nextItem: NativeTimelineItem? = nil
     @NativeDismiss private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var detail: NativeTimelineItem?
-    @State private var player: AVPlayer?
-    @State private var playingID: Int?
-    @State private var loading = false
+    @State private var playback: Playback?
+    @State private var playbackMessage = ""
     @State private var message = ""
     @State private var observation: NSKeyValueObservation?
     @State private var playbackTask: Task<Void, Never>?
@@ -1262,9 +1275,6 @@ struct NativeMediaDetail: View {
                         mediaSurface(page, active: active)
                     }
                     if !message.isEmpty { Text(message).font(.caption).foregroundStyle(.white).padding(.horizontal) }
-                    if loading && item.media_type != "video" {
-                        ProgressView("正在准备预览…").tint(.white).foregroundStyle(.white)
-                    }
                     if !inTrash && item.sharingLocked {
                         Label("禁止分享", systemImage: "lock.fill")
                             .font(.caption.weight(.semibold)).foregroundStyle(.white).padding(.horizontal)
@@ -1388,8 +1398,12 @@ struct NativeMediaDetail: View {
                     }
                 }
             }
-            .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)) { notification in
-                if let ended = notification.object as? AVPlayerItem, ended === player?.currentItem, item.media_type == "live_photo" { stop() }
+            .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime).receive(on: DispatchQueue.main)) { notification in
+                guard item.media_type == "live_photo", playback?.mediaID == item.id,
+                      playback?.phase == .visible, let ended = notification.object as? AVPlayerItem,
+                      ended === playback?.player?.currentItem else { return }
+                playback?.phase = .ended
+                releasePlaybackAudio()
             }
             .onDisappear { stop() }
             .onChange(of: scenePhase) { if $0 != .active { stop() } }
@@ -1397,44 +1411,69 @@ struct NativeMediaDetail: View {
     }
 
     private func mediaSurface(_ page: NativeTimelineItem, active: Bool) -> some View {
-        Color.black
+        let live = page.media_type == "live_photo"
+        let video = page.media_type == "video"
+        let currentPlayback = active && playback?.mediaID == page.id ? playback : nil
+        let showsPoster = currentPlayback?.phase != .visible
+        let preparing = currentPlayback?.phase == .preparing
+        let ended = currentPlayback?.phase == .ended
+
+        // Keep the last video frame behind the still if the photo preview is delayed.
+        return Color.black
+            .overlay {
+                if let player = currentPlayback?.player {
+                    NativePreviewVideo(player: player, showsControls: video) { readyPlayer in
+                        guard playback?.phase == .preparing else { return }
+                        startPlayback(readyPlayer)
+                    }
+                    .allowsHitTesting(video && !showsPoster)
+                    .accessibilityHidden(live || showsPoster)
+                }
+            }
             .overlay {
                 if let file = page.primary {
                     NativeMediaImage(session: session, mediaID: page.id, fileID: file.id,
-                                     purpose: page.media_type == "video" ? "thumbnail" : "preview",
-                                     inTrash: inTrash, background: .black, showsStatus: active, preloadsThumbnail: !active)
+                                     purpose: video ? "thumbnail" : "preview",
+                                     inTrash: inTrash, background: .black, showsStatus: active, preloadsThumbnail: !active,
+                                     showsLoadingPlaceholder: !ended)
                         .foregroundStyle(.white).tint(.white)
-                        .scaleEffect(active ? zoom : 1).offset(active ? offset : .zero)
-                        .gesture(DragGesture().onChanged { value in
-                            offset = CGSize(width: dragOrigin.width + value.translation.width, height: dragOrigin.height + value.translation.height)
-                        }.onEnded { _ in dragOrigin = offset }, including: active && zoom > 1 ? .all : .subviews)
-                        .simultaneousGesture(MagnificationGesture().onChanged {
-                            zoom = min(4, max(1, imageScale * $0))
-                        }.onEnded { _ in
-                            imageScale = zoom
-                            if zoom == 1 { offset = .zero; dragOrigin = .zero }
-                        }, including: active && page.media_type != "video" ? .all : .subviews)
-                        .clipped()
-                        .onTapGesture { if page.media_type == "live_photo" { play() } }
-                } else if inTrash && page.media_type != "video" {
+                        .opacity(showsPoster ? 1 : 0)
+                        .animation(ended && !reduceMotion ? .easeOut(duration: 0.16) : nil, value: showsPoster)
+                        .allowsHitTesting(showsPoster)
+                        .accessibilityHidden(!showsPoster)
+                } else if inTrash && !video {
                     Text("影像预览暂时不可用").foregroundStyle(.white)
                 }
             }
+            .scaleEffect(active ? zoom : 1).offset(active ? offset : .zero)
+            .gesture(DragGesture().onChanged { value in
+                offset = CGSize(width: dragOrigin.width + value.translation.width, height: dragOrigin.height + value.translation.height)
+            }.onEnded { _ in dragOrigin = offset }, including: active && zoom > 1 ? .all : .subviews)
+            .simultaneousGesture(MagnificationGesture().onChanged {
+                zoom = min(4, max(1, imageScale * $0))
+            }.onEnded { _ in
+                imageScale = zoom
+                if zoom == 1 { offset = .zero; dragOrigin = .zero }
+            }, including: active && !video ? .all : .subviews)
+            .gesture(TapGesture().onEnded { play() }, including: active && live ? .all : .subviews)
+            .clipped()
             .overlay {
-                if active, let player, playingID == page.id {
-                    VideoPlayer(player: player).onDisappear { player.pause() }
-                        .overlay {
-                            if page.media_type == "live_photo" {
-                                Button(action: play) { Color.clear.contentShape(Rectangle()) }
-                                    .buttonStyle(.plain).accessibilityLabel("从头播放实况照片")
-                            }
-                        }
-                } else if active, page.media_type == "video" {
-                    videoPlayControl
-                }
+                if active && video && showsPoster { videoPlayControl(preparing: preparing) }
             }
             .overlay(alignment: .topLeading) {
-                if active, page.media_type == "live_photo" { liveBadge }
+                if active && live { liveBadge }
+            }
+            .overlay(alignment: .bottom) {
+                if active && (!playbackMessage.isEmpty || (live && preparing)) {
+                    Group {
+                        if !playbackMessage.isEmpty { Text(playbackMessage) }
+                        else { ProgressView("正在准备预览…") }
+                    }
+                    .font(.caption).foregroundStyle(.white).tint(.white)
+                    .multilineTextAlignment(.center)
+                    .padding(10).background(.black.opacity(0.72), in: Capsule()).padding(12)
+                    .allowsHitTesting(false)
+                }
             }
     }
 
@@ -1493,8 +1532,8 @@ struct NativeMediaDetail: View {
         }.buttonStyle(.plain).padding().accessibilityLabel("从头播放实况照片")
     }
 
-    @ViewBuilder private var videoPlayControl: some View {
-        if loading {
+    @ViewBuilder private func videoPlayControl(preparing: Bool) -> some View {
+        if preparing {
             ProgressView()
                 .tint(.white)
                 .frame(width: 64, height: 64)
@@ -1525,56 +1564,105 @@ struct NativeMediaDetail: View {
     private func stop() {
         observation?.invalidate(); observation = nil
         playbackTask?.cancel(); playbackTask = nil
-        let hadPlayer = player != nil
-        player?.pause(); player?.replaceCurrentItem(with: nil); player = nil; loading = false
-        playingID = nil
-        if hadPlayer { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
+        playback?.player?.pause()
+        releasePlaybackAudio()
+        playback = nil
+        playbackMessage = ""
     }
+
     private func play() {
         guard !savingToPhotos, !deleting, !restoring else { return }
-        let live = item.media_type == "live_photo"
-        guard let file = live ? item.motion : item.primary else {
-            message = live ? "实况照片缺少配对资源。" : "影像原件不可用。"
+        let target = item
+        let live = target.media_type == "live_photo"
+        guard let file = live ? target.motion : target.primary else {
+            playbackMessage = live ? "实况照片缺少配对资源。" : "影像原件不可用。"
             return
         }
-        stop(); message = ""; loading = true
+        if playback?.mediaID == target.id {
+            if playback?.phase == .preparing { return }
+            if live, let player = playback?.player {
+                playbackTask?.cancel()
+                playbackTask = Task {
+                    let seeked = await player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
+                    if seeked && !Task.isCancelled { startPlayback(player) }
+                }
+                return
+            }
+        }
+        stop()
+        playback = Playback(mediaID: target.id)
         playbackTask = Task {
             do {
-                let path = nativePreviewPath(mediaID: item.id, fileID: file.id, purpose: "preview", inTrash: inTrash)
+                let path = nativePreviewPath(mediaID: target.id, fileID: file.id, purpose: "preview", inTrash: inTrash)
                 var resource: NativeMediaResource = try await session.get(path)
                 while live && resource.url == nil && ["pending", "processing"].contains(resource.status) {
-                    message = "动态预览正在准备…"
+                    try Task.checkCancellation()
+                    playbackMessage = "动态预览正在准备…"
                     try await Task.sleep(nanoseconds: 15_000_000_000)
                     resource = try await session.get(path)
                 }
                 try Task.checkCancellation()
-                message = ""
                 guard let raw = resource.url, let url = AppConfiguration.httpsURL(raw) else {
                     throw UploadFailure(message: resource.status == "failed" ? "动态预览生成失败，请稍后重试。原件已安全保存。" : "动态预览正在生成，请稍后再试。")
                 }
-                try AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-                try AVAudioSession.sharedInstance().setActive(true)
+                playbackMessage = ""
                 // AVPlayer receives only the backend's signed media URL, never login headers.
                 let value = AVPlayer(url: url)
-                value.isMuted = false; value.volume = 1
+                value.actionAtItemEnd = .pause
                 if let seconds = initialPlaybackSeconds {
                     await value.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
                     try Task.checkCancellation()
                 }
-                player = value
-                playingID = item.id
-                observation = value.currentItem?.observe(\.status, options: [.new]) { playbackItem, _ in
-                    if playbackItem.status == .failed {
-                        Task { @MainActor in
-                            guard player === value else { return }
-                            stop()
-                            message = live ? "播放失败，请点 LIVE 重试。" : "播放失败，请点播放图标重试。"
-                        }
+                playback?.player = value
+                observation = value.currentItem?.observe(\.status, options: [.initial, .new]) { playbackItem, _ in
+                    guard playbackItem.status == .failed else { return }
+                    Task { @MainActor in
+                        guard playback?.player === value else { return }
+                        stop()
+                        playbackMessage = live ? "播放失败，请点 LIVE 重试。" : "播放失败，请点播放图标重试。"
                     }
                 }
-                value.play()
-            } catch { if !Task.isCancelled { message = friendly(error) } }
-            if !Task.isCancelled { loading = false }
+            } catch {
+                if !Task.isCancelled {
+                    stop()
+                    playbackMessage = friendly(error)
+                }
+            }
+        }
+    }
+
+    private func startPlayback(_ player: AVPlayer) {
+        guard playback?.player === player else { return }
+        if playback?.audioRequested == true {
+            if playback?.phase == .visible { player.play() }
+            return
+        }
+        playback?.audioRequested = true
+        Self.audioQueue.async {
+            let activation = Result {
+                let session = AVAudioSession.sharedInstance()
+                try session.setCategory(.playback, mode: .moviePlayback)
+                try session.setActive(true)
+            }
+            DispatchQueue.main.async {
+                guard playback?.player === player else { return }
+                if case .failure(let error) = activation {
+                    playback?.audioRequested = false
+                    stop()
+                    playbackMessage = friendly(error)
+                    return
+                }
+                playback?.phase = .visible
+                player.play()
+            }
+        }
+    }
+
+    private func releasePlaybackAudio() {
+        guard playback?.audioRequested == true else { return }
+        playback?.audioRequested = false
+        Self.audioQueue.async {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
     }
 }
