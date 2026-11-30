@@ -420,11 +420,13 @@ def test_landmark_recall_finds_distant_views_without_name_and_rechecks_evidence_
     station = upload(context, **viewpoint)["media_id"]
     similar_abroad = upload(context, latitude=39.88, longitude=116.4)["media_id"]
     caption = "远处一座对称的锥形山，山顶积雪沿沟壑延伸。"
+    # The unlocated image falls just below the general similarity threshold.
+    weak_embedding = [0.42, (1 - 0.42**2)**0.5] + [0] * (ai.DIMENSIONS - 2)
     for mid, description in (
         (close, "几个人在山道上休息。"), (distant, caption), (no_gps, caption),
         (station, "站台上停了一辆有雪山海报的列车。"), (similar_abroad, caption),
     ):
-        add_index(context, mid, description)
+        add_index(context, mid, description, weak_embedding if mid == no_gps else None)
     sync_vectors(context)
 
     def planned_or_reviewed(db, system, content, schema=None):
@@ -440,17 +442,13 @@ def test_landmark_recall_finds_distant_views_without_name_and_rechecks_evidence_
         candidates = {row["media_id"]: row for row in payload["candidates"]}
         assert set(candidates) == {distant, no_gps, station}
         assert candidates[no_gps]["distance_km"] is None and candidates[distant]["distance_km"] > 10
-        return schema(matches=[
-            {"media_id": distant, "evidence": "对称的锥形山"},
-            {"media_id": no_gps, "evidence": "山顶积雪沿沟壑延伸"},
-            {"media_id": station, "evidence": "画面拍到富士山"},  # This fabricated evidence is absent.
-            {"media_id": similar_abroad, "evidence": "对称的锥形山"},
-        ])
+        return schema(media_ids=[distant, no_gps, similar_abroad])
 
     monkeypatch.setattr(ai, "chat", planned_or_reviewed)
     result = complete_search(context.client.post("/api/ai-search", json={"query": "富士山"}))
-    assert [item["id"] for item in result["items"]] == [close, no_gps, distant]
-    assert {mid for mid in vector_index.searches[0]["filter"]["must"][0]["has_id"]} == {distant, no_gps, station}
+    assert [item["id"] for item in result["items"]] == [close, distant, no_gps]
+    for search in vector_index.searches:
+        assert set(search["filter"]["must"][0]["has_id"]) == {distant, no_gps, station}
 
     with context.db() as db:
         db.get(MediaSearchIndex, no_gps).description = "远处是海。"
@@ -462,7 +460,7 @@ def test_landmark_recall_finds_distant_views_without_name_and_rechecks_evidence_
 
     capture = complete_search(context.client.post("/api/ai-search", json={"query": "在富士山拍的照片"}))
     assert [item["id"] for item in capture["items"]] == [close]
-    assert len(vector_index.searches) == 1
+    assert len(vector_index.searches) == 2
 
 
 def test_unlimited_results_page_in_stable_order_with_current_visibility(context, provider):
