@@ -56,8 +56,6 @@ import Photos
 
     @Published private(set) var items: [UploadItem] = []
     @Published var error = ""
-    @Published private(set) var duplicateNotice = ""
-    private var duplicateNames: [String] = []
     var running: Bool { !workers.isEmpty }
     @Published private(set) var transfer: Transfer?
     @Published private var checkedBytes: Int64 = 0
@@ -118,7 +116,6 @@ import Photos
         if changed, configuredOwnerID != nil {
             pauseAll()
             uploadGroup = []
-            duplicateNotice = ""; duplicateNames = []
         }
         configuredOwnerID = ownerID
         self.site = session.site
@@ -129,6 +126,12 @@ import Photos
             suspended = false
             start()
         }
+    }
+
+    func items(for session: NativeSession) -> [UploadItem] {
+        guard let ownerID = session.account?.id else { return [] }
+        let address = session.site.url.absoluteString
+        return items.filter { $0.site == address && $0.ownerID == ownerID }
     }
 
     var activeConfirmedUploadIDs: Set<UUID> {
@@ -216,14 +219,8 @@ import Photos
             throw error
         }
     }
-    private func noteDuplicate(_ name: String) {
-        duplicateNames.append(name)
-        let names = duplicateNames.prefix(5).joined(separator: "、")
-        duplicateNotice = "发现 \(duplicateNames.count) 项重复文件，已阻止重复上传。\n\(names)\(duplicateNames.count > 5 ? " 等" : "")\n已存在的原件会跳过；队列中的原件请继续原任务。其他文件继续上传。"
-    }
     func add(identifiers: [String], account: UploadAccount) async {
         guard let site, store != nil, session?.account?.id == account.id, session?.canEdit == true else { return }
-        duplicateNotice = ""; duplicateNames = []
         let added = await Task.detached(priority: .userInitiated) {
             let assets = PHAsset.fetchAssets(withLocalIdentifiers: identifiers, options: nil)
             var byID: [String: PHAsset] = [:]
@@ -240,13 +237,18 @@ import Photos
             }
         }.value
         guard self.site?.url == site.url, session?.account?.id == account.id, session?.canEdit == true else { return }
-        var known = Set(items.filter { $0.site == site.url.absoluteString && $0.ownerID == account.id && !$0.isTerminal }.map(\.assetIdentifier))
-        let unique = added.filter { item in
-            if known.insert(item.assetIdentifier).inserted { return true }
-            noteDuplicate(item.name)
-            return false
+        let pending = items.filter { $0.site == site.url.absoluteString && $0.ownerID == account.id && !$0.isTerminal }
+        var known = Dictionary(pending.map { ($0.assetIdentifier, $0.id) }, uniquingKeysWith: { first, _ in first })
+        let selections = added.map { selection in
+            var item = selection
+            if let originalID = known[item.assetIdentifier] {
+                item.skipDuplicate(of: originalID)
+            } else {
+                known[item.assetIdentifier] = item.id
+            }
+            return item
         }
-        items.append(contentsOf: unique)
+        items.append(contentsOf: selections)
         do { try persist(); suspended = false; start() } catch { }
     }
     func addSharedMedia(_ source: SharedPhotoImport.Source) async throws -> UUID {
@@ -281,12 +283,9 @@ import Photos
         var skipped: [UUID] = []
         for index in items.indices where ids.contains(items[index].id) && items[index].phase == .ready && items[index].ownerID == session?.account?.id && items[index].site == site?.url.absoluteString {
             uploadGroup.insert(items[index].id)
-            if items.contains(where: { $0.id != items[index].id && $0.confirmed && !$0.isTerminal && $0.sameOriginals(as: items[index]) }) {
-                items[index].phase = .skipped
-                items[index].duplicate = true
-                items[index].message = "相同原件已在本机上传队列中，已跳过，不会重复上传。"
+            if let original = items.first(where: { $0.id != items[index].id && $0.confirmed && !$0.isTerminal && $0.sameOriginals(as: items[index]) }) {
+                items[index].skipDuplicate(of: original.id)
                 skipped.append(items[index].id)
-                noteDuplicate(items[index].name)
                 continue
             }
             items[index].childIDs = childIDs.sorted()
@@ -348,6 +347,7 @@ import Photos
         let item = items[index]
         items[index].phase = item.resources.isEmpty ? .selected : item.confirmed ? .queued : .ready
         items[index].message = ""
+        items[index].duplicateSource = nil
     }
     private func beginBatchIfNeeded() {
         if !items.contains(where: { uploadGroup.contains($0.id) && ($0.phase.canPause || $0.phase == .paused) }) {
@@ -557,11 +557,19 @@ import Photos
                         items[index].message = error.localizedDescription
                     }
                 }
-                if let http = error as? UploadHTTPError, !http.isOSS, http.status == 409,
-                   http.detail?.contains("相同原件已有未完成上传") == true { noteDuplicate(items[index].name) }
-                if let http = error as? UploadHTTPError, !http.isOSS, [401, 403].contains(http.status) {
-                    self.error = http.localizedDescription
-                    pauseAll()
+                if let http = error as? UploadHTTPError, !http.isOSS {
+                    if http.status == 409 && items[index].phase == .failed {
+                        switch http.detail {
+                        case "相同原件已有未完成上传，请继续原任务，不能重复创建":
+                            items[index].duplicateSource = .pendingServerTask
+                        case "相同原件已有记录，无法重复创建":
+                            items[index].duplicateSource = .unavailable
+                        default: break
+                        }
+                    } else if [401, 403].contains(http.status) {
+                        self.error = http.localizedDescription
+                        pauseAll()
+                    }
                 }
                 do { try persist() } catch { return }
             }
@@ -697,10 +705,9 @@ import Photos
         // A successful server completion cannot be undone by cancelling the local UI.
         if items[index].phase != .cancelled {
             items[index].phase = items[index].duplicate ? .skipped : .complete
-            items[index].message = items[index].duplicate ? "重复原件已跳过，没有再次上传；沿用原记录并合并所选人物关联。" : "全部资源已通过服务端校验，可返回时间线查看。"
+            items[index].message = items[index].duplicate ? "相同原件已上传，本次已跳过。" : "全部资源已通过服务端校验，可返回时间线查看。"
         }
         try persist()
-        if items[index].duplicate { noteDuplicate(items[index].name) }
         try? store.removeFiles(id)
     }
 }

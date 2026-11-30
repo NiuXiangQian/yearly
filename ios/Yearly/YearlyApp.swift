@@ -381,6 +381,8 @@ struct NativeAppShell: View {
                                         timeline.focusOnUploads(mediaIDs)
                                     case .recentUploads:
                                         timeline.showRecentUploads()
+                                    case .archive(let item):
+                                        timeline.locate(item)
                                     }
                                     tab = 0
                                 }

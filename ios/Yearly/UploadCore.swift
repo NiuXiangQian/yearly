@@ -41,6 +41,11 @@ enum UploadPhase: String, Codable {
         }
     }
 }
+enum UploadDuplicateSource: Codable {
+    case localTask(UUID)
+    case pendingServerTask
+    case unavailable
+}
 struct RemoteUpload: Codable, Equatable {
     let id: String
     let media_id: Int
@@ -97,8 +102,11 @@ struct UploadItem: Codable, Identifiable {
     var requestStarted = false
     var mediaID: Int?
     var duplicate = false
+    var duplicateSource: UploadDuplicateSource?
 
     var isTerminal: Bool { phase == .complete || phase == .cancelled || phase == .skipped }
+    var hasDuplicateResult: Bool { phase == .skipped || (phase == .failed && duplicateSource != nil) }
+    var archivedMediaID: Int? { phase == .complete || phase == .skipped ? mediaID : nil }
     var size: Int64 { resources.reduce(0) { $0 + $1.size } }
     var uploadedBytes: Int64 {
         if phase == .complete { return size }
@@ -119,6 +127,19 @@ struct UploadItem: Codable, Identifiable {
         return resources.allSatisfy { file in other.resources.contains {
             $0.role == file.role && $0.sha256 == file.sha256 && $0.size == file.size
         } }
+    }
+    mutating func skipDuplicate(of originalID: UUID) {
+        phase = .skipped
+        duplicate = true
+        duplicateSource = .localTask(originalID)
+        message = "相同原件已在本机上传队列中，本次已跳过。"
+    }
+    func originalTask(in tasks: [UUID: UploadItem]) -> UploadItem {
+        var original = self
+        while case .localTask(let id) = original.duplicateSource, let task = tasks[id] {
+            original = task
+        }
+        return original
     }
     func body() throws -> Data {
         guard resources.count == (mediaType == "live_photo" ? 2 : 1),

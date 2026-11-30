@@ -12,6 +12,7 @@ private final class BackgroundHTTP: URLProtocol {
     static var completed: Set<String> = []
     static var rejectPUT = false
     static var putError: URLError.Code?
+    static var duplicateMediaID: Int?
     private let state = NSLock()
     private var stopped = false
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -39,6 +40,8 @@ private final class BackgroundHTTP: URLProtocol {
         }
         if path.hasSuffix("/auth/me") {
             body = ["id": 1, "role": "member", "csrf_token": "synthetic-csrf"]
+        } else if path == "/yearly/api/uploads", let mediaID = Self.duplicateMediaID {
+            body = ["media_id": mediaID, "duplicate": true, "tasks": []]
         } else if path == "/yearly/api/uploads" {
             var payload = request.httpBody ?? Data()
             if let stream = request.httpBodyStream {
@@ -93,6 +96,7 @@ private final class BackgroundHTTP: URLProtocol {
     static func reset(hold: String? = nil) {
         lock.lock(); defer { lock.unlock() }
         self.hold = hold; held = []; requests = []; tasks = [:]; parts = [:]; completed = []; rejectPUT = false; putError = nil
+        duplicateMediaID = nil
     }
     static func waiting() -> Bool { lock.lock(); defer { lock.unlock() }; return !held.isEmpty }
     static func captured() -> [URLRequest] { lock.lock(); defer { lock.unlock() }; return requests }
@@ -511,6 +515,32 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         let firstPartPath = "/parts/\(firstUploadID.uuidString.lowercased())-original/1"
         let firstPartPuts = BackgroundHTTP.captured().filter { $0.httpMethod == "PUT" && $0.url?.path == firstPartPath }
         precondition(firstPartPuts.count == 1, "Pausing must preserve server-confirmed parts")
+
+        BackgroundHTTP.reset(hold: "/api/uploads")
+        BackgroundHTTP.duplicateMediaID = 901
+        let duplicateStore = try UploadStore(directory: root.appendingPathComponent("duplicate-archive"))
+        let selections = try ["first.heic", "copy.heic"].map { name in
+            var item = UploadItem(assetIdentifier: name, site: site.url.absoluteString, ownerID: 1,
+                                  name: name, mediaType: "photo", phase: .ready)
+            item.resources = [try original("original", data: Data("identical-photo".utf8), item: item, store: duplicateStore)]
+            return item
+        }
+        try duplicateStore.save(selections)
+        let duplicates = UploadQueue(store: duplicateStore, serviceFactory: service)
+        duplicates.configure(session: session)
+        duplicates.confirm(ids: Set(selections.map(\.id)), childIDs: [], batchName: "", archiveDate: nil)
+        try await wait("original task awaits the duplicate result from the server") { BackgroundHTTP.waiting() }
+        let localCopy = duplicates.items[1]
+        precondition(localCopy.hasDuplicateResult && localCopy.phase == .skipped)
+        let linked = localCopy.originalTask(in: [selections[0].id: duplicates.items[0]])
+        precondition(linked.id == selections[0].id && linked.archivedMediaID == nil)
+        BackgroundHTTP.release()
+        try await wait("the server's existing media ID is saved for both selections") { !duplicates.running }
+        let persisted = try duplicateStore.load()
+        precondition(persisted.allSatisfy(\.hasDuplicateResult) && persisted[0].archivedMediaID == 901)
+        precondition(persisted[1].originalTask(in: [persisted[0].id: persisted[0]]).archivedMediaID == 901)
+        precondition(BackgroundHTTP.captured().filter { $0.httpMethod == "POST" }.count == 1)
+        precondition(!BackgroundHTTP.captured().contains { $0.httpMethod == "PUT" })
         print("Passed background upload checks: early daemon handoff, continued processing progress, file bytes, Live Photo multipart continuation, lease expiration/wake, credential isolation, pause/resume, relaunch recovery, background notices, extension lifetime, bulk retry, and independent preparation with sequential uploads.")
     }
 }

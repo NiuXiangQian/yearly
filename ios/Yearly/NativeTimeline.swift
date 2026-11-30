@@ -800,6 +800,10 @@ struct NativeTimelineView: View {
                 guard !Task.isCancelled else { return }
                 await store.loadIfNeeded()
                 if !Task.isCancelled {
+                    if let id = store.anchorMediaID,
+                       let item = store.items.first(where: { $0.kind == "media" && $0.id == id }) {
+                        collapsedMonths[String(item.day.prefix(7))] = false
+                    }
                     if store.anchorDay == nil { currentDay = store.railDays.first ?? "" }
                     finishLoading()
                 }

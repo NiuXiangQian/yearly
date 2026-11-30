@@ -45,7 +45,7 @@ import SwiftUI
                 return image
             }
         }
-        guard let mediaID = archivedMediaID, let scope = session.cacheScope, !Task.isCancelled else { return nil }
+        guard let mediaID = item.archivedMediaID, let scope = session.cacheScope, !Task.isCancelled else { return nil }
         let key = "\(scope)|upload-thumbnail|\(mediaID)"
         if let cached = await NativeImageCache.image(for: key, scope: scope) { return cached }
         guard let url = await archivedURL(mediaID, purpose: "thumbnail"),
@@ -81,7 +81,7 @@ import SwiftUI
                 return .image(image)
             }
         }
-        guard let mediaID = archivedMediaID, !Task.isCancelled else { return nil }
+        guard let mediaID = item.archivedMediaID, !Task.isCancelled else { return nil }
         if item.mediaType == "live_photo",
            let url = await archivedURL(mediaID, purpose: "preview", motion: true) {
             return .video(AVPlayerItem(url: url))
@@ -89,11 +89,6 @@ import SwiftUI
         guard let url = await archivedURL(mediaID, purpose: "preview") else { return nil }
         if item.mediaType == "video" { return .video(AVPlayerItem(url: url)) }
         return try? await .image(NativeMediaNetwork.image(url, maximumDimension: 2048))
-    }
-
-    private var archivedMediaID: Int? {
-        guard item.phase == .complete || item.phase == .skipped else { return nil }
-        return item.mediaID
     }
 
     private func archivedURL(_ id: Int, purpose: String, motion: Bool = false) async -> URL? {
@@ -208,7 +203,7 @@ struct UploadTaskThumbnail: View {
             }
         }
         .accessibilityHidden(true)
-        .task(id: "\(item.id)|\(item.isTerminal)|\(item.resources.first?.sha256 ?? "")") {
+        .task(id: "\(item.id)|\(item.isTerminal)|\(item.archivedMediaID ?? 0)|\(item.resources.first?.sha256 ?? "")") {
             let result = await UploadPreviewSource(item: item, queue: queue, session: session).thumbnail(pixels: side * displayScale)
             if !Task.isCancelled { image = result }
         }

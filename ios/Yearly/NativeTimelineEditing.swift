@@ -488,7 +488,7 @@ struct NativeDiaryEditor: View {
     }
 }
 
-private struct NativeFolder: Decodable, Identifiable {
+struct NativeFolder: Decodable, Identifiable {
     let id: Int
     let name: String
     let media_count: Int

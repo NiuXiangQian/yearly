@@ -63,7 +63,8 @@ struct ShareUploadView: View {
                     if loading { ProgressView(status) }
                     if !message.isEmpty { Text(message).foregroundStyle(.red).textSelection(.enabled) }
                     if !queue.error.isEmpty { Text(queue.error).foregroundStyle(.red) }
-                    if !queue.duplicateNotice.isEmpty { Text(queue.duplicateNotice).font(.footnote) }
+                    let duplicateCount = items.lazy.filter(\.hasDuplicateResult).count
+                    if duplicateCount > 0 { Text("重复文件 · \(duplicateCount) 项").font(.footnote) }
                     if !loaded && !loading {
                         Button("重新读取") { Task { await load() } }
                     }

@@ -2,7 +2,7 @@ import SwiftUI
 import PhotosUI
 
 struct NativeUploadView: View {
-    enum Destination { case timeline, recentUploads, batch([Int]) }
+    enum Destination { case timeline, recentUploads, batch([Int]), archive(NativeTimelineItem) }
     @ObservedObject var queue: UploadQueue
     @ObservedObject var session: NativeSession
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -23,6 +23,7 @@ struct NativeUploadView: View {
     @State private var excluded: Set<UUID> = []
     @State private var message = ""
     @State private var showingDuplicate = false
+    @State private var duplicateToLocate: NativeTimelineItem?
     @State private var loadingAccount = false
     @State private var openingPicker = false
     @State private var loadedProfileRevision: Int?
@@ -53,11 +54,7 @@ struct NativeUploadView: View {
         if !title.isEmpty { details.append(title) }
         return details.joined(separator: " · ")
     }
-    private var items: [UploadItem] {
-        guard let ownerID = session.account?.id else { return [] }
-        let siteAddress = site.url.absoluteString
-        return queue.items.filter { $0.ownerID == ownerID && $0.site == siteAddress }
-    }
+    private var items: [UploadItem] { queue.items(for: session) }
     private var ready: [UploadItem] { readyItems.filter { !excluded.contains($0.id) } }
     private var pending: [UploadItem] { items.filter { !$0.isTerminal } }
     private var finished: [UploadItem] { items.filter(\.isTerminal) }
@@ -335,23 +332,29 @@ struct NativeUploadView: View {
                 .disabled(!session.canEdit)
                 .accessibilityIdentifier("upload-retry-all")
             }
-            if !queue.duplicateNotice.isEmpty {
-                Button { showingDuplicate = true } label: {
-                    HStack(spacing: 8) {
-                        Label("发现重复文件", systemImage: "exclamationmark.triangle")
-                        Spacer(minLength: 0)
-                        Image(systemName: "chevron.right").font(.caption).accessibilityHidden(true)
-                    }
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(NativeTheme.accent)
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityHint("查看已跳过的文件")
-            }
+            duplicateButton
         }
         .listRowBackground(NativeTheme.background)
+    }
+
+    @ViewBuilder private var duplicateButton: some View {
+        let count = items.lazy.filter(\.hasDuplicateResult).count
+        if count > 0 {
+            Button { showingDuplicate = true } label: {
+                HStack(spacing: 8) {
+                    Label("重复文件 · \(count) 项", systemImage: "square.on.square")
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").font(.caption).accessibilityHidden(true)
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(NativeTheme.accent)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("查看重复文件及归档位置")
+            .accessibilityIdentifier("upload-duplicates")
+        }
     }
 
     private var emptyQueue: some View {
@@ -617,6 +620,7 @@ struct NativeUploadView: View {
                     .listRowSeparator(.hidden)
             }
             if showFinished {
+                duplicateButton.listRowBackground(NativeTheme.background)
                 if finished.isEmpty {
                     Text("暂无已结束的任务")
                         .foregroundStyle(NativeTheme.secondaryText)
@@ -678,10 +682,16 @@ struct NativeUploadView: View {
             .confirmationDialog("取消后会删除本机缓存，继续上传需要重新选择原件", isPresented: Binding(get: { cancelling != nil }, set: { if !$0 { cancelling = nil } }), titleVisibility: .visible) {
                 if let item = cancelling { Button("取消此任务", role: .destructive) { queue.cancel(item.id); cancelling = nil } }
             }
-            .alert("发现重复文件", isPresented: $showingDuplicate) {
-                Button("知道了", role: .cancel) { }
-            } message: {
-                Text(queue.duplicateNotice)
+            .sheet(isPresented: $showingDuplicate, onDismiss: {
+                if let item = duplicateToLocate {
+                    duplicateToLocate = nil
+                    onTimeline(.archive(item))
+                }
+            }) {
+                UploadDuplicateList(queue: queue, session: session) { item in
+                    duplicateToLocate = item
+                    showingDuplicate = false
+                }
             }
             .onChange(of: batchResult?.title) { title in
                 if let title { UIAccessibility.post(notification: .announcement, argument: title) }
@@ -797,6 +807,120 @@ struct NativeUploadView: View {
               var controller = scene.windows.first(where: \.isKeyWindow)?.rootViewController else { return }
         while let presented = controller.presentedViewController { controller = presented }
         PHPhotoLibrary.shared().presentLimitedLibraryPicker(from: controller)
+    }
+}
+
+private struct UploadDuplicateList: View {
+    @ObservedObject var queue: UploadQueue
+    @ObservedObject var session: NativeSession
+    let onLocate: (NativeTimelineItem) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var previewItem: UploadItem?
+
+    var body: some View {
+        let items = queue.items(for: session)
+        let byID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+        return NavigationStack {
+            List(items.reversed().filter(\.hasDuplicateResult)) { item in
+                UploadDuplicateRow(item: item, original: item.originalTask(in: byID), queue: queue, session: session,
+                                   onPreview: { previewItem = $0 }, onLocate: onLocate)
+                    .listRowBackground(NativeTheme.background)
+                    .listRowSeparatorTint(NativeTheme.line)
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .background(NativeTheme.background)
+            .navigationTitle("重复文件")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
+            .fullScreenCover(item: $previewItem) { item in
+                UploadTaskPreview(item: item, queue: queue, session: session)
+            }
+        }
+        .tint(NativeTheme.accent)
+    }
+}
+
+private struct UploadDuplicateRow: View {
+    let item: UploadItem
+    let original: UploadItem
+    let queue: UploadQueue
+    let session: NativeSession
+    let onPreview: (UploadItem) -> Void
+    let onLocate: (NativeTimelineItem) -> Void
+    @State private var archive: NativeTimelineItem?
+    @State private var folderName: String?
+    @State private var archiveError: String?
+
+    var body: some View {
+        let mediaID = original.archivedMediaID
+        var preview = item
+        preview.mediaID = mediaID
+        return HStack(alignment: .top, spacing: 8) {
+            Button { onPreview(preview) } label: {
+                UploadTaskThumbnail(item: preview, queue: queue, session: session)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("预览 \(item.name)")
+            .accessibilityValue(item.mediaTypeIndicator?.title ?? "")
+            VStack(alignment: .leading, spacing: 4) {
+                Text(item.name).font(.subheadline.weight(.semibold))
+                VStack(alignment: .leading, spacing: 4) {
+                    if let mediaID {
+                        if let archive, archive.id == mediaID {
+                            let path = ["时间线", archive.day, folderName].compactMap { $0 }.joined(separator: " / ")
+                            Text("已上传至 \(path)")
+                            if let batch = archive.batch_name, !batch.isEmpty { Text("批次 \(batch)") }
+                            if let name = archive.primary?.original_filename, name != item.name { Text("已上传文件 \(name)") }
+                            Button { onLocate(archive) } label: { Label("定位时间线", systemImage: "scope") }
+                                .buttonStyle(NativeActionStyle(kind: .quiet, compact: true))
+                        } else if let archiveError {
+                            Text(archiveError)
+                            Button("重试读取归档") { Task { await loadArchive(mediaID) } }
+                                .buttonStyle(NativeActionStyle(kind: .quiet, compact: true))
+                        } else {
+                            ProgressView("正在读取归档位置…")
+                        }
+                    } else if case .pendingServerTask = original.duplicateSource {
+                        Text("站点已有相同文件的未完成上传")
+                    } else if case .unavailable = original.duplicateSource {
+                        Text("已有相同原件，当前账号无法查看归档位置")
+                    } else if original.id != item.id {
+                        Text("本机原任务 · \(original.phase.label)")
+                        if original.name != item.name { Text(original.name) }
+                    } else {
+                        Text("与本机上传任务重复")
+                    }
+                }
+                .font(.footnote)
+                .foregroundStyle(NativeTheme.secondaryText)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, 8)
+        .task(id: mediaID) {
+            if let mediaID { await loadArchive(mediaID) }
+        }
+    }
+
+    private func loadArchive(_ mediaID: Int) async {
+        archiveError = nil
+        do {
+            let media: NativeTimelineItem = try await session.get("/media/\(mediaID)", refresh: true)
+            archive = media
+            folderName = nil
+            if let folderID = media.folder_id {
+                let folders: [NativeFolder]? = try? await session.get("/folders?day=\(media.day)")
+                folderName = folders?.first(where: { $0.id == folderID })?.name
+            }
+        } catch {
+            guard !Task.isCancelled else { return }
+            archive = nil
+            let status = (error as? NativeAPIError)?.status
+            archiveError = status == 404 || status == 403 ? "归档记录已移除或无权查看" : "暂时无法读取归档位置"
+        }
     }
 }
 
