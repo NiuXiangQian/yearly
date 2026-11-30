@@ -309,19 +309,22 @@ struct NativeAISearch: View {
             }
             .buttonStyle(.borderless).accessibilityLabel("查看\(Self.mediaNames[item.media_type ?? ""] ?? "影像") \(item.label)")
             .accessibilityHint(item.day)
-            HStack(spacing: 0) {
-                VStack(alignment: .leading, spacing: 3) {
-                    if let title = item.title, !title.isEmpty {
-                        Text(title).font(.subheadline.weight(.medium)).lineLimit(1)
-                    }
-                    Text(item.day).font(.footnote).foregroundStyle(NativeTheme.secondaryText).monospacedDigit()
-                }
+            if let title = item.title, !title.isEmpty {
+                Text(title).font(.subheadline.weight(.medium)).lineLimit(1).padding(.top, 6)
+            }
+            HStack(spacing: 4) {
+                Text(item.day).font(.footnote).foregroundStyle(NativeTheme.secondaryText).monospacedDigit()
+                    .fixedSize(horizontal: true, vertical: false)
                 Spacer(minLength: 0)
                 Button { onLocate(item) } label: {
-                    Label("时间线", systemImage: "scope").font(.caption.weight(.medium)).foregroundStyle(NativeTheme.accent)
-                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-                }.buttonStyle(.borderless).accessibilityLabel("在时间线查看")
-                    .accessibilityHint(item.label)
+                    ViewThatFits(in: .horizontal) {
+                        Label("时间线", systemImage: "scope").fixedSize()
+                        Image(systemName: "scope")
+                    }
+                    .font(.caption.weight(.medium)).foregroundStyle(NativeTheme.accent)
+                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless).accessibilityLabel("在时间线查看").accessibilityHint(item.label)
             }
         }
     }
