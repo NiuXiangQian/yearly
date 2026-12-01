@@ -276,7 +276,7 @@ struct NativeAISearch: View {
         if receiving || !items.isEmpty {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 230 : 134), spacing: 12,
                                          alignment: .top)], spacing: 14) {
-                ForEach(items) { item in resultTile(item) }
+                ForEach(items, id: \.stableID) { item in resultTile(item) }
                 if receiving {
                     ForEach(items.count..<max(items.count, 2), id: \.self) { _ in
                         VStack(alignment: .leading, spacing: 0) {
