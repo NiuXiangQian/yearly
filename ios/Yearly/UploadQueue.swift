@@ -607,7 +607,7 @@ import Photos
                         items[index].message = error.localizedDescription
                     }
                 }
-                if let http = error as? UploadHTTPError, !http.isOSS, !http.isServerPart {
+                if let http = error as? UploadHTTPError, !http.isOSS {
                     if http.status == 409 && items[index].phase == .failed {
                         switch http.detail {
                         case "相同原件已有未完成上传，请继续原任务，不能重复创建":

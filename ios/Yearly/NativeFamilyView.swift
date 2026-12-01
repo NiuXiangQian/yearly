@@ -561,7 +561,7 @@ private struct NativeFamilyEditor: View {
         do {
             let media: NativeTimelineItem = try await session.get("/media/\(id)")
             guard let file = media.primary else { throw UploadFailure(message: "这张照片暂时无法预览。") }
-            let resource = try await session.previewResource(mediaID: id, fileID: file.id, purpose: "preview")
+            let resource: NativeMediaResource = try await session.get("/media/\(id)/files/\(file.id)/url?purpose=preview")
             guard let raw = resource.url, let url = AppConfiguration.httpsURL(raw) else {
                 throw UploadFailure(message: "照片预览尚未就绪，请稍后重试。")
             }

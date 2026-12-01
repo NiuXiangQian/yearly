@@ -10,13 +10,8 @@ struct UploadHTTPError: LocalizedError {
     let status: Int
     let isOSS: Bool
     var detail: String? = nil
-    var isServerPart = false
     var errorDescription: String? {
         if isOSS { return "OSS 上传失败（\(status)），已保留分片，可重试。" }
-        if isServerPart {
-            if status == 507 { return "服务器上传空间不足，可在上传设置中切换为直传 OSS 后继续。" }
-            if status != 410 { return "服务器分片上传失败（\(status)），已完成分片可继续使用。" }
-        }
         switch status {
         case 401: return "登录已失效，请在 App 重新登录后继续。"
         case 403: return "没有上传权限、登录账号已变化或安全校验失败，请重新登录。"
@@ -391,8 +386,7 @@ enum PhotoResourcePolicy {
                 if error is CancellationError { throw error }
                 let retryable: Bool
                 if let http = error as? UploadHTTPError {
-                    retryable = (http.status >= 500 && !(http.isServerPart && http.status == 507)) || http.status == 429
-                        || ((http.isOSS || http.isServerPart) && [403, 409].contains(http.status))
+                    retryable = http.status >= 500 || http.status == 429 || (http.isOSS && [403, 409].contains(http.status))
                 } else { retryable = (error as NSError).domain == NSURLErrorDomain }
                 guard retryable && attempt < 2 else { throw error }
                 try await sleep(UInt64(1 << attempt) * 1_000_000_000)

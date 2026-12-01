@@ -1,16 +1,12 @@
-import hashlib
 import json
+import hashlib
 import math
-import shutil
 from datetime import timedelta
-from pathlib import Path, PurePath
-from tempfile import NamedTemporaryFile
-from typing import Literal
+from pathlib import PurePath
 from uuid import UUID, uuid4
 import oss2
-from fastapi import APIRouter, Depends, HTTPException, Query, Header, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Header
 from sqlalchemy import select
-from starlette.concurrency import run_in_threadpool
 from .db import get_db, now
 from .models import Media, MediaFile, MediaMetadata, UploadTask, User
 from .schemas import UploadIn
@@ -18,13 +14,10 @@ from .security import editor
 from .accounts import require_editable, can_edit
 from .services import pin_manual_people, require_row, set_children, apply_time, validate_children
 from .models import MediaChild
-from .storage import get_storage, get_transfer_storage, verify_object
+from .storage import get_storage, verify_object
 from .config import settings
-from .media_transfer import DISK_RESERVE, transfer_url, upload_directory, verify_transfer
 
 router = APIRouter(prefix="/api/uploads", tags=["uploads"])
-UPLOAD_PARTS_PATH = "/api/upload-parts"
-parts_router = APIRouter(prefix=UPLOAD_PARTS_PATH, tags=["uploads"])
 EXTENSIONS = {
     "jpg",
     "jpeg",
@@ -334,7 +327,6 @@ def upload_status(
 def sign_part(
     tid: str,
     number: int = Query(ge=1, le=10000),
-    via: Literal["oss", "server"] = "oss",
     db=Depends(get_db),
     user=Depends(editor),
     storage=Depends(get_storage),
@@ -351,67 +343,14 @@ def sign_part(
         .with_for_update()
         .execution_options(populate_existing=True)
     )
-    if task.status not in ("pending", "uploading"):
-        raise HTTPException(409, "任务当前不可上传")
     if not task.oss_upload_id:
         task.oss_upload_id = storage.initiate(file)
         task.status = "uploading"
         db.commit()
-    url = (
-        transfer_url(f"{UPLOAD_PARTS_PATH}/{tid}/{number}", 900)
-        if via == "server" else storage.sign_part(file, task.oss_upload_id, number)
-    )
-    return {"url": url, "expires_in": 900}
-
-
-def authorized_part(
-    tid: str, number: int, expires: int, signature: str = Query(pattern=r"^[a-f0-9]{64}$"), db=Depends(get_db),
-):
-    verify_transfer(f"{UPLOAD_PARTS_PATH}/{tid}/{number}", expires, signature)
-    task = require_row(db, UploadTask, tid)
-    if task.expires_at < now():
-        raise HTTPException(410, "上传任务已过期")
-    if task.status != "uploading" or not task.oss_upload_id:
-        raise HTTPException(409, "任务当前不可上传")
-    file = require_row(db, MediaFile, task.file_id)
-    expected = min(task.part_size, file.file_size - (number - 1) * task.part_size)
-    upload_id = task.oss_upload_id
-    db.close()
-    return file, upload_id, expected
-
-
-@parts_router.put("/{tid}/{number}", status_code=204)
-async def receive_part(
-    number: int, request: Request, part=Depends(authorized_part), storage=Depends(get_transfer_storage),
-):
-    file, upload_id, expected = part
-    length = request.headers.get("content-length")
-    if length is not None and (not length.isdigit() or int(length) != expected):
-        raise HTTPException(422, "分片大小不正确")
-    keep = file.mime_type.startswith("video/")
-    directory = upload_directory(file) if keep else settings().media_transfer_directory / "incoming"
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if shutil.disk_usage(directory).free < expected + DISK_RESERVE:
-        raise HTTPException(507, "服务器上传空间不足，请在上传设置中选择直传 OSS")
-
-    with NamedTemporaryFile(dir=directory, delete=False) as target:
-        temporary = Path(target.name)
-        received = 0
-        try:
-            async for chunk in request.stream():
-                received += len(chunk)
-                if received > expected:
-                    raise HTTPException(422, "分片大小不正确")
-                await run_in_threadpool(target.write, chunk)
-            if received != expected:
-                raise HTTPException(422, "分片大小不正确")
-            await run_in_threadpool(target.seek, 0)
-            await run_in_threadpool(storage.upload_part, file, upload_id, number, target.file)
-            if keep:
-                temporary.replace(directory / f"{number}.part")
-        finally:
-            temporary.unlink(missing_ok=True)
-    return Response(status_code=204)
+    return {
+        "url": storage.sign_part(file, task.oss_upload_id, number),
+        "expires_in": 900,
+    }
 
 
 @router.post("/{tid}/complete")

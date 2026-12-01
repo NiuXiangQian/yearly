@@ -57,9 +57,6 @@ class OSSStorage:
             params={"uploadId": upload_id, "partNumber": str(number)},
         )
 
-    def upload_part(self, file, upload_id, number, source):
-        self.bucket.upload_part(file.oss_object_key, upload_id, number, source)
-
     def complete(self, file, upload_id, parts):
         self.bucket.complete_multipart_upload(
             file.oss_object_key,
@@ -186,12 +183,7 @@ def get_storage():
     return OSSStorage()
 
 
-@lru_cache
-def get_transfer_storage():
-    return OSSStorage(internal=True)
-
-
-def preview_resource(db, storage, file, purpose, expires=300, server_url=None):
+def preview_resource(db, storage, file, purpose, expires=300):
     from .models import DisplayPreview, VideoPreview, MediaFile
     from sqlalchemy import select
 
@@ -199,11 +191,10 @@ def preview_resource(db, storage, file, purpose, expires=300, server_url=None):
         preview = db.get(VideoPreview, file.sha256)
         if not preview or preview.status != "ready":
             return {"url": None, "status": preview.status if preview else "pending"}
-        mime = "video/mp4"
         return {
-            "url": server_url(preview.object_key, "", mime) if server_url else storage.video_url(preview, expires=expires),
+            "url": storage.video_url(preview, expires=expires),
             "status": "ready",
-            "mime_type": mime,
+            "mime_type": "video/mp4",
             "file_size": preview.file_size,
         }
     sha256 = file.sha256
@@ -222,25 +213,21 @@ def preview_resource(db, storage, file, purpose, expires=300, server_url=None):
         )
     preview = db.get(DisplayPreview, sha256)
     if preview and preview.status == "ready":
-        key = preview.thumbnail_key if purpose == "thumbnail" else preview.image_key
-        mime = "image/webp"
         return {
-            "url": server_url(key, "", mime) if server_url else storage.display_url(preview, purpose, expires=expires),
+            "url": storage.display_url(preview, purpose, expires=expires),
             "status": "ready",
-            "mime_type": mime,
+            "mime_type": "image/webp",
             "file_size": (
                 preview.thumbnail_size if purpose == "thumbnail" else preview.image_size
             ),
         }
     # Historical, still-warm originals remain browsable while the worker backfills derivatives.
-    mime = "image/jpeg" if file.mime_type.startswith("video/") else "image/webp"
     return {
-        "url": (
-            server_url(file.oss_object_key, OSSStorage.image_process(file, purpose), mime)
-            if server_url else storage.image_url(file, purpose, expires=expires)
-        ),
+        "url": storage.image_url(file, purpose, expires=expires),
         "status": "ready",
-        "mime_type": mime,
+        "mime_type": (
+            "image/jpeg" if file.mime_type.startswith("video/") else "image/webp"
+        ),
     }
 
 

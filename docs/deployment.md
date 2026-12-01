@@ -114,8 +114,6 @@ journalctl -u yearly-previews.service
 
 ## 6. 现有 Nginx 配置
 
-iOS 的服务器传输模式使用 `MEDIA_TRANSFER_DIRECTORY`。systemd 单元共用 `/var/lib/yearly-media`。Docker 部署时，将同一个持久卷挂载给 API、视频预览和清理进程，设置 `MEDIA_TRANSFER_DIRECTORY` 为容器内的挂载路径，并让进程有读写权限。预览缓存默认上限为 8 GiB，可通过 `PREVIEW_CACHE_MAX_BYTES` 调整，超限时清理最久未访问的预览副本。更新 Nginx 时保留专门的 `/api/upload-parts/` 路由及其 64 MiB 请求上限，其余元数据接口继续使用 2 MiB 上限。
-
 把 `deploy/nginx.conf` 合并到已有 Nginx 的 `http {}` 范围，替换站点域名、证书、静态根路径与 CSP 中的 OSS / 自定义域名。`log_format` 和 `limit_req_zone` 属于 http 级别，不要放入 server 块。此文件供已有 Nginx 使用。
 
 ```bash
@@ -124,7 +122,7 @@ sudo systemctl reload nginx
 curl --fail https://yearly.example.com/api/health
 ```
 
-证书可通过现有 ACME 流程签发和续期。启用 HTTPS 后再开放家庭账户。CSP 允许 hash-wasm 的 WebAssembly 和 Element Plus 的 inline style，不允许第三方分析脚本。分片 PUT 请求默认直传 OSS，服务器上传使用上文的专用路由。
+证书可通过现有 ACME 流程签发和续期。启用 HTTPS 后再开放家庭账户。CSP 允许 hash-wasm 的 WebAssembly 和 Element Plus 的 inline style，不允许第三方分析脚本。分片 PUT 请求直接发送到 OSS，Nginx 的 2 MiB 请求上限仅覆盖元数据 API。
 
 ### 在已有 HTTPS 域名的子路径部署
 

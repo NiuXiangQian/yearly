@@ -79,11 +79,9 @@ from .media_map import router as media_map_router
 from .media_batches import router as media_batches_router
 from .visibility import visible_query, visible_row
 from .accounts import require_editable
-from .storage import get_storage, get_transfer_storage, preview_resource
-from .media_transfer import transfer_url, verify_transfer
-from .preview_cache import get_preview_cache
+from .storage import get_storage, preview_resource
 from .shares import router as share_router
-from .uploads import UPLOAD_PARTS_PATH, parts_router, router as upload_router
+from .uploads import router as upload_router
 from .ai_search import router as ai_search_router
 from .faces import router as face_router
 from .curation import router as curation_router
@@ -125,7 +123,6 @@ app = FastAPI(
 from .organization import router as organization_router
 app.include_router(organization_router)
 app.include_router(upload_router)
-app.include_router(parts_router)
 app.include_router(folder_router)
 app.include_router(share_router)
 app.include_router(ai_search_router)
@@ -139,13 +136,12 @@ app.include_router(media_batches_router)
 
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
-    path = request.url.path.removeprefix(settings().app_base_path)
-    part_upload = request.method == "PUT" and path.startswith(UPLOAD_PARTS_PATH + "/")
-    if request.method in ("POST", "PUT", "PATCH") and not part_upload:
+    # Metadata/API JSON only. Binary original traffic goes directly to OSS.
+    if request.method in ("POST", "PUT", "PATCH"):
         length = request.headers.get("content-length")
         if length is None or not length.isdigit() or int(length) > 2 * 1024 * 1024:
             return JSONResponse(
-                {"detail": "API 仅接受不超过 2 MiB 的 JSON，请使用原件分片上传接口"},
+                {"detail": "API 仅接受不超过 2 MiB 的 JSON，请将原件直传 OSS"},
                 status_code=413,
             )
     response = await call_next(request)
@@ -810,7 +806,6 @@ def file_url(
     download: bool = False,
     purpose: Literal["thumbnail", "preview", "original"] = "preview",
     status: Literal["active", "deleted"] = "active",
-    via: Literal["oss", "server"] = "oss",
     db=Depends(get_db),
     user=Depends(current_user),
     storage=Depends(get_storage),
@@ -837,31 +832,10 @@ def file_url(
             "file_size": file.file_size,
             "status": "ready",
         }
-    resource = preview_resource(
-        db, storage, file, purpose, server_url=cached_preview_url if via == "server" else None,
-    )
+    resource = preview_resource(db, storage, file, purpose)
     if resource["url"]:
         resource["expires_in"] = 300
     return resource
-
-
-CACHED_PREVIEW_PATH = "/api/cached-preview"
-
-
-def cached_preview_url(key, process, mime):
-    return transfer_url(CACHED_PREVIEW_PATH, 300, key=key, process=process, mime=mime)
-
-
-@app.api_route(CACHED_PREVIEW_PATH, methods=["GET", "HEAD"], include_in_schema=False)
-def cached_preview(
-    request: Request, expires: int, key: str = Query(max_length=512),
-    process: str = Query(max_length=256), mime: Literal["image/jpeg", "image/webp", "video/mp4"] = "image/webp",
-    signature: str = Query(pattern=r"^[a-f0-9]{64}$"),
-):
-    verify_transfer(CACHED_PREVIEW_PATH, expires, signature, key=key, process=process, mime=mime)
-    return get_preview_cache().response(
-        get_transfer_storage().bucket, key, process, mime, request.headers.get("range"), request.method == "HEAD",
-    )
 
 
 @app.post("/api/media/{mid}/files/{fid}/restore")

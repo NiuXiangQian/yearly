@@ -95,7 +95,7 @@ import SwiftUI
         guard hasAccess, !Task.isCancelled,
               let media: NativeTimelineItem = try? await session.get("/media/\(id)"),
               let file = motion ? media.motion : media.primary,
-              let resource = try? await session.previewResource(mediaID: id, fileID: file.id, purpose: purpose),
+              let resource: NativeMediaResource = try? await session.get("/media/\(id)/files/\(file.id)/url?purpose=\(purpose)"),
               let url = resource.url, hasAccess, !Task.isCancelled else { return nil }
         return AppConfiguration.httpsURL(url)
     }

@@ -84,11 +84,6 @@ private final class SessionHTTP: URLProtocol {
         case "/yearly/api/media/42": body = #"{"id":42,"media_type":"live_photo","timeline_day":"2018-01-03"}"#
         case "/yearly/api/media/43": body = #"{"id":43,"media_type":"video"}"#
         case "/yearly/api/media/44": status = 404
-        case "/yearly/api/media/42/files/1/url":
-            let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
-            let preview = query.contains(URLQueryItem(name: "via", value: "server"))
-                ? "https://native.invalid/yearly/api/cached-preview?signature=test" : "https://oss.invalid/preview"
-            body = "{\"url\":\"\(preview)\",\"status\":\"ready\"}"
         case "/yearly/api/shares/42/link": body = #"{"token":"saved_share_token"}"#
         case "/yearly/api/shares/42/copy":
             body = #"{"id":43,"title":"synthetic share","start_date":"2026-11-08","end_date":"2026-11-09","expires_at":"2099-01-01T12:00:00Z","revoked":false,"expired":false,"token":"copy_share_token","link_available":true,"can_copy":true,"profile_ids":[]}"#
@@ -229,16 +224,6 @@ private final class SessionHTTP: URLProtocol {
         precondition(captcha.backgroundPNG == Data("hello".utf8) && captcha.piecePNG == Data("card".utf8))
         let loginStarted = Date()
         try await session.login(username: "SYNTHETIC", password: "synthetic-password", captcha: captcha, position: 580)
-        let previewKey = MediaTransferRoute.previewKey
-        let savedPreviewPreference = UserDefaults.standard.object(forKey: previewKey)
-        UserDefaults.standard.removeObject(forKey: previewKey)
-        let directPreview = try await session.previewResource(mediaID: 42, fileID: 1, purpose: "thumbnail")
-        precondition(directPreview.url == "https://oss.invalid/preview")
-        UserDefaults.standard.set(MediaTransferRoute.server.rawValue, forKey: previewKey)
-        let serverPreview = try await session.previewResource(mediaID: 42, fileID: 1, purpose: "preview", inTrash: true)
-        precondition(serverPreview.url == "https://native.invalid/yearly/api/cached-preview?signature=test")
-        precondition(SessionHTTP.requests.last?.url?.query == "purpose=preview&status=deleted&via=server")
-        UserDefaults.standard.set(savedPreviewPreference, forKey: previewKey)
         precondition(session.account?.id == 1 && session.canEdit)
         precondition(store.values.count == 1 && store.values[site.url.absoluteString]?.value == "test-native-session")
         let cookieExpiry = store.values[site.url.absoluteString]!.expires

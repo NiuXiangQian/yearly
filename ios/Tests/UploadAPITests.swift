@@ -27,13 +27,6 @@ private final class MockHTTP: URLProtocol {
                 body = #"{"detail":[{"type":"string_too_long","loc":["body","batch_name"],"ctx":{"max_length":255},"input":"private-input-must-not-appear"}]}"#
             } else { body = "{\"media_id\":42,\"duplicate\":true,\"tasks\":[]}" }
         case "/expired-part": status = 403
-        case "/yearly/api/uploads/test-task/sign":
-            let server = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.contains {
-                $0.name == "via" && $0.value == "server"
-            } == true
-            let target = server ? "https://yearly.invalid/yearly/api/upload-parts/test-task/1?signature=test" : "https://oss.invalid/part"
-            body = "{\"url\":\"\(target)\"}"
-        case "/yearly/api/upload-parts/test-task/1": status = 204; body = ""
         default: break
         }
         let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
@@ -89,23 +82,6 @@ private final class MockHTTP: URLProtocol {
         precondition(put.httpMethod == "PUT")
         for header in ["Cookie", "Origin", "Authorization", "X-CSRF-Token", "Idempotency-Key"] {
             precondition(put.value(forHTTPHeaderField: header) == nil)
-        }
-        let routeKey = MediaTransferRoute.uploadKey
-        let savedRoute = UserDefaults.standard.object(forKey: routeKey)
-        defer { UserDefaults.standard.set(savedRoute, forKey: routeKey) }
-        let task = RemoteUpload(id: "test-task", media_id: 42, sha256: "hash", file_size: Int64(payload.count),
-                                file_role: "original", part_size: 1024, status: "uploading")
-        UserDefaults.standard.removeObject(forKey: routeKey)
-        let directURL = try await api.sign(task, number: 1)
-        precondition(directURL.host == "oss.invalid")
-        UserDefaults.standard.set(MediaTransferRoute.server.rawValue, forKey: routeKey)
-        let serverURL = try await api.sign(task, number: 1)
-        precondition(serverURL.host == "yearly.invalid")
-        try await api.put(payload, to: serverURL)
-        let serverPut = MockHTTP.captured().last!
-        precondition(serverPut.value(forHTTPHeaderField: "Content-Type") == "application/octet-stream")
-        for header in ["Cookie", "Origin", "Authorization", "X-CSRF-Token"] {
-            precondition(serverPut.value(forHTTPHeaderField: header) == nil)
         }
         progress.removeAll()
         do {
