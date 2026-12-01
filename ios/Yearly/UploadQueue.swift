@@ -105,7 +105,7 @@ import Photos
             let store = try suppliedStore ?? UploadStore(directory: root.appendingPathComponent("NativeUploads", isDirectory: true))
             items = try store.load(resumeActiveWork: backgroundExecution != nil)
             self.store = store
-            for item in items where item.isTerminal { try? store.removeFiles(item.id) }
+            for item in items where item.isTerminal && !item.canRestoreSelection { try? store.removeFiles(item.id) }
         } catch {
             self.error = "无法读取上传队列，已停止写入以保护缓存：\(error.localizedDescription)"
         }
@@ -294,14 +294,17 @@ import Photos
         var skipped: [UUID] = []
         for index in items.indices where ids.contains(items[index].id) && items[index].phase == .ready && items[index].ownerID == session?.account?.id && items[index].site == site?.url.absoluteString {
             uploadGroup.insert(items[index].id)
-            if let original = items.first(where: { $0.id != items[index].id && $0.confirmed && !$0.isTerminal && $0.sameOriginals(as: items[index]) }) {
+            if !items[index].requestStarted,
+               let original = items.first(where: { $0.id != items[index].id && $0.confirmed && !$0.isTerminal && $0.sameOriginals(as: items[index]) }) {
                 items[index].skipDuplicate(of: original.id)
                 skipped.append(items[index].id)
                 continue
             }
-            items[index].childIDs = childIDs.sorted()
-            items[index].batchName = batchName
-            items[index].archiveDate = archiveDate ?? items[index].albumArchiveDay()
+            if !items[index].requestStarted {
+                items[index].childIDs = childIDs.sorted()
+                items[index].batchName = batchName
+                items[index].archiveDate = archiveDate ?? items[index].albumArchiveDay()
+            }
             items[index].confirmed = true
             items[index].phase = .queued
             items[index].message = ""
@@ -401,10 +404,45 @@ import Photos
         if store != nil { do { try persist() } catch { } }
         backgroundExecution?.end()
     }
+
+    func restoreSelection(_ ids: Set<UUID>) {
+        guard let session, session.canEdit else { return }
+        let targets = Set(items(for: session).filter { ids.contains($0.id) &&
+            ($0.canRestoreSelection || ($0.confirmed && !$0.isTerminal)) }.map(\.id))
+        guard !targets.isEmpty else { return }
+        for index in items.indices where targets.contains(items[index].id) {
+            let item = items[index]
+            pendingResumes.remove(item.id)
+            activeWorker(for: item.id)?.cancel()
+            items[index].confirmed = false
+            items[index].retainsCancelledSelection = nil
+            requeue(at: index)
+        }
+        uploadGroup.subtract(targets)
+        do {
+            try persist()
+            suspended = false
+            start()
+        } catch { }
+    }
+
+    func cancelSelection(_ id: UUID) {
+        guard let session, session.canEdit,
+              items(for: session).contains(where: { $0.id == id && !$0.confirmed && !$0.isTerminal }),
+              let index = items.firstIndex(where: { $0.id == id }) else { return }
+        pendingResumes.remove(id)
+        activeWorker(for: id)?.cancel()
+        items[index].phase = .cancelled
+        items[index].retainsCancelledSelection = true
+        items[index].message = "可恢复为待上传。"
+        do { try persist() } catch { }
+    }
+
     func cancel(_ id: UUID) {
         pendingResumes.remove(id)
-        guard let i = items.firstIndex(where: { $0.id == id }), !items[i].isTerminal else { return }
+        guard let i = items.firstIndex(where: { $0.id == id }), !items[i].isTerminal || items[i].canRestoreSelection else { return }
         items[i].phase = .cancelled
+        items[i].retainsCancelledSelection = nil
         items[i].message = "已取消本机任务；未完成的服务端任务按现有 7 天策略清理。"
         let worker = activeWorker(for: id)
         worker?.cancel()
@@ -459,7 +497,7 @@ import Photos
     private func reportBackgroundResult() {
         guard inBackground, !backgroundBatch.isEmpty else { return }
         let observed = items.filter { backgroundBatch.contains($0.id) }
-        guard observed.allSatisfy({ $0.isTerminal || $0.phase == .paused || $0.phase == .failed }) else { return }
+        guard observed.allSatisfy({ !$0.confirmed || $0.isTerminal || $0.phase == .paused || $0.phase == .failed }) else { return }
         backgroundBatch = []
         let completed = observed.filter { $0.phase == .complete || $0.phase == .skipped }.count
         let interrupted = observed.filter { $0.phase == .paused || $0.phase == .failed }.count
@@ -543,9 +581,9 @@ import Photos
             } catch {
                 if work == .upload { uploadSpeed = UploadSpeed() }
                 if items[index].phase == .cancelled {
-                    try? store.removeFiles(id)
+                    if !items[index].canRestoreSelection { try? store.removeFiles(id) }
                 } else if Task.isCancelled || error is CancellationError || items[index].phase == .paused {
-                    if !Task.isCancelled || items[index].phase != work.waitingPhase {
+                    if !Task.isCancelled || (items[index].phase != work.waitingPhase && items[index].phase != .ready) {
                         items[index].phase = .paused
                         items[index].message = work == .preparation
                             ? "已暂停读取原件；继续后重新准备。"
@@ -666,7 +704,7 @@ import Photos
             }
             let hash = try await withTaskCancellationHandler { try await hashing.value } onCancel: { hashing.cancel() }
             guard hash.sha256 == resource.sha256 && hash.crc64 == resource.crc64 && hash.size == resource.size else {
-                throw UploadFailure(message: "本机原件校验不符，未上传；请取消后重新从相册选择。")
+                throw UploadFailure(message: "本机原件校验不符。请删除任务缓存后重新从相册选择。")
             }
             checkedBytes = previousBytes + hash.size
         }
@@ -715,7 +753,8 @@ import Photos
         }
         session.uploadCompleted()
         // A successful server completion cannot be undone by cancelling the local UI.
-        if items[index].phase != .cancelled {
+        if items[index].phase != .cancelled || items[index].canRestoreSelection {
+            items[index].retainsCancelledSelection = nil
             items[index].phase = items[index].duplicate ? .skipped : .complete
             items[index].message = items[index].duplicate ? "相同原件已上传，本次已跳过。" : "全部资源已通过服务端校验，可返回时间线查看。"
         }

@@ -17,7 +17,7 @@ struct UploadHTTPError: LocalizedError {
         case 403: return "没有上传权限、登录账号已变化或安全校验失败，请重新登录。"
         case 400, 422: return detail ?? "上传信息不符合要求，请检查后重试。"
         case 409: return detail ?? "服务端状态或完整性校验冲突（409），未标记成功。请核查后重试。"
-        case 410: return "上传任务已超过服务端 7 天有效期，请取消后重新选择原件。"
+        case 410: return "上传任务已超过服务端 7 天有效期，请删除任务缓存后重新选择原件。"
         default: return "家庭站点请求失败（\(status)），请稍后重试。"
         }
     }
@@ -104,8 +104,10 @@ struct UploadItem: Codable, Identifiable {
     var duplicate = false
     var duplicateSource: UploadDuplicateSource?
     var duplicateRecordCleared: Bool?
+    var retainsCancelledSelection: Bool?
 
     var isTerminal: Bool { phase == .complete || phase == .cancelled || phase == .skipped }
+    var canRestoreSelection: Bool { phase == .cancelled && retainsCancelledSelection == true }
     var hasDuplicateResult: Bool { phase == .skipped || (phase == .failed && duplicateSource != nil) }
     var hasVisibleDuplicateRecord: Bool { hasDuplicateResult && duplicateRecordCleared != true }
     var archivedMediaID: Int? { phase == .complete || phase == .skipped ? mediaID : nil }
@@ -272,7 +274,7 @@ struct UploadStore {
     func checkSpace() throws {
         let free = try FileManager.default.attributesOfFileSystem(forPath: directory.path)[.systemFreeSize] as? NSNumber
         guard (free?.int64Value ?? 0) > Self.freeReserve, try cacheBytes() < Self.cacheLimit else {
-            throw UploadFailure(message: "原件缓存达到 8 GiB 或可用空间不足 512 MiB。请先上传或取消部分项目，再重试。")
+            throw UploadFailure(message: "原件缓存达到 8 GiB 或可用空间不足 512 MiB。请先完成部分上传或删除已取消任务的缓存，再重试。")
         }
     }
 }

@@ -39,7 +39,7 @@ private final class PhotoResourceWriter: @unchecked Sendable {
             guard result == nil else { lock.unlock(); return }
             do {
                 guard count + Int64(data.count) <= limit else {
-                    throw UploadFailure(message: "原件超过剩余缓存预算。请先上传或取消已缓存项目，再重试。")
+                    throw UploadFailure(message: "原件超过剩余缓存预算。请先完成部分上传或删除已取消任务的缓存，再重试。")
                 }
                 try file.write(contentsOf: data)
                 count += Int64(data.count)

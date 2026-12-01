@@ -34,7 +34,7 @@ struct NativeUploadView: View {
     @State private var expandedTaskID: UUID?
     @State private var previewItem: UploadItem?
     @State private var warningConfirmation: Set<UUID>?
-    @State private var cancelling: UploadItem?
+    @State private var deletingCache: UploadItem?
 
     private var chosenNames: String {
         let names = profiles.filter { children.contains($0.id) }.map(\.displayName)
@@ -165,6 +165,7 @@ struct NativeUploadView: View {
     @ViewBuilder private var uploadSummary: some View {
         let canPause = !queue.activeConfirmedUploadIDs.isEmpty
         let canResume = pending.contains { $0.confirmed && $0.phase == .paused }
+        let cancellableUploads = queue.activeConfirmedUploadIDs.union(queue.pausedConfirmedUploadIDs)
         let paused = !canPause && canResume
         let hasProgress = uploadSize > 0 && batchResult == nil
         if canPause || canResume || hasProgress {
@@ -196,6 +197,13 @@ struct NativeUploadView: View {
                         .disabled(!session.canEdit)
                         .accessibilityHint(canPause ? "暂停正在上传和排队的文件" : "继续所有已暂停的上传任务")
                         .accessibilityIdentifier(canPause ? "upload-pause-queue" : "upload-resume-queue")
+                    }
+                    if !cancellableUploads.isEmpty {
+                        Button("取消上传") { restoreSelection(cancellableUploads) }
+                            .buttonStyle(NativeActionStyle(kind: .quiet, compact: true))
+                            .disabled(!session.canEdit)
+                            .accessibilityHint("将正在上传、排队和暂停的文件退回待上传")
+                            .accessibilityIdentifier("upload-cancel-queue")
                     }
                 }
                 if hasProgress {
@@ -599,7 +607,19 @@ struct NativeUploadView: View {
             if !item.message.isEmpty {
                 Text(item.message).font(.caption).foregroundStyle(item.phase == .failed ? NativeTheme.inputError : NativeTheme.secondaryText)
             }
-            if !item.isTerminal {
+            if item.canRestoreSelection {
+                HStack {
+                    Button("恢复选择") { restoreSelection([item.id]) }
+                        .disabled(!session.canEdit)
+                    Spacer(minLength: 8)
+                    Button("删除缓存", role: .destructive) { deletingCache = item }
+                }
+                .buttonStyle(NativeActionStyle(compact: true))
+            } else if !item.isTerminal {
+                if item.phase == .ready && item.requestStarted {
+                    Text("再次上传时沿用原归档设置和已传分片。")
+                        .font(.caption).foregroundStyle(NativeTheme.secondaryText)
+                }
                 HStack {
                     if [.paused, .failed].contains(item.phase) {
                         Button(item.phase == .failed ? "重试" : "继续") {
@@ -610,7 +630,11 @@ struct NativeUploadView: View {
                         Button("暂停") { queue.pause(item.id) }
                     }
                     Spacer(minLength: 8)
-                    Button("取消", role: .destructive) { cancelling = item }
+                    Button(item.confirmed ? "取消上传" : "取消任务") {
+                        if item.confirmed { restoreSelection([item.id]) }
+                        else { queue.cancelSelection(item.id) }
+                    }
+                    .disabled(!session.canEdit)
                 }
                 .buttonStyle(NativeActionStyle(compact: true))
             }
@@ -686,8 +710,8 @@ struct NativeUploadView: View {
             .nativeSheet(isPresented: $showingBatchSettings) {
                 batchSettings
             }
-            .confirmationDialog("取消后会删除本机缓存，继续上传需要重新选择原件", isPresented: Binding(get: { cancelling != nil }, set: { if !$0 { cancelling = nil } }), titleVisibility: .visible) {
-                if let item = cancelling { Button("取消此任务", role: .destructive) { queue.cancel(item.id); cancelling = nil } }
+            .confirmationDialog("删除本机缓存后，上传需重新选择原件", isPresented: Binding(get: { deletingCache != nil }, set: { if !$0 { deletingCache = nil } }), titleVisibility: .visible) {
+                if let item = deletingCache { Button("删除缓存", role: .destructive) { queue.cancel(item.id); deletingCache = nil } }
             }
             .sheet(isPresented: $showingDuplicate, onDismiss: {
                 if let item = duplicateToLocate {
@@ -734,6 +758,12 @@ struct NativeUploadView: View {
         showFinished = finished
         expandedTaskID = nil
         listRevision += 1
+    }
+
+    private func restoreSelection(_ ids: Set<UUID>) {
+        excluded.subtract(ids)
+        queue.restoreSelection(ids)
+        if showFinished { showTasks(finished: false) }
     }
 
     private func addSelectedMedia(_ identifiers: [String], unavailable: Int) {

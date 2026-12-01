@@ -273,6 +273,31 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         precondition(cancelled.items[0].phase == .cancelled && !cancelled.running)
         precondition(!BackgroundHTTP.captured().contains { $0.url!.path.hasSuffix("/complete") })
 
+        BackgroundHTTP.reset(hold: "/sign?number=2")
+        let reversible = try queue("reversible-cancellation", phases: [.ready])
+        let selectionID = reversible.items[0].id
+        reversible.confirm(ids: [selectionID], childIDs: [4], batchName: "First batch", archiveDate: "2026-11-29")
+        try await wait("the first part is uploaded before withdrawing the task") { BackgroundHTTP.waiting() }
+        reversible.restoreSelection([selectionID])
+        precondition(reversible.items[0].phase == .ready && !reversible.items[0].confirmed)
+        reversible.cancelSelection(selectionID)
+        BackgroundHTTP.release()
+        try await wait("the withdrawn upload stops") { !reversible.running }
+        precondition(reversible.items[0].canRestoreSelection)
+        let reopenedStore = try UploadStore(directory: root.appendingPathComponent("reversible-cancellation"))
+        let reopenedSelection = UploadQueue(store: reopenedStore, serviceFactory: service)
+        reopenedSelection.configure(session: session)
+        precondition(reopenedSelection.items[0].canRestoreSelection)
+        reopenedSelection.restoreSelection([selectionID])
+        precondition(reopenedSelection.items[0].phase == .ready && !reopenedSelection.running)
+        reopenedSelection.confirm(ids: [selectionID], childIDs: [7], batchName: "Later batch", archiveDate: "2026-12-01")
+        try await wait("reconfirming the selection finishes the same upload") { !reopenedSelection.running }
+        precondition(reopenedSelection.items[0].phase == .complete && reopenedSelection.items[0].batchName == "First batch")
+        precondition(reopenedSelection.items[0].childIDs == [4] && reopenedSelection.items[0].archiveDate == "2026-11-29")
+        let resumedRequests = BackgroundHTTP.captured()
+        precondition(resumedRequests.filter { $0.url?.path == "/yearly/api/uploads" }.count == 1)
+        precondition(resumedRequests.filter { $0.httpMethod == "PUT" && $0.url?.lastPathComponent == "1" }.count == 1)
+
         BackgroundHTTP.reset(hold: "/yearly/api/uploads")
         let shortLease = ExecutionLease()
         var deferredUpdates: [UploadQueue.BackgroundUpdate] = []
