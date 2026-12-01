@@ -69,7 +69,7 @@ import Photos
     private var hasContinuedExecution = false
     private var hasBackgroundRetryExecution = false
     var requestContinuedExecution: (() -> Void)?
-    var scheduleBackgroundRetry: ((Date?) -> Void)?
+    var scheduleBackgroundWake: ((Date?) -> Void)?
     private var store: UploadStore?
     private var workers: [UUID: Worker] = [:]
     private var uploadWorkerCount: Int { workers.values.filter { $0.work == .upload }.count }
@@ -77,6 +77,7 @@ import Photos
     private var deferredForBackgroundExecution = false
     private var retryWake: Task<Void, Never>?
     private var retryWakeDate: Date?
+    private var backgroundRecoveryDate: Date?
     private let retryDelay: (Int) -> TimeInterval
     private var pendingResumes: Set<UUID> = []
     private var site: SiteOrigin?
@@ -216,7 +217,6 @@ import Photos
     func setContinuedExecution(_ active: Bool) {
         guard hasContinuedExecution != active else { return }
         hasContinuedExecution = active
-        activeServices.values.forEach { $0.setBackground(preparingForBackground && !active) }
         if active {
             backgroundExecution?.end()
             resumeDeferredWork()
@@ -233,6 +233,7 @@ import Photos
             resumeDeferredWork()
         } else {
             beginBackgroundExecution()
+            updateBackgroundWake()
         }
     }
 
@@ -264,6 +265,7 @@ import Photos
             suspended = true
             workers.values.forEach { $0.task.cancel() }
             updateRetryWake(at: nil)
+            updateBackgroundWake()
             self.error = "无法保存任务状态，上传已暂停：\(error.localizedDescription)"
             throw error
         }
@@ -454,6 +456,7 @@ import Photos
             items[i].retry = nil
         }
         updateRetryWake(at: nil)
+        updateBackgroundWake()
         if store != nil { do { try persist() } catch { } }
         backgroundExecution?.end()
     }
@@ -510,13 +513,16 @@ import Photos
     func prepareForBackground() {
         guard backgroundExecution != nil, !preparingForBackground else { return }
         preparingForBackground = true
-        activeServices.values.forEach { $0.setBackground(!hasContinuedExecution) }
+        // Execution time lets us sign and checkpoint parts. The system session owns
+        // their network transfers once the scene deactivates, even if time is granted later.
+        activeServices.values.forEach { $0.setBackground(true) }
     }
 
     func enteredBackground() {
         guard backgroundExecution != nil, !inBackground else { return }
         prepareForBackground()
         inBackground = true
+        updateBackgroundWake()
         reportBackgroundStart()
         beginBackgroundExecution()
     }
@@ -583,10 +589,12 @@ import Photos
         inFlightBytes.removeAll()
         preparation = nil
         do { try persist() } catch { deferredForBackgroundExecution = false; return }
+        updateBackgroundWake()
         let count = backgroundBatch.intersection(activeConfirmedUploadIDs).count
         if count > 0 { reportBackgroundUpdate(.waiting(count)) }
     }
     private func start() {
+        defer { updateBackgroundWake() }
         guard !suspended, let session, session.canEdit, let ownerID = session.account?.id,
               ownerID == configuredOwnerID, let store else { return }
         let address = session.site.url.absoluteString
@@ -627,7 +635,6 @@ import Photos
         guard retryWakeDate != date else { return }
         retryWake?.cancel()
         retryWakeDate = date
-        scheduleBackgroundRetry?(date)
         retryWake = date.map { scheduled in
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(max(0, scheduled.timeIntervalSinceNow)))
@@ -635,6 +642,19 @@ import Photos
                 self.start()
             }
         }
+    }
+
+    private func updateBackgroundWake() {
+        let now = Date()
+        let shouldRecover = inBackground && !hasBackgroundRetryExecution && (!suspended || deferredForBackgroundExecution)
+            && items.contains { item in
+                item.confirmed && item.ownerID == configuredOwnerID && item.site == site?.url.absoluteString
+                    && (item.phase == .uploading || (item.phase == .queued && (item.retry?.notBefore ?? now) <= now))
+            }
+        // A lease can expire before any request is handed off. In that case there is
+        // no session completion to wake us and start the next queued file.
+        backgroundRecoveryDate = shouldRecover ? (backgroundRecoveryDate ?? now.addingTimeInterval(15)) : nil
+        scheduleBackgroundWake?([retryWakeDate, backgroundRecoveryDate].compactMap { $0 }.min())
     }
 
     private func run(_ work: Work, at index: Int, session: NativeSession, store: UploadStore) async {
@@ -748,7 +768,7 @@ import Photos
         try Task.checkCancellation()
         let service = serviceFactory(session, items[index].ownerID, backgroundTransport)
         activeServices[id] = service
-        service.setBackground(preparingForBackground && !hasContinuedExecution)
+        service.setBackground(preparingForBackground)
         service.onBackgroundWake = { [weak self] in self?.beginBackgroundExecution() }
         let reportProgress: @MainActor (Int64, Int64) -> Void = { [weak self] inFlight, sent in
             guard let self, self.activeServices[id] === service, self.items[index].phase == .uploading else { return }

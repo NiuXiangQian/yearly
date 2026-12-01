@@ -452,6 +452,8 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         BackgroundHTTP.reset(hold: "later part signatures")
         let signingLease = ExecutionLease()
         let signing = try queue("expire-during-sign", execution: signingLease, phases: [.queued])
+        var backgroundWake: Date?
+        signing.scheduleBackgroundWake = { backgroundWake = $0 }
         signing.setContinuedExecution(true)
         try await wait("request for the second part signature") { BackgroundHTTP.waiting() && signing.items[0].uploadedBytes == 4 }
         signing.enteredBackground()
@@ -459,10 +461,14 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         precondition(signing.items[0].uploadedBytes == 4 && signing.expireContinuedExecution(for: signingIDs) == .saved)
         signingLease.expire()
         precondition(signing.items[0].phase == .queued && signing.items[0].uploadedBytes == 4)
-        signing.resumeDeferredWork() // A background wake can arrive before the old worker unwinds.
+        precondition(backgroundWake != nil && !transport.hasPendingTransfers,
+                     "A revoked signing lease must have a background wake even with no active daemon PUT")
+        signing.setBackgroundRetryExecution(true) // The system can wake us before the old worker unwinds.
         BackgroundHTTP.release()
         try await wait("background wake continues from the saved server part") { !signing.running }
         precondition(signing.items[0].phase == .complete)
+        signing.setBackgroundRetryExecution(false)
+        precondition(backgroundWake == nil)
         let firstPartRequests = BackgroundHTTP.captured().filter { $0.httpMethod == "PUT" && $0.url!.lastPathComponent == "1" }
         precondition(firstPartRequests.count == 1)
 
@@ -526,14 +532,17 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         continued.prepareForBackground()
         continued.enteredBackground()
         precondition(requests == 1 && continuedIDs.count == 2)
-        precondition(!transport.hasPendingTransfers && systemLease.begins == 0 && notifications.isEmpty,
-                     "A continued processing task must keep direct transfers and avoid duplicate alerts")
+        precondition(transport.hasPendingTransfers && systemLease.begins == 0 && notifications.isEmpty,
+                     "Continued execution coordinates the queue while the daemon owns the background PUTs")
         let initial = continued.batchProgress(for: continuedIDs)
         precondition(initial.totalBytes > 0 && initial.totalItems == 2 && initial.hasActiveUploads && !initial.succeeded)
         precondition(continued.items.allSatisfy { continued.uploadStatus(for: $0) == UploadActivity.transferring.rawValue })
         precondition(initial.remainingBytes == initial.totalBytes)
         precondition(initial.uploadedBytes == 0 && initial.checkedBytes == initial.totalBytes)
         precondition(initial.completedWork > 0 && initial.completedWork < initial.totalWork)
+        try await wait("four background PUTs arrive before releasing the mock server") {
+            BackgroundHTTP.captured().filter { $0.httpMethod == "PUT" }.count == 8
+        }
         BackgroundHTTP.release()
         try await wait("both uploads complete during continued processing") { !continued.running }
         let done = continued.batchProgress(for: continuedIDs)
@@ -547,14 +556,17 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         var handoffUpdates: [UploadQueue.BackgroundUpdate] = []
         let handoff = try queue("continued-expiration", live: true, count: 2, execution: handoffLease,
                                 phases: [.queued, .queued], updates: { handoffUpdates.append($0) })
-        handoff.setContinuedExecution(true)
         try await wait("direct PUTs for both Live Photos before expiration") {
             BackgroundHTTP.captured().filter { $0.httpMethod == "PUT" }.count == 4
         }
         let handoffIDs = handoff.activeConfirmedUploadIDs
         handoff.prepareForBackground()
         handoff.enteredBackground()
-        precondition(!transport.hasPendingTransfers && handoffLease.begins == 0)
+        try await wait("background daemon has all outstanding parts before execution is granted") {
+            transport.hasPendingTransfers && BackgroundHTTP.captured().filter { $0.httpMethod == "PUT" }.count == 8
+        }
+        handoff.setContinuedExecution(true)
+        precondition(transport.hasPendingTransfers && handoffLease.expiration == nil)
         precondition(handoff.expireContinuedExecution(for: handoffIDs) == .handedOff && transport.hasPendingTransfers)
         handoffLease.expire()
         precondition(handoff.items.map(\.phase) == [.uploading, .uploading])
@@ -562,6 +574,9 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         try await wait("daemon completes both Live Photos after the system closes the activity") { !handoff.running }
         precondition(handoff.items.allSatisfy { $0.phase == .complete && $0.resources.count == 2 && $0.resources.allSatisfy(\.complete) })
         precondition(handoffUpdates == [.started(2), .finished(completed: 2, interrupted: 0)])
+        let handedOffPartCount = handoff.items.flatMap(\.resources).reduce(0) { $0 + Int(($1.size + 3) / 4) }
+        precondition(BackgroundHTTP.captured().filter { $0.httpMethod == "PUT" }.count == 4 + handedOffPartCount,
+                     "A later execution grant and its expiration must not replay handed-off PUTs")
 
         BackgroundHTTP.reset()
         BackgroundHTTP.putError = .unknown // A real background URLSession can return NSURLErrorDomain -1.
@@ -569,7 +584,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         let unavailable = try queue("daemon-unavailable", count: 2, phases: [.queued, .paused], retryDelay: { _ in 0.5 },
                                     updates: { unavailableUpdates.append($0) })
         var scheduledRetry: Date?
-        unavailable.scheduleBackgroundRetry = { scheduledRetry = $0 }
+        unavailable.scheduleBackgroundWake = { scheduledRetry = $0 }
         unavailable.enteredBackground()
         try await wait("daemon retries finish and the queue is saved") { !unavailable.running && unavailable.items[0].retry != nil }
         precondition(unavailable.items.map(\.phase) == [.queued, .paused])

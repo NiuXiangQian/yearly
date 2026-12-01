@@ -35,7 +35,7 @@ final class YearlyAppDelegate: NSObject, UIApplicationDelegate {
                 self.runUploadRetry(processing)
             }
         }) {
-            uploads.scheduleBackgroundRetry = { [weak self] date in self?.scheduleUploadRetry(date) }
+            uploads.scheduleBackgroundWake = { [weak self] date in self?.scheduleUploadRetry(date) }
         }
         return true
     }
