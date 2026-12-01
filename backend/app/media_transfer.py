@@ -5,6 +5,7 @@ import shutil
 import time
 from urllib.parse import urlencode
 
+from anyio import from_thread
 from fastapi import HTTPException
 
 from .config import settings
@@ -34,6 +35,35 @@ def verify_transfer(path, expires, signature, **params):
         signature, digest(f"media-transfer:{path}?{query}")
     ):
         raise HTTPException(403, "传输链接无效或已过期")
+
+
+class UploadPartStream:
+    """Let the blocking OSS client pull a known-length body from the ASGI request."""
+
+    def __init__(self, chunks, length, video_copy=None):
+        self.chunks = chunks
+        self.len = length  # The OSS SDK uses this to send Content-Length and calculate CRC.
+        self.video_copy = video_copy
+        self.remaining = length
+        self.buffer = bytearray()
+
+    def read(self, size=-1):
+        count = self.remaining if size is None or size < 0 else min(size, self.remaining)
+        while len(self.buffer) < count:
+            chunk = from_thread.run(anext, self.chunks)
+            available = len(self.buffer) + len(chunk)
+            if not chunk or available > self.remaining:
+                raise HTTPException(422, "分片大小不正确")
+            # A chunked request must end before its final bytes can be committed to OSS.
+            if available == self.remaining and from_thread.run(anext, self.chunks):
+                raise HTTPException(422, "分片大小不正确")
+            self.buffer.extend(chunk)
+        data = bytes(self.buffer[:count])
+        del self.buffer[:count]
+        self.remaining -= count
+        if self.video_copy is not None:
+            self.video_copy.write(data)
+        return data
 
 
 def upload_directory(file):

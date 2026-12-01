@@ -3,6 +3,8 @@ from threading import Event
 from unittest.mock import Mock
 
 import anyio
+import httpx
+import oss2
 from fastapi.testclient import TestClient
 
 from app.config import settings
@@ -59,6 +61,50 @@ def test_server_part_uses_existing_task_and_video_worker(context, monkeypatch):
         assert db.get(VideoPreview, file.sha256).status == "ready"
         context.storage.bucket.get_object_to_file.assert_not_called()
         assert not directory.exists()
+
+
+def test_server_relays_before_request_finishes_and_retries_bad_bodies(context, monkeypatch):
+    monkeypatch.setattr(settings(), "media_transfer_directory", context.tmp_path)
+    app.dependency_overrides[get_transfer_storage] = lambda: context.storage
+    data = b"first-second"
+    task = context.client.post("/api/uploads", json={
+        "media_type": "video", "files": [file_payload(data, "clip.mp4")],
+    }).json()["tasks"][0]
+    url = context.client.post(f"/api/uploads/{task['id']}/sign?number=1", json={}).json()["url"]
+
+    async def exercise():
+        first_read = anyio.Event()
+        def forward(file, uid, number, source):
+            body = oss2.utils.make_crc_adapter(source)
+            assert body.len == len(data)
+            first = body.read(5)
+            anyio.from_thread.run_sync(first_read.set)
+            rest = body.read()
+            assert first + rest == data
+            context.storage.uploads[uid]["parts"][number] = first + rest
+
+        monkeypatch.setattr(context.storage, "upload_part", forward)
+
+        async def send(*pieces):
+            yield b"fi"
+            yield b"rst"
+            with anyio.fail_after(3):
+                await first_read.wait()
+            for piece in pieces:
+                yield piece
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app)) as client:
+            for pieces in [(b"-",), (b"-second", b"extra")]:
+                response = await client.put(url, content=send(*pieces))
+                assert response.status_code == 422
+                assert not list(context.tmp_path.rglob("*.part"))
+                assert not any(p.is_file() for p in context.tmp_path.rglob("*"))
+                first_read = anyio.Event()
+            assert (await client.put(url, content=send(b"-se", b"cond"))).status_code == 204
+
+    anyio.run(exercise)
+    assert next(context.tmp_path.rglob("1.part")).read_bytes() == data
+    assert context.client.post(f"/api/uploads/{task['id']}/complete", json={}).status_code == 200
 
 
 def test_upload_can_resume_through_other_route(context, monkeypatch):
