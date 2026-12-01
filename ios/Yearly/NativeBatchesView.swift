@@ -70,6 +70,109 @@ private func batchPath(_ path: String, _ parameters: [URLQueryItem]) -> String {
     }
 }
 
+struct NativeBatchNameField: View {
+    let session: NativeSession
+    @Binding var name: String
+    var title = "批次名称"
+    var prompt = "可留空"
+    var error: String? = nil
+
+    var body: some View {
+        NativeFormField(title: title, error: error, accessory: {
+            NativeHistoryMenu(key: .account(.batchName, scope: session.cacheScope), label: "批次名称历史", text: $name)
+        }) {
+            TextField("", text: $name, prompt: NativeTheme.inputPrompt(prompt))
+                .submitLabel(.done)
+                .accessibilityIdentifier("batch-name-input")
+        }
+        NavigationLink {
+            NativeBatchPicker(session: session, name: $name)
+        } label: {
+            Label("选择已有批次", systemImage: "square.stack")
+                .foregroundStyle(NativeTheme.accent)
+                .frame(minHeight: 44)
+        }
+        .accessibilityIdentifier("batch-picker-link")
+    }
+}
+
+private struct NativeBatchPicker: View {
+    let session: NativeSession
+    @Binding var name: String
+    @Environment(\.dismiss) private var dismiss
+    @StateObject private var pages = NativeBatchPages<NativeBatch>()
+    @State private var query = ""
+
+    private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(pages.items) { batch in
+                    let selected = batch.name == name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    Button {
+                        name = batch.name
+                        UISelectionFeedbackGenerator().selectionChanged()
+                        dismiss()
+                    } label: {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(batch.name).font(.body.weight(.medium)).foregroundStyle(.primary)
+                                Text("\(batch.count) 项影像 · \(batch.archiveRange)")
+                                    .font(.footnote.monospacedDigit()).foregroundStyle(NativeTheme.secondaryText)
+                                if batch.hidden {
+                                    Label("仅管理员可见", systemImage: "eye.slash")
+                                        .font(.footnote).foregroundStyle(NativeTheme.secondaryText)
+                                } else if !batch.share_allowed {
+                                    Label("禁止链接分享", systemImage: "lock")
+                                        .font(.footnote).foregroundStyle(NativeTheme.secondaryText)
+                                }
+                            }
+                            Spacer(minLength: 0)
+                            if selected {
+                                Image(systemName: "checkmark")
+                                    .font(.body.weight(.semibold)).foregroundStyle(NativeTheme.accent)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .padding(.vertical, 6)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .accessibilityIdentifier("batch-picker-option-\(batch.name)")
+                }
+                if pages.loading {
+                    ProgressView("正在读取批次…")
+                } else if !pages.error.isEmpty {
+                    Text(pages.error).foregroundStyle(NativeTheme.inputError)
+                    Button("重试") { Task { await load(more: !pages.items.isEmpty) } }
+                } else if pages.items.isEmpty {
+                    Text(term.isEmpty ? "还没有已命名的批次" : "没有找到匹配的批次")
+                        .foregroundStyle(NativeTheme.secondaryText)
+                } else if pages.hasMore {
+                    Button("加载更多批次") { Task { await load(more: true) } }
+                }
+            }
+            .listRowBackground(NativeTheme.surface)
+        }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .background(NativeTheme.background)
+        .navigationTitle("选择已有批次")
+        .navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索批次名称")
+        .scrollDismissesKeyboard(.interactively)
+        .task(id: term) { await load(debounce: !term.isEmpty) }
+    }
+
+    private func load(more: Bool = false, debounce: Bool = false) async {
+        await pages.load(session: session, path: "/media-batches", parameters: [
+            URLQueryItem(name: "q", value: term),
+        ], more: more, debounce: debounce)
+    }
+}
+
 struct NativeBatchesView: View {
     private enum Visibility: String, CaseIterable {
         case all, visible, hidden

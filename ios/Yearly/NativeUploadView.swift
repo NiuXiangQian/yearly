@@ -455,11 +455,7 @@ struct NativeUploadView: View {
         NavigationStack {
             Form {
                 Section {
-                    NativeFormField(title: "批次名称", error: batchNameError, accessory: {
-                        NativeHistoryMenu(key: batchNameHistory, label: "批次名称历史", text: $batchName)
-                    }) {
-                        TextField("", text: $batchName, prompt: NativeTheme.inputPrompt("可留空"))
-                    }
+                    NativeBatchNameField(session: session, name: $batchName, error: batchNameError)
                     Toggle("设置本批归档日期", isOn: $useArchiveDate)
                     if useArchiveDate {
                         DatePicker("归档日期", selection: $archiveDate, displayedComponents: .date)

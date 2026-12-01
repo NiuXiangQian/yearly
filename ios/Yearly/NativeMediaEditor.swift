@@ -311,11 +311,7 @@ struct NativeMediaInfo: View {
             }
         }
         Section("整理与分享") {
-            NativeFormField(title: "批次名称", accessory: {
-                NativeHistoryMenu(key: .account(.batchName, scope: session.cacheScope), label: "批次名称历史", text: field(\.batch_name))
-            }) {
-                TextField("", text: field(\.batch_name))
-            }
+            NativeBatchNameField(session: session, name: field(\.batch_name))
             NativeFormField(title: "标签", hint: "多个标签用逗号分隔。") {
                 TextField("", text: $tags)
             }

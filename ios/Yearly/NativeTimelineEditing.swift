@@ -716,7 +716,7 @@ struct NativeBatchMediaEditor: View {
     }
 
     private enum BatchNameChange: String, CaseIterable {
-        case keep = "保留原名称", rename = "设为新名称", clear = "清除名称"
+        case keep = "保留原名称", rename = "设置批次", clear = "清除名称"
     }
 
     private enum PeopleMode: String, CaseIterable {
@@ -855,12 +855,8 @@ struct NativeBatchMediaEditor: View {
                 .pickerStyle(.menu)
                 .accessibilityIdentifier("batch-name-choice")
                 if batchName == .rename {
-                    NativeFormField(title: "新批次名称", error: batchError, accessory: {
-                        NativeHistoryMenu(key: .account(.batchName, scope: store.session.cacheScope), label: "批次名称历史", text: $newName)
-                    }) {
-                        TextField("", text: $newName, prompt: NativeTheme.inputPrompt("输入新名称"))
-                            .submitLabel(.done)
-                    }
+                    NativeBatchNameField(session: store.session, name: $newName, title: "目标批次名称",
+                        prompt: "输入批次名称", error: batchError)
                 }
             } header: {
                 Text("应用于所选 \(items.count) 项影像")
