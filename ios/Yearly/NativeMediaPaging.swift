@@ -16,7 +16,7 @@ struct NativePreviewControls<Caption: View>: View {
         HStack(spacing: 16) {
             Button { previous?() } label: { Image(systemName: "chevron.left").frame(width: 44, height: 44) }
                 .accessibilityLabel("上一项").disabled(previous == nil)
-            caption().monospacedDigit().accessibilityElement(children: .combine)
+            caption().monospacedDigit()
             Button { next?() } label: { Image(systemName: "chevron.right").frame(width: 44, height: 44) }
                 .accessibilityLabel("下一项").disabled(next == nil)
         }

@@ -20,11 +20,10 @@ struct NativeCaptureLocation: Identifiable {
 
 struct NativeCaptureMap: View {
     let location: NativeCaptureLocation
-    @State private var projection: NativeMapProjection?
 
     var body: some View {
         VStack(spacing: 0) {
-            CapturePinMap(location: location, projection: projection)
+            NativeCaptureMapPreview(location: location)
             VStack(alignment: .leading, spacing: 5) {
                 if let name = location.name { Text(name).font(.headline) }
                 Text(location.coordinate.latitude.formatted(.number.precision(.fractionLength(5))) + ", " +
@@ -39,7 +38,16 @@ struct NativeCaptureMap: View {
             .background(NativeTheme.background)
         }
         .navigationTitle("拍摄位置").navigationBarTitleDisplayMode(.inline)
-        .task { projection = await NativeMapProjectionResolver.shared.resolve() }
+    }
+}
+
+struct NativeCaptureMapPreview: View {
+    let location: NativeCaptureLocation
+    @State private var projection: NativeMapProjection?
+
+    var body: some View {
+        CapturePinMap(location: location, projection: projection)
+            .task { projection = await NativeMapProjectionResolver.shared.resolve() }
     }
 }
 

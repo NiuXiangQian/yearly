@@ -1209,6 +1209,8 @@ private struct NativeTimelineMediaPager: View {
 }
 
 struct NativeMediaDetail: View {
+    private enum InfoAnchor { case preview, details }
+
     private struct Playback {
         enum Phase { case preparing, visible, ended }
 
@@ -1246,6 +1248,9 @@ struct NativeMediaDetail: View {
     @State private var playbackTask: Task<Void, Never>?
     @State private var startedAutomaticPlayback = false
     @State private var showingInfo = false
+    @State private var viewingDetails = false
+    @State private var detailAttempt = 0
+    @State private var detailError = ""
     @State private var captureLocation: NativeCaptureLocation?
     @State private var movedArchiveItem: NativeTimelineItem?
     @State private var showingShare = false
@@ -1264,57 +1269,26 @@ struct NativeMediaDetail: View {
         NavigationStack {
             ZStack {
                 Color.black.ignoresSafeArea()
-                VStack(spacing: 12) {
-                    NativePreviewPager(item: item, previousItem: previousItem, nextItem: nextItem,
-                                       previous: previous, next: next,
-                                       swipeEnabled: pagePosition != nil && zoom == 1 && !savingToPhotos && !deleting && !restoring) { page, active in
-                        mediaSurface(page, active: active)
-                    }
-                    if !message.isEmpty { Text(message).font(.caption).foregroundStyle(.white).padding(.horizontal) }
-                    if !inTrash && item.sharingLocked {
-                        Label("禁止分享", systemImage: "lock.fill")
-                            .font(.caption.weight(.semibold)).foregroundStyle(.white).padding(.horizontal)
-                    }
-                    if item.kind == "media" {
-                        Label("上传人 · " + (item.owner_name ?? "未记录"), systemImage: "person.crop.circle")
-                            .font(.caption).foregroundStyle(.white.opacity(0.85))
-                            .padding(.horizontal).padding(.vertical, 4)
-                    }
-                    if inTrash {
-                        VStack(spacing: 4) {
-                            if let filename = item.primary?.original_filename { Text(filename) }
-                            Text(item.previewDateTime)
+                ScrollViewReader { reader in
+                    VStack(spacing: 10) {
+                        inspectablePreview
+                        if !message.isEmpty { Text(message).font(.caption).foregroundStyle(.white).padding(.horizontal) }
+                        if !inTrash && item.sharingLocked {
+                            Label("禁止分享", systemImage: "lock.fill").font(.caption.weight(.semibold)).foregroundStyle(.white)
                         }
-                        .font(.caption)
-                        .foregroundStyle(.white)
-                        .multilineTextAlignment(.center)
-                        .padding([.horizontal, .bottom])
-                    }
-                    if let pagePosition {
-                        NativePreviewControls(previous: previous, next: next) {
-                            VStack(spacing: 4) {
-                                Text(item.previewDateTime).font(.headline)
-                                    .multilineTextAlignment(.center)
-                                if let uploadDay = pagePosition.uploadDay {
-                                    Text(uploadDay).font(.caption).foregroundStyle(.white.opacity(0.75))
-                                }
-                                Group {
-                                    if let withinDay = pagePosition.withinDay {
-                                        ViewThatFits(in: .horizontal) {
-                                            HStack(spacing: 12) { Text(withinDay); Text(pagePosition.overall) }
-                                            VStack(spacing: 2) { Text(withinDay); Text(pagePosition.overall) }
-                                        }
-                                    } else {
-                                        Text(pagePosition.overall)
-                                    }
-                                }.font(.caption).foregroundStyle(.white.opacity(0.75))
-                            }
+                        if item.kind == "media" {
+                            Label("上传人 · " + (item.owner_name ?? "未记录"), systemImage: "person.crop.circle")
+                                .font(.caption).foregroundStyle(.white.opacity(0.85))
                         }
-                        .disabled(savingToPhotos)
-                        .padding(.bottom, zoom != 1 ? 0 : 8)
-                    }
-                    if zoom != 1 {
-                        Button("适应屏幕") { resetZoom() }.padding(.bottom).foregroundStyle(.white)
+                        if inTrash, let filename = item.primary?.original_filename {
+                            Text(filename).font(.caption).foregroundStyle(.white).padding(.horizontal)
+                        }
+                        previewControls(reader)
+                            .disabled(savingToPhotos)
+                            .padding(.bottom, zoom == 1 ? 8 : 0)
+                        if zoom != 1 {
+                            Button("适应屏幕") { resetZoom() }.padding(.bottom).foregroundStyle(.white)
+                        }
                     }
                 }
             }
@@ -1360,21 +1334,24 @@ struct NativeMediaDetail: View {
                     }
                 }
             }
-            .nativeInteractiveDismissDisabled(restoring)
+            .nativeInteractiveDismissDisabled(restoring || viewingDetails || zoom > 1)
             .task(id: initial.id) {
                 stop()
-                detail = nil
                 message = ""
                 resetZoom()
                 startedAutomaticPlayback = false
                 startAutomaticPlaybackIfNeeded()
+            }
+            .task(id: "\(initial.id)-\(detailAttempt)") {
+                if detail?.id != initial.id { detail = nil }
+                detailError = ""
                 guard !inTrash else { return }
                 do {
                     let current: NativeTimelineItem = try await session.get("/media/\(initial.id)")
                     try Task.checkCancellation()
                     detail = current
                     startAutomaticPlaybackIfNeeded()
-                } catch { if !Task.isCancelled { message = friendly(error) } }
+                } catch { if !Task.isCancelled { detailError = friendly(error) } }
             }
             .alert("移到回收站？", isPresented: $confirmingDelete) {
                 Button("移到回收站", role: .destructive) { Task { await trash() } }
@@ -1399,7 +1376,7 @@ struct NativeMediaDetail: View {
                         movedArchiveItem = movedItem
                     } else {
                         onSaved()
-                        Task { do { detail = try await session.get("/media/\(initial.id)") } catch { message = friendly(error) } }
+                        detailAttempt += 1
                     }
                 }
             }
@@ -1415,7 +1392,85 @@ struct NativeMediaDetail: View {
         }
     }
 
-    private func mediaSurface(_ page: NativeTimelineItem, active: Bool) -> some View {
+    private var inspectablePreview: some View {
+        GeometryReader { viewport in
+            let height = viewport.size.height
+            let travel = height * 0.64
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 0) {
+                    GeometryReader { hero in
+                        let top = hero.frame(in: .named("mediaDetailsScroll")).minY
+                        let displacement = min(travel, max(0, -top))
+                        NativePreviewPager(item: item, previousItem: previousItem, nextItem: nextItem,
+                                           previous: previous, next: next,
+                                           swipeEnabled: pagePosition != nil && zoom == 1 && !savingToPhotos && !deleting && !restoring) { page, active in
+                            mediaSurface(page, active: active, stillHeight: height)
+                        }
+                        .frame(height: height - displacement)
+                        .offset(y: displacement)
+                        .onChange(of: top < -20) { viewingDetails = $0 }
+                    }
+                    .frame(height: height)
+                    .id(InfoAnchor.preview)
+                    Color.clear.frame(height: 1).id(InfoAnchor.details).accessibilityHidden(true)
+                    VStack(spacing: 4) {
+                        NativeMediaDetailsPanel(item: item, visible: viewingDetails, edit: !inTrash && item.editable(by: session.account) ? {
+                            stop(); showingInfo = true
+                        } : nil) { location in
+                            stop(); captureLocation = location
+                        }
+                        if !detailError.isEmpty {
+                            Text(detailError).font(.caption).foregroundStyle(.white).padding(.horizontal)
+                            Button("重试详情") { detailAttempt += 1 }.frame(minHeight: 44)
+                        } else if !inTrash && detail == nil {
+                            ProgressView("正在读取拍摄信息…").tint(.white).foregroundStyle(.white)
+                        }
+                    }
+                    .frame(minHeight: travel, alignment: .top)
+                    .frame(maxWidth: .infinity)
+                }
+            }
+            .coordinateSpace(name: "mediaDetailsScroll")
+            .scrollDisabled(zoom > 1 || savingToPhotos || deleting || restoring)
+        }
+    }
+
+    @ViewBuilder private func previewControls(_ reader: ScrollViewProxy) -> some View {
+        let information = Button {
+            if zoom > 1 { resetZoom() }
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) {
+                reader.scrollTo(viewingDetails ? InfoAnchor.preview : .details,
+                                anchor: viewingDetails ? .top : UnitPoint(x: 0.5, y: 0.36))
+            }
+        } label: {
+            Label(item.previewDateTime, systemImage: viewingDetails ? "info.circle.fill" : "info.circle")
+                .font(.headline).multilineTextAlignment(.center)
+                .frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(viewingDetails ? "收起影像详情" : "查看影像详情")
+        .accessibilityValue(item.previewDateTime)
+
+        if let pagePosition {
+            NativePreviewControls(previous: previous, next: next) {
+                VStack(spacing: 2) {
+                    information
+                    if let uploadDay = pagePosition.uploadDay { Text(uploadDay) }
+                    if let withinDay = pagePosition.withinDay {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 12) { Text(withinDay); Text(pagePosition.overall) }
+                            VStack(spacing: 2) { Text(withinDay); Text(pagePosition.overall) }
+                        }
+                    } else { Text(pagePosition.overall) }
+                }
+                .font(.caption).foregroundStyle(.white.opacity(0.85))
+            }
+        } else {
+            information.foregroundStyle(.white)
+        }
+    }
+
+    private func mediaSurface(_ page: NativeTimelineItem, active: Bool, stillHeight: CGFloat) -> some View {
         let live = page.media_type == "live_photo"
         let video = page.media_type == "video"
         let currentPlayback = active && playback?.mediaID == page.id ? playback : nil
@@ -1431,6 +1486,7 @@ struct NativeMediaDetail: View {
                         guard playback?.phase == .preparing else { return }
                         startPlayback(readyPlayer)
                     }
+                    .frame(height: live ? stillHeight : nil)
                     .allowsHitTesting(video && !showsPoster)
                     .accessibilityHidden(live || showsPoster)
                 }
@@ -1441,6 +1497,7 @@ struct NativeMediaDetail: View {
                                      purpose: video ? "thumbnail" : "preview",
                                      inTrash: inTrash, background: .black, showsStatus: active, preloadsThumbnail: !active,
                                      showsLoadingPlaceholder: showsPoster && !ended)
+                        .frame(height: video ? nil : stillHeight)
                         .foregroundStyle(.white).tint(.white)
                         .opacity(showsPoster ? 1 : 0)
                         .animation(ended && !reduceMotion ? .easeOut(duration: 0.16) : nil, value: showsPoster)

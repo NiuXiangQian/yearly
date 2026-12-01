@@ -186,6 +186,19 @@ private final class SessionHTTP: URLProtocol {
         precondition(datedMedia.previewDateTime == "2026-10-01", "unknown capture time displays only the archive date")
         datedMedia.time_unknown = false; datedMedia.corrected_taken_at_local = nil; datedMedia.taken_at_local = nil
         precondition(datedMedia.previewDateTime == "2026-10-01", "no capture time must not invent midnight")
+        func settings(_ raw: String) throws -> NativeCaptureSettings {
+            let payload = Data(("{\"id\":1,\"metadata\":{\"raw_metadata\":" + raw + "}}").utf8)
+            return try JSONDecoder().decode(NativeTimelineItem.self, from: payload).metadata!.raw_metadata!
+        }
+        let imageIO = try settings(#"{"original":{"ISOSpeedRatings":[80],"Orientation":6,"FNumber":1.6,"{Exif}":{"FocalLenIn35mmFilm":26,"ExposureBiasValue":0,"ExposureTime":0.02}},"live_video":{"ISO":400}}"#)
+        precondition(imageIO.iso == 80 && imageIO.swapsPixelAxes && imageIO.aperture == 1.6)
+        precondition(imageIO.equivalentFocalLength == 26 && imageIO.exposureBias == 0 && imageIO.exposureTime == 0.02)
+        let web = try settings(#"{"original":{"ISO":125,"LensModel":"Example Lens","FocalLengthIn35mmFormat":35,"ExposureCompensation":-0.3,"Orientation":"Rotate 90 CW","ExifImageWidth":5712}}"#)
+        precondition(web.iso == 125 && web.lens == "Example Lens" && web.equivalentFocalLength == 35 && web.exposureBias == -0.3 && web.swapsPixelAxes)
+        let android = try settings(#"{"PhotographicSensitivity":"200","FocalLength":"45/10","ExposureTime":"1/250","FNumber":"n/a"}"#)
+        precondition(android.iso == 200 && android.focalLength == 4.5 && android.exposureTime == 0.004 && android.aperture == nil)
+        let missing = try settings(#"{"original":{"ISO":{},"FNumber":"1/0","ExposureTime":"NaN"},"live_video":{"ISO":400}}"#)
+        precondition(missing.iso == nil && missing.aperture == nil && missing.exposureTime == nil)
         let mediaWithChildren = #"""
         {"id":2,"kind":"media","media_type":"photo","timeline_day":"2026-10-01","taken_at_local":"2025-05-01T23:59:07","children":[
           {"id":1,"profile_type":"child","name":"小满","nickname":"满满","age":"1 岁 2 个月"},

@@ -5,6 +5,65 @@ struct NativeMediaMetadata: Decodable {
     let parser_name: String?
     let parser_version: String?
     let parse_status: String?
+    let raw_metadata: NativeCaptureSettings?
+}
+
+struct NativeCaptureSettings: Decodable {
+    let lens: String?
+    let iso: Double?
+    let focalLength: Double?
+    let equivalentFocalLength: Double?
+    let aperture: Double?
+    let exposureBias: Double?
+    let exposureTime: Double?
+    let swapsPixelAxes: Bool
+
+    private enum Key: String, CodingKey {
+        case original, exif = "{Exif}", lens = "LensModel", videoLens = "com.apple.quicktime.camera.lens_model"
+        case iso = "ISO", isoRatings = "ISOSpeedRatings", sensitivity = "PhotographicSensitivity"
+        case focal = "FocalLength", film = "FocalLenIn35mmFilm", equivalent = "FocalLengthIn35mmFormat"
+        case aperture = "FNumber", bias = "ExposureBiasValue", compensation = "ExposureCompensation"
+        case exposure = "ExposureTime", orientation = "Orientation"
+    }
+
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.container(keyedBy: Key.self)
+        // iOS and web group by resource. Android records the original's tags directly.
+        let original = (try? raw.nestedContainer(keyedBy: Key.self, forKey: .original)) ?? raw
+        let exif = try? original.nestedContainer(keyedBy: Key.self, forKey: .exif)
+        let sources = [original, exif].compactMap { $0 }
+
+        func number(_ keys: Key...) -> Double? {
+            for source in sources {
+                for key in keys where source.contains(key) {
+                    if let value = try? source.decode(Double.self, forKey: key) { return value }
+                    if key == .isoRatings, let values = try? source.decode([Double].self, forKey: key),
+                       let first = values.first { return first }
+                    guard let text = try? source.decode(String.self, forKey: key) else { continue }
+                    if let value = Double(text), value.isFinite { return value }
+                    let parts = text.split(separator: "/")
+                    if parts.count == 2, let n = Double(parts[0]), let d = Double(parts[1]),
+                       d != 0, (n / d).isFinite { return n / d }
+                }
+            }
+            return nil
+        }
+        lens = sources.lazy.compactMap { try? $0.decode(String.self, forKey: .lens) }.first
+            ?? (try? original.decode(String.self, forKey: .videoLens))
+        iso = number(.iso, .isoRatings, .sensitivity)
+        focalLength = number(.focal)
+        equivalentFocalLength = number(.film, .equivalent)
+        aperture = number(.aperture)
+        exposureBias = number(.bias, .compensation)
+        exposureTime = number(.exposure)
+        if let orientation = number(.orientation) {
+            swapsPixelAxes = (5...8).contains(orientation)
+        } else {
+            // The web uploader stores exifr's translated orientation alongside encoded pixel dimensions.
+            let orientation = (try? original.decode(String.self, forKey: .orientation))?.lowercased() ?? ""
+            swapsPixelAxes = orientation.hasSuffix("rotate 90 cw") || orientation.hasSuffix("rotate 270 cw")
+        }
+    }
 }
 struct NativeMediaPosition: Decodable {
     var index: Int
@@ -44,6 +103,7 @@ struct NativeTimelineItem: Decodable, Identifiable {
     var time_source: String?
     var width: Int?
     var height: Int?
+    var duration_ms: Int?
     var device_make: String?
     var device_model: String?
     var metadata: NativeMediaMetadata?
