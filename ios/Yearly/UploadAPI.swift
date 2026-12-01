@@ -250,7 +250,7 @@ final class UploadRedirectPolicy: NSObject, URLSessionTaskDelegate {
                 Task { @MainActor in
                     let now = ContinuousClock.now
                     guard let self, self.routeChanges[part] != nil, generation == attemptGeneration, self.usesBackgroundSession == fromBackground,
-                          lastProgress.map({ $0.duration(to: now) >= .milliseconds(250) }) ?? true else { return }
+                          bytes == partSize || lastProgress.map({ $0.duration(to: now) >= .milliseconds(250) }) ?? true else { return }
                     lastProgress = now
                     report(min(bytes, partSize))
                 }

@@ -179,7 +179,10 @@ struct NativeUploadView: View {
             let blocked = group.contains { [.paused, .failed].contains($0.phase) }
             let progress = ByteProgress(processed: sentBytes, total: uploadSize)
             let fraction = progress.fraction ?? 0
-            let title = paused ? "上传已暂停" : "上传进度"
+            let sending = active.filter { $0.phase == .uploading }.count
+            let title = if paused { "上传已暂停" }
+                        else if sending > 1 { "\(sending) 项同时上传" }
+                        else { "上传进度" }
             let percent = fraction.formatted(.percent.precision(.fractionLength(0...1)))
             VStack(alignment: .leading, spacing: 6) {
                 Text(hasProgress ? "\(title) · \(percent)" : title)
@@ -526,6 +529,7 @@ struct NativeUploadView: View {
         case .preparing: status = "准备中"
         case .ready: status = isExcluded ? "未选入本批" : "待上传"
         case .queued: status = "排队上传"
+        case .uploading: status = item.message.isEmpty ? item.phase.label : item.message
         case .complete: status = "已上传"
         default: status = item.phase.label
         }

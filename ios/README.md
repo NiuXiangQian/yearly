@@ -197,7 +197,7 @@ OSS 路径包含 Team ID、主 Bundle ID 和证书 SHA-1。共用签名配置缺
 | 去重与关联 | 本机确认时跳过已有相同原件任务；服务端按原件角色、SHA-256、大小和媒体类型匹配，未完成重复返回 409，已完成重复返回空任务并合并人物关联。两者均不重复传 OSS；App 将重复项单独计为“重复已跳过”，保留旧日期和位置 |
 | 清理 | 成功状态先原子写盘，再删除缓存；任一资源失败保留已完成状态，重试跳过成功资源 |
 
-**分片配置以真实响应为准：**旧文档写 4 MiB，但当前 `backend/app/config.py` 和 `.env.*.example` 默认 `UPLOAD_PART_SIZE=16777216`（16 MiB）。客户端按任务返回的 `part_size` 处理，支持 4 MiB 等配置，不改变现有服务端设置。哈希读取固定 4 MiB；测试同时验证 4 MiB 和 16 MiB 上传。顺序提取资源、逐项上传影像。经服务器上传时最多同时发送两个分片，直传 OSS 时每次发送一个。续传以 OSS 已确认的分片为准。
+**分片配置以真实响应为准：**旧文档写 4 MiB，但当前 `backend/app/config.py` 和 `.env.*.example` 默认 `UPLOAD_PART_SIZE=16777216`（16 MiB）。客户端按任务返回的 `part_size` 处理，支持 4 MiB 等配置，不改变现有服务端设置。哈希读取固定 4 MiB；测试同时验证 4 MiB 和 16 MiB 上传。主 App 顺序准备原件，最多同时上传 3 项影像，有空位即开始下一项。系统相册分享扩展每次上传 1 项。每项经服务器上传时最多同时发送两个分片，直传 OSS 时每次发送一个。续传以 OSS 已确认的分片为准。
 
 PhotoKit 的 `writeData` 能直接导出文件，但不返回可取消的 request ID；为满足中途取消和低磁盘空间硬限，本队列使用同一资源管理器的可取消 `requestData` 字节流，保持同一资源原始字节。旧 WebView 与单张导入桥接源码已删除。[Apple 原始/完整尺寸资源类型说明](https://developer.apple.com/documentation/photos/phassetresourcetype)、[编辑后 paired video](https://developer.apple.com/documentation/photos/phassetresourcetype/fullsizepairedvideo)。
 
@@ -268,7 +268,7 @@ Live Photo 读取图片 Apple MakerNote / XMP ContentIdentifier 与 MOV `com.app
 - `Yearly/OriginalMetadata.swift`：ImageIO / AVFoundation 元数据与日期可信度。
 - `Yearly/UploadCore.swift`：持久化模型、原子队列文件、SHA/CRC、原件选择策略、分片续传与退避。
 - `Yearly/UploadAPI.swift`：现有 HTTPS Cookie/CSRF API 与隔离的 OSS PUT。
-- `Yearly/UploadQueue.swift`：顺序工作队列、逐资源检查点、前后台暂停恢复与清理。
+- `Yearly/UploadQueue.swift`：原件准备、三项并发上传、逐资源检查点与前后台恢复。
 - `Yearly/YearlyApp.swift`、`Yearly.xcodeproj/project.pbxproj`、`PrivacyInfo.xcprivacy`：入口、工程引用和仅本机磁盘空间用途声明。
 - `Tests/UploadTests.swift`、`Tests/UploadAPITests.swift`、`Tests/NativeSessionTests.swift`、`backend/tests/test_native_uploads.py`、`backend/tests/test_upload_dedup.py`：合成素材和服务模拟回归。
 - `scripts/ios.sh`：CLI 验证、合成大文件测试、无签名模拟器构建与免费开发签名构建。

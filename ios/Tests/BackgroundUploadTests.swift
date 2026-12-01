@@ -98,6 +98,11 @@ private final class BackgroundHTTP: URLProtocol {
         client?.urlProtocol(self, didLoad: data)
         client?.urlProtocolDidFinishLoading(self)
     }
+    static func acknowledgeFirstPart(of id: UUID) {
+        let suffix = "/\(id.uuidString.lowercased())-original/1"
+        let part = lock.withLock { held.remove(at: held.firstIndex { $0.request.url!.path.hasSuffix(suffix) }!) }
+        part.respond()
+    }
     static func release() {
         lock.lock(); hold = nil; let values = held; held = []; lock.unlock()
         values.forEach { $0.respond() }
@@ -225,8 +230,8 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         var updates: [UploadQueue.BackgroundUpdate] = []
         let first = try queue("live", live: true, count: 2, execution: lease, updates: { updates.append($0) })
         first.retryInterrupted()
-        try await wait("two PUTs start before either response arrives") {
-            BackgroundHTTP.captured().filter { $0.httpMethod == "PUT" }.count == 2
+        try await wait("both files have two PUTs outstanding") {
+            BackgroundHTTP.captured().filter { $0.httpMethod == "PUT" }.count == 4
         }
         precondition(!transport.hasPendingTransfers, "foreground upload must start without waiting for the daemon")
         first.prepareForBackground()
@@ -236,7 +241,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         try await wait("hand off the active foreground part to the daemon") { transport.hasPendingTransfers }
         let staged = try FileManager.default.contentsOfDirectory(at: root.appendingPathComponent("parts"), includingPropertiesForKeys: nil)
         let stagedBodies = try staged.map { try Data(contentsOf: $0) }
-        precondition(stagedBodies.count == 2 && Set(stagedBodies) == Set(["synt", "heti"].map { Data($0.utf8) }))
+        precondition(stagedBodies.count == 4 && Set(stagedBodies) == Set(["synt", "heti"].map { Data($0.utf8) }))
         first.enteredBackground()
         first.enteredBackground() // Duplicate lifecycle delivery must preserve the running work.
         precondition(first.items[0].phase == .uploading && lease.begins == 1)
@@ -257,6 +262,38 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         }
         let remainingParts = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("parts").path)
         precondition(remainingParts.isEmpty)
+
+        BackgroundHTTP.reset(hold: "-original/1")
+        let parallel = try queue("three-files", count: 5, phases: Array(repeating: .queued, count: 5))
+        let ids = parallel.items.map(\.id)
+        try await wait("three files transfer parts while the fourth and fifth wait") {
+            parallel.items.prefix(3).allSatisfy { $0.uploadedBytes == $0.size - 4 }
+        }
+        precondition(parallel.items.map(\.phase) == [.uploading, .uploading, .uploading, .queued, .queued])
+        let partial = parallel.batchProgress(for: Set(ids))
+        let firstThree = parallel.items.prefix(3)
+        precondition(partial.checkedBytes == firstThree.reduce(0) { $0 + $1.size })
+        precondition(partial.uploadedBytes == firstThree.reduce(0) { $0 + parallel.bytesSent($1) })
+        precondition(partial.uploadedBytes >= partial.checkedBytes - 12 && !partial.succeeded)
+        BackgroundHTTP.acknowledgeFirstPart(of: ids[1])
+        try await wait("the fourth starts as soon as the middle file finishes") {
+            parallel.items[1].phase == .complete && parallel.items[3].uploadedBytes == parallel.items[3].size - 4
+        }
+        precondition(parallel.items[0].phase == .uploading && parallel.items[2].phase == .uploading && parallel.items[4].phase == .queued)
+        parallel.pause(ids[2])
+        try await wait("pausing just the third file frees a slot for the fifth") {
+            parallel.items[4].uploadedBytes == parallel.items[4].size - 4
+        }
+        precondition(parallel.items[2].phase == .paused && parallel.items[0].phase == .uploading && parallel.items[3].phase == .uploading)
+        parallel.resume(ids[2])
+        precondition(parallel.items[2].phase == .queued)
+        BackgroundHTTP.release()
+        try await wait("all five files including the resumed file complete") { !parallel.running }
+        precondition(parallel.items.allSatisfy { $0.phase == .complete })
+        let completedBatch = parallel.batchProgress(for: Set(ids))
+        precondition(completedBatch.succeeded && completedBatch.uploadedBytes == completedBatch.totalBytes)
+        let parallelCreates = BackgroundHTTP.captured().compactMap { $0.value(forHTTPHeaderField: "Idempotency-Key") }
+        precondition(parallelCreates.count == 5 && Set(parallelCreates).count == 5)
 
         BackgroundHTTP.reset(hold: "-original/1")
         let pipelined = try queue("delayed-first-confirmation", phases: [.queued])
@@ -401,14 +438,27 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         precondition(firstPartRequests.count == 1)
 
         BackgroundHTTP.reset(hold: "/yearly/api/uploads")
-        let extensionQueue = try queue("extension", extensionMode: true)
+        let extensionQueue = try queue("extension", count: 2, extensionMode: true)
         extensionQueue.retryInterrupted()
         try await wait("extension control request") { BackgroundHTTP.waiting() }
         extensionQueue.enteredBackground()
-        precondition(extensionQueue.items[0].phase == .uploading && !transport.hasPendingTransfers)
+        precondition(extensionQueue.items.map(\.phase) == [.uploading, .queued] && !transport.hasPendingTransfers)
         BackgroundHTTP.release()
         try await wait("extension completes while its host still runs it") { !extensionQueue.running }
-        precondition(extensionQueue.items[0].phase == .complete)
+        precondition(extensionQueue.items.allSatisfy { $0.phase == .complete })
+
+        BackgroundHTTP.reset()
+        let damaged = try queue("one-damaged-original", count: 4)
+        let damagedCopy = damaged.previewFile(for: damaged.items[1])!
+        let validBytes = try Data(contentsOf: damagedCopy)
+        try Data("changed".utf8).write(to: damagedCopy)
+        damaged.resumePausedUploads()
+        try await wait("one bad local original does not stop other uploads") { !damaged.running }
+        precondition(damaged.items.map(\.phase) == [.complete, .failed, .complete, .complete])
+        try validBytes.write(to: damagedCopy)
+        damaged.resume(damaged.items[1].id)
+        try await wait("the repaired original can be retried independently") { !damaged.running }
+        precondition(damaged.items.allSatisfy { $0.phase == .complete })
 
         BackgroundHTTP.reset()
         BackgroundHTTP.rejectPUT = true
@@ -440,7 +490,9 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
             continued?.setContinuedExecution(true)
         }
         continued.retryInterrupted()
-        try await wait("first direct PUT while continued processing is granted") { BackgroundHTTP.waiting() }
+        try await wait("both checked files have direct PUTs while continued processing is granted") {
+            BackgroundHTTP.captured().filter { $0.httpMethod == "PUT" }.count == 4
+        }
         let continuedIDs = continued.activeConfirmedUploadIDs
         continued.prepareForBackground()
         continued.enteredBackground()
@@ -450,7 +502,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         let initial = continued.batchProgress(for: continuedIDs)
         precondition(initial.totalBytes > 0 && initial.totalItems == 2 && initial.hasActiveUploads && !initial.succeeded)
         precondition(initial.remainingBytes == initial.totalBytes)
-        precondition(initial.uploadedBytes == 0 && initial.checkedBytes == continued.items[0].size)
+        precondition(initial.uploadedBytes == 0 && initial.checkedBytes == initial.totalBytes)
         precondition(initial.completedWork > 0 && initial.completedWork < initial.totalWork)
         BackgroundHTTP.release()
         try await wait("both uploads complete during continued processing") { !continued.running }
@@ -465,14 +517,16 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         let handoff = try queue("continued-expiration", live: true, count: 2, execution: handoffLease,
                                 phases: [.queued, .queued], updates: { handoffUpdates.append($0) })
         handoff.setContinuedExecution(true)
-        try await wait("direct Live Photo PUT before expiration") { BackgroundHTTP.waiting() }
+        try await wait("direct PUTs for both Live Photos before expiration") {
+            BackgroundHTTP.captured().filter { $0.httpMethod == "PUT" }.count == 4
+        }
         let handoffIDs = handoff.activeConfirmedUploadIDs
         handoff.prepareForBackground()
         handoff.enteredBackground()
         precondition(!transport.hasPendingTransfers && handoffLease.begins == 0)
         precondition(handoff.expireContinuedExecution(for: handoffIDs) == .handedOff && transport.hasPendingTransfers)
         handoffLease.expire()
-        precondition(handoff.items.map(\.phase) == [.uploading, .queued])
+        precondition(handoff.items.map(\.phase) == [.uploading, .uploading])
         BackgroundHTTP.release()
         try await wait("daemon completes both Live Photos after the system closes the activity") { !handoff.running }
         precondition(handoff.items.allSatisfy { $0.phase == .complete && $0.resources.count == 2 && $0.resources.allSatisfy(\.complete) })
@@ -516,10 +570,10 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         precondition(concurrent.batchProgress(for: concurrent.uploadGroup).totalItems == 2,
                      "The restored progress includes all queued uploads")
         try await wait("preparation and the first PUT both start after queue recovery") {
-            concurrent.preparation?.bytesRead == 4 && BackgroundHTTP.waiting()
+            concurrent.preparation?.bytesRead == 4 && BackgroundHTTP.captured().filter { $0.httpMethod == "PUT" }.count == 4
         }
         precondition(concurrent.preparation?.itemID == preparations[0].id)
-        precondition(concurrent.items.map(\.phase) == [.preparing, .selected, .paused, .uploading, .queued])
+        precondition(concurrent.items.map(\.phase) == [.preparing, .selected, .paused, .uploading, .uploading])
         let startedAt = concurrent.preparation!.startedAt
         concurrent.pause(preparations[0].id)
         concurrent.resume(preparations[0].id)
@@ -536,7 +590,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         precondition(concurrent.items.map(\.phase) == [.preparing, .selected, .paused, .complete, .complete])
         precondition(concurrent.running && concurrentLease.expiration != nil)
         let created = BackgroundHTTP.captured().compactMap { $0.value(forHTTPHeaderField: "Idempotency-Key") }
-        precondition(created == uploadIDs, "Uploads must start in queue order")
+        precondition(created.count == uploadIDs.count && Set(created) == Set(uploadIDs), "Each selected file has one create request")
         concurrent.enteredForeground()
         await gate.open(preparations[0].id)
         try await wait("next original starts when the first is ready") {
@@ -618,6 +672,6 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         precondition(persisted.filter(\.hasVisibleDuplicateRecord).map(\.id) == [selections[0].id])
         precondition(BackgroundHTTP.captured().filter { $0.httpMethod == "POST" }.count == 1)
         precondition(!BackgroundHTTP.captured().contains { $0.httpMethod == "PUT" })
-        print("Passed background upload checks: early daemon handoff, continued processing progress, file bytes, Live Photo multipart continuation, lease expiration/wake, credential isolation, pause/resume, relaunch recovery, background notices, extension lifetime, bulk retry, and independent preparation with sequential uploads.")
+        print("Passed background upload checks: early daemon handoff, continued processing progress, file bytes, Live Photo multipart continuation, lease expiration/wake, credential isolation, pause/resume, relaunch recovery, background notices, extension lifetime, bulk retry, and independent preparation with up to three concurrent files.")
     }
 }

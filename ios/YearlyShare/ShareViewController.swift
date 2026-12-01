@@ -87,8 +87,7 @@ struct ShareUploadView: View {
                                         .font(.caption).foregroundStyle(.secondary)
                                     Text(item.phase.label).font(.caption).foregroundStyle(item.phase == .failed ? .red : .secondary)
                                     if item.phase == .uploading {
-                                        let inFlight = queue.transfer.flatMap { $0.itemID == item.id ? $0.inFlightBytes : nil } ?? 0
-                                        ProgressView(value: Double(min(item.size, item.uploadedBytes + inFlight)), total: Double(max(1, item.size)))
+                                        ProgressView(value: Double(queue.bytesSent(item)), total: Double(max(1, item.size)))
                                     }
                                     if !item.warning.isEmpty && !item.confirmed { Text(item.warning).font(.caption).foregroundStyle(.secondary) }
                                     if !item.message.isEmpty { Text(item.message).font(.caption).foregroundStyle(item.phase == .failed ? .red : .secondary) }
