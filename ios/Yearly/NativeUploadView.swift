@@ -561,14 +561,19 @@ struct NativeUploadView: View {
                             Text(detail.map { "\(status) · \($0)" } ?? status)
                                 .font(.caption)
                                 .foregroundStyle(statusColor)
+                            if let progress, isActive || expanded {
+                                ProgressView(value: progress.fraction)
+                                    .progressViewStyle(.linear)
+                                    .accessibilityHidden(true)
+                            }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         if !item.warning.isEmpty {
                             Image(systemName: "exclamationmark.triangle")
                                 .font(.system(size: 14))
                                 .foregroundStyle(NativeTheme.secondaryText)
                                 .accessibilityLabel("有原件说明")
                         }
-                        Spacer(minLength: 0)
                         Image(systemName: expanded ? "chevron.down" : "chevron.right")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(NativeTheme.secondaryText)
@@ -629,8 +634,6 @@ struct NativeUploadView: View {
             }
             if !item.warning.isEmpty { Text(item.warning).font(.caption).foregroundStyle(.orange) }
             if let progress {
-                if let fraction = progress.fraction { ProgressView(value: fraction) }
-                else { ProgressView() }
                 Text(item.phase == .preparing ? "已读取 \(progressLabel(progress))" : "已上传 \(progressLabel(progress))")
                     .font(.caption)
             }
