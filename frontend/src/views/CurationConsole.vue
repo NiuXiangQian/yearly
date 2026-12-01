@@ -8,6 +8,7 @@ import MediaCard from "../components/MediaCard.vue";
 import MediaViewer from "../components/MediaViewer.vue";
 import MotionDialog from "../components/MotionDialog.vue";
 import OrganizationReview from "../components/OrganizationReview.vue";
+import FaceConsole from "./FaceConsole.vue";
 import type { ReviewMedia } from "../lib/memory-review";
 
 type Quality = { thumbnail: string; representative: number; seconds: (number | null)[]; frames: { frame: number; clarity: number; blurred: boolean; face_visibility: string; reason: string }[] };
@@ -81,9 +82,10 @@ void load();
 
 <template>
   <div class="curation-console">
-    <PageHeading :title="t('相册整理')" :description="t('按影像整理，一次选择，批量归档。已有的人物与宠物关联会直接用于相册。')" />
-    <nav class="tabs" :aria-label="t('相册整理')"><button class="button" :class="{ pressed: tab === 'media' }" :aria-pressed="tab === 'media'" @click="tab = 'media'">{{ t("影像归档") }}</button><button class="button" :class="{ pressed: tab === 'tags' }" :aria-pressed="tab === 'tags'" @click="tab = 'tags'">{{ t("标签与处理记录") }}</button></nav>
-    <OrganizationReview v-if="tab === 'tags'" />
+    <PageHeading :title="t(tab === 'faces' ? '人脸审核' : '相册整理')" :description="tab === 'faces' ? undefined : t('按影像整理，一次选择，批量归档。已有的人物与宠物关联会直接用于相册。')" />
+    <nav class="tabs" :aria-label="t('相册整理')"><button class="button" :class="{ pressed: tab === 'media' }" :aria-pressed="tab === 'media'" @click="tab = 'media'">{{ t("影像归档") }}</button><button class="button" :class="{ pressed: tab === 'faces' }" :aria-pressed="tab === 'faces'" @click="tab = 'faces'">{{ t("人脸审核") }}</button><button class="button" :class="{ pressed: tab === 'tags' }" :aria-pressed="tab === 'tags'" @click="tab = 'tags'">{{ t("标签与处理记录") }}</button></nav>
+    <FaceConsole v-if="tab === 'faces'" />
+    <OrganizationReview v-else-if="tab === 'tags'" />
     <template v-else>
       <p v-if="queue" class="summary">{{ t("{n} 份影像尚未归档", { n: queue.unfiled_media }) }} · {{ t("当前筛选共 {n} 组", { n: queue.group_count }) }}</p>
       <div class="tools"><label>{{ t("显示") }} <select v-model="scope" :disabled="busy || loading" @change="reset"><option value="unfiled">{{ t("尚未关联人物或宠物") }}</option><option value="all">{{ t("全部影像（含已归档）") }}</option><option value="handled">{{ t("已处理和已略过") }}</option></select></label><button class="button" :disabled="busy || loading" @click="load">{{ t("刷新") }}</button></div>

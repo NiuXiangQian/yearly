@@ -47,3 +47,14 @@ it("replaces a source thumbnail with a full-frame quality representative without
   expect(post).toHaveBeenCalledWith('/curation/media/1/quality');
   expect(host.querySelector<HTMLInputElement>('.item-choice input')!.checked).toBe(true);
 });
+it("opens the dedicated face queue from photo organization", async () => {
+  const host = await mount();
+  vi.mocked(api).mockResolvedValueOnce({
+    items: [], next_cursor: null, pending_faces: 0, unanalysed_media: 0, enabled: true, ready: true, message: "",
+  });
+  button(host, "人脸审核").click();
+  await vi.waitFor(() => expect(host.textContent).toContain("本页没有待确认人脸"));
+  expect(api).toHaveBeenCalledWith("/faces/review?scope=pending&limit=12");
+  button(host, "影像归档").click();
+  await vi.waitFor(() => expect(host.querySelector(".media-card-test")).not.toBeNull());
+});

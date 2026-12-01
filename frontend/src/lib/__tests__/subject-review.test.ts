@@ -3,73 +3,136 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createApp, nextTick } from "vue";
 import FaceConsole from "../../views/FaceConsole.vue";
 import { api, put } from "../api";
-vi.mock("../api", () => ({ api: vi.fn(), post: vi.fn(), put: vi.fn(), localDate: (v: string) => v }));
-vi.mock("../../components/MediaCard.vue", () => ({ default: { template: "<div />" } }));
-vi.mock("../../components/MediaViewer.vue", () => ({ default: { props: ["media", "initialSeconds"], template: '<div class="preview-test" :data-media="media.id" :data-seconds="initialSeconds" />' } }));
-vi.mock("../../components/MemoryInterview.vue", () => ({ default: { template: "<div />" } }));
+import type { ReviewFace } from "../memory-review";
+
+vi.mock("../api", () => ({ api: vi.fn(), post: vi.fn(), put: vi.fn(), localDate: (value: string) => value }));
 vi.mock("../../stores/yearly", () => ({ useYearly: () => ({ children: [
-  { id: 7, name: "家人甲", profile_type: "person" }, { id: 8, name: "多多", profile_type: "pet", species: "狗" },
+  { id: 7, name: "家人甲", profile_type: "person" },
+  { id: 8, name: "多多", profile_type: "pet" },
 ] }) }));
-vi.mock("../../components/MotionDialog.vue", () => ({ default: {
-  props: ["modelValue", "title"], emits: ["update:modelValue"],
-  template: '<div v-if="modelValue" role="dialog" :aria-label="title"><slot /><slot name="footer" /><button aria-label="关闭预览" @click="$emit(\'update:modelValue\', false)">关闭</button></div>',
+vi.mock("../../components/MediaViewer.vue", () => ({ default: {
+  props: ["media", "initialSeconds"], template: '<div class="preview-test" :data-media="media.id" :data-seconds="initialSeconds" />',
 } }));
-let app: ReturnType<typeof createApp>;
-afterEach(() => { app?.unmount(); document.body.innerHTML = ""; vi.resetAllMocks(); });
-const media = { id: 42, title: "虚拟合照", timeline_day: "2026-11-13", child_ids: [], files: [] };
-const face = { id: 21, media, thumbnail: "", child_id: null, ignored: false, frame_seconds: null, candidates: [{ child_id: 7, name: "家人甲", similarity: .9, reference_thumbnail: "" }] };
-const dog = { index: 0, thumbnail: "", child_id: null, ignored: false, appearance: "浅色小狗", frame_seconds: null, candidates: [{ child_id: 8, name: "多多", similarity: .9, reference_thumbnail: "" }] };
-const profiles = [{ id: 7, name: "家人甲", profile_type: "person" }, { id: 8, name: "多多", profile_type: "pet", species: "狗" }];
-async function mount() {
-  vi.mocked(api).mockImplementation(async path => path.startsWith("/faces/") ? { enabled: true, ready: true, message: "", items: [face], pending_faces: 1, pending_memories: 1, unanalysed_media: 0, next_cursor: 21 }
-    : path.startsWith("/pets/") ? { items: [{ media, dogs: [dog] }], pending_pets: 1, unanalysed_media: 0, next_cursor: null } : profiles);
-  const host = document.createElement("div"); document.body.append(host); app = createApp(FaceConsole); app.mount(host);
-  await vi.waitFor(() => expect(host.querySelectorAll(".review-face")).toHaveLength(2)); return host;
-}
-it("mixes people and pets in one queue, labels pet detections and confirms against the pet endpoint", async () => {
-  const host = await mount();
-  expect(host.querySelectorAll('[role="tab"]')).toHaveLength(3);
-  expect(host.textContent).not.toContain("狗狗确认");
-  const cards = [...host.querySelectorAll<HTMLElement>(".review-face")];
-  const pet = cards.find(card => card.textContent!.includes("识别到宠物"))!;
-  const person = cards.find(card => card.textContent!.includes("识别到人物"))!;
-  expect(pet.querySelector("select")!.textContent).toContain("多多");
-  expect(pet.querySelector("select")!.textContent).not.toContain("家人甲");
-  expect(person.querySelector("select")!.textContent).not.toContain("多多");
-  pet.querySelector<HTMLButtonElement>(".candidate-choice")!.click(); await nextTick();
-  vi.mocked(put).mockRejectedValueOnce(new Error("模拟保存失败"));
-  pet.querySelector<HTMLButtonElement>(".face-actions button")!.click();
-  await vi.waitFor(() => expect(host.textContent).toContain("模拟保存失败"));
-  expect(pet.querySelector("select")!.value).toBe("8"); expect(person.querySelector("select")!.value).toBe("");
-  vi.mocked(put).mockResolvedValue({}); pet.querySelector<HTMLButtonElement>(".face-actions button")!.click();
-  await vi.waitFor(() => expect(put).toHaveBeenLastCalledWith("/pets/media/42/confirm", { index: 0, child_id: 8, ignored: false }));
+vi.mock("../../components/MotionDialog.vue", () => ({ default: {
+  props: ["modelValue"], emits: ["update:modelValue"],
+  template: '<div v-if="modelValue" role="dialog"><slot /><button @click="$emit(\'update:modelValue\', false)">关闭</button></div>',
+} }));
+
+const face = (id: number, group?: number): ReviewFace => ({
+  id, thumbnail: "virtual-crop", child_id: null, ignored: false, frame_seconds: id === 21 ? 4.5 : null,
+  review_group_id: group,
+  media: { id: id + 100, title: "", media_type: id === 21 ? "video" : "photo", timeline_day: "2026-12-01", taken_at_local: null, tags: [], remark: "", child_ids: [], files: [] },
+  candidates: [{ child_id: 7, name: "家人甲", similarity: .9, reference_thumbnail: "virtual-reference" }],
 });
-it("does not repeat a finished pet page while people continue to the next page", async () => {
-  const host = await mount(); const before = vi.mocked(api).mock.calls.filter(([path]) => path.startsWith("/pets/review")).length;
-  [...host.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === "下一页")!.click();
-  await vi.waitFor(() => expect(api).toHaveBeenCalledWith(expect.stringContaining("before=21")));
-  expect(vi.mocked(api).mock.calls.filter(([path]) => path.startsWith("/pets/review"))).toHaveLength(before);
-  await vi.waitFor(() => expect(host.querySelectorAll(".review-face")).toHaveLength(1));
+const queue = (items: ReviewFace[], next_cursor: number | null = null) => ({
+  items, next_cursor, enabled: true, ready: true, message: "", pending_faces: items.length,
+  pending_memories: 0, unanalysed_media: 0,
 });
 
-it("opens source previews from either detection without discarding the selected identity", async () => {
+let app: ReturnType<typeof createApp>;
+afterEach(() => { app?.unmount(); document.body.innerHTML = ""; vi.resetAllMocks(); });
+
+async function mount(items = [face(21, 21), face(20, 21), face(19)], nextCursor: number | null = null) {
+  vi.mocked(api).mockResolvedValueOnce(queue(items, nextCursor));
+  const host = document.createElement("div");
+  document.body.append(host);
+  app = createApp(FaceConsole);
+  app.mount(host);
+  await vi.waitFor(() => expect(host.querySelectorAll(".queue-face")).toHaveLength(items.length));
+  return host;
+}
+
+function button(host: HTMLElement, label: string) {
+  return [...host.querySelectorAll<HTMLButtonElement>("button")].find(element =>
+    element.getAttribute("aria-label") === label || element.textContent?.trim() === label)!;
+}
+
+it("selects a suggestion with the keyboard and advances after an explicit confirmation", async () => {
   const host = await mount();
-  const person = host.querySelector<HTMLElement>(".review-face")!;
-  person.querySelector<HTMLButtonElement>(".candidate-choice")!.click(); await nextTick();
-  person.querySelector<HTMLButtonElement>(".source-thumbnail")!.click(); await nextTick();
-  expect(host.querySelector('[role="dialog"][aria-label="识别来源"] .preview-test')?.getAttribute("data-media")).toBe("42");
-  host.querySelector<HTMLButtonElement>('[aria-label="关闭预览"]')!.click(); await nextTick();
-  expect(person.querySelector("select")!.value).toBe("7");
-  const pet = [...host.querySelectorAll<HTMLElement>(".review-face")].find(card => card.textContent!.includes("识别到宠物"))!;
-  pet.querySelector<HTMLButtonElement>(".source-preview")!.click(); await nextTick();
-  expect(host.querySelector('[role="dialog"][aria-label="识别来源"]')).not.toBeNull();
-});
-it("reports background matching inline after confirmation", async () => {
-  const host = await mount();
-  const person = host.querySelector<HTMLElement>(".review-face")!;
-  person.querySelector<HTMLButtonElement>(".candidate-choice")!.click(); await nextTick();
+  const stage = host.querySelector<HTMLElement>(".review-stage")!;
+  const select = host.querySelector<HTMLSelectElement>("select")!;
+  stage.focus();
+  select.dispatchEvent(new KeyboardEvent("keydown", { key: "1", bubbles: true }));
+  expect(select.value).toBe("");
+  stage.dispatchEvent(new KeyboardEvent("keydown", { key: "1", isComposing: true, bubbles: true }));
+  expect(select.value).toBe("");
+  stage.dispatchEvent(new KeyboardEvent("keydown", { key: "1", bubbles: true }));
+  await nextTick();
+  expect(select.value).toBe("7");
+  expect(select.textContent).not.toContain("多多");
+  expect(put).not.toHaveBeenCalled();
+
   vi.mocked(put).mockResolvedValueOnce({ matching_queued: true });
-  person.querySelector<HTMLButtonElement>(".face-actions button")!.click();
-  await vi.waitFor(() => expect(host.textContent).toContain("后台会继续整理相关影像。"));
-  expect(host.querySelector('[role="dialog"]')).toBeNull();
+  stage.dispatchEvent(new KeyboardEvent("keydown", { key: "c", bubbles: true }));
+  await vi.waitFor(() => expect(host.querySelectorAll(".queue-face")).toHaveLength(2));
+  expect(put).toHaveBeenCalledWith("/faces/review/confirm-group", { child_id: 7, face_ids: [21] });
+  expect(host.textContent).toContain("后台会继续整理相关影像。");
+  expect(host.querySelector<HTMLSelectElement>("select")!.value).toBe("");
+  expect(api).toHaveBeenCalledTimes(1);
+});
+
+it("previews a source at its video timestamp and retains the chosen person", async () => {
+  const host = await mount();
+  host.querySelector<HTMLButtonElement>(".candidate-choice")!.click();
+  await nextTick();
+  button(host, "查看来源影像").click();
+  await nextTick();
+  expect(host.querySelector('[role="dialog"] .preview-test')?.getAttribute("data-media")).toBe("121");
+  expect(host.querySelector(".preview-test")?.getAttribute("data-seconds")).toBe("4.5");
+  button(host, "关闭").click();
+  await nextTick();
+  expect(host.querySelector<HTMLSelectElement>("select")!.value).toBe("7");
+});
+
+it("keeps explicit group selection and the person on failure, then advances past the selected faces", async () => {
+  const host = await mount();
+  button(host, "核对 2 张相似人脸").click();
+  await nextTick();
+  expect(host.querySelectorAll(".similar-face input:checked")).toHaveLength(1);
+  button(host, "选择本组").click();
+  host.querySelector<HTMLButtonElement>(".candidate-choice")!.click();
+  await nextTick();
+  expect(put).not.toHaveBeenCalled();
+  vi.mocked(put).mockRejectedValueOnce(new Error("模拟保存失败"));
+  button(host, "确认所选 2 张").click();
+  await vi.waitFor(() => expect(host.querySelector('[role="alert"]')?.textContent).toContain("模拟保存失败"));
+  expect(host.querySelectorAll(".similar-face input:checked")).toHaveLength(2);
+  expect(host.querySelector<HTMLSelectElement>("select")!.value).toBe("7");
+  vi.mocked(put).mockResolvedValueOnce({});
+  button(host, "确认所选 2 张").click();
+  await vi.waitFor(() => expect(host.querySelectorAll(".queue-face")).toHaveLength(1));
+  expect(put).toHaveBeenLastCalledWith("/faces/review/confirm-group", { child_id: 7, face_ids: [21, 20] });
+  expect(host.querySelector<HTMLButtonElement>(".source-preview")).toBeTruthy();
+  expect(host.querySelector(".current-face > img")).toBeTruthy();
+});
+
+it("moves forward when the current page is completed and can still go back", async () => {
+  const host = await mount([face(21)], 21);
+  vi.mocked(api).mockResolvedValueOnce(queue([face(20)]));
+  vi.mocked(put).mockResolvedValueOnce({});
+  button(host, "忽略这张脸").click();
+  await vi.waitFor(() => expect(host.textContent).toContain("第 2 页"));
+  expect(put).toHaveBeenCalledWith("/faces/media/121/confirm", { assignments: [{ face_id: 21, child_id: null, ignored: true }] });
+  expect(api).toHaveBeenCalledWith("/faces/review?scope=pending&limit=12&before=21");
+  vi.mocked(api).mockResolvedValueOnce(queue([face(20)]));
+  button(host, "上一页").click();
+  await vi.waitFor(() => expect(api).toHaveBeenLastCalledWith("/faces/review?scope=pending&limit=12"));
+});
+
+it("includes handled faces on request and can reopen an ignored face", async () => {
+  const host = await mount();
+  vi.mocked(api).mockResolvedValueOnce(queue([{ ...face(22), ignored: true }]));
+  const scope = host.querySelector<HTMLInputElement>(".queue-scope input")!;
+  scope.click();
+  await vi.waitFor(() => expect(host.querySelectorAll(".queue-face")).toHaveLength(1));
+  expect(scope.checked).toBe(true);
+  const select = host.querySelector<HTMLSelectElement>("select")!;
+  expect(select.value).toBe("ignore");
+  select.value = "";
+  select.dispatchEvent(new Event("change"));
+  await nextTick();
+  vi.mocked(put).mockResolvedValueOnce({});
+  button(host, "恢复为待确认").click();
+  await vi.waitFor(() => expect(host.textContent).toContain("已恢复为待确认。"));
+  expect(put).toHaveBeenCalledWith("/faces/media/122/confirm", { assignments: [{ face_id: 22, child_id: null, ignored: false }] });
 });

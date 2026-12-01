@@ -1,234 +1,447 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref } from "vue";
-import { ScanFace, PawPrint, MessageCircle, RefreshCw, Check, ArrowRight } from "lucide-vue-next";
-import { api, post, put, localDate } from "../lib/api";
+import { ArrowLeft, ArrowRight, Check, Image, Layers, RefreshCw, ScanFace } from "lucide-vue-next";
+import { api, localDate, post, put } from "../lib/api";
 import { t } from "../lib/i18n";
 import { useYearly } from "../stores/yearly";
-import MediaCard from "../components/MediaCard.vue";
 import MediaViewer from "../components/MediaViewer.vue";
 import MotionDialog from "../components/MotionDialog.vue";
-import OrganizationReview from "../components/OrganizationReview.vue";
-import MemoryInterview from "../components/MemoryInterview.vue";
-import type { ReviewFace, ReviewMedia, ReviewQueue } from "../lib/memory-review";
+import type { ReviewFace, ReviewQueue } from "../lib/memory-review";
 
+type Scope = "pending" | "all";
 const yearly = useYearly();
-type PetGroup = { media: ReviewMedia; dogs: (Omit<ReviewFace, "id" | "media"> & { index: number; appearance: string })[] };
-type PetQueue = { items: PetGroup[]; next_cursor: number | null; pending_pets: number; unanalysed_media: number };
-type Cursor = { faces?: number | null; pets?: number | null; memories?: number | null; facesDone?: boolean; petsDone?: boolean };
-type Subject = ReviewFace & { key: string; pet: boolean; appearance?: string };
-const tab = ref<"faces" | "memories" | "organization">("faces"), all = ref(false);
-const pets = ref<PetQueue>(), pageFaces = ref<ReviewFace[]>([]), pagePets = ref<PetGroup[]>([]);
-const subjects = computed<Subject[]>(() => [
-  ...pageFaces.value.map(face => ({ ...face, key: `face-${face.id}`, pet: false })),
-  ...pagePets.value.flatMap(group => group.dogs.filter(dog => all.value || (!dog.child_id && !dog.ignored)).map(dog => ({ ...dog, id: dog.index, media: group.media, key: `pet-${group.media.id}-${dog.index}`, pet: true }))),
-].sort((a, b) => b.media.id - a.media.id || a.key.localeCompare(b.key)));
-const queue = ref<ReviewQueue>(), memories = ref<ReviewMedia[]>([]);
-const selected = ref<ReviewMedia>(), revision = ref(0);
-const previewing = ref<Subject>();
-const loading = ref(false), error = ref(""), notice = ref("");
-const cursor = ref<Cursor>({}), nextCursor = ref<Cursor | null>(null), history = ref<Cursor[]>([]);
-const filterMedia = ref<number | null>(null);
-const choices = ref<Record<string, string>>({}), saving = ref<Record<string, boolean>>({});
-const scanning = ref(false), scanned = ref(0), stopScan = ref(false);
-const people = computed(() => yearly.children.filter(p => p.profile_type !== "pet"));
-const dogs = computed(() => yearly.children.filter(p => p.profile_type === "pet" && p.species === "狗"));
-let generation = 0, active = true;
-onBeforeUnmount(() => { active = false; generation++; stopScan.value = true; });
+const queue = ref<ReviewQueue>();
+const scope = ref<Scope>("pending");
+const before = ref<number | null>(null);
+const history = ref<(number | null)[]>([]);
+const activeId = ref<number>();
+const choices = ref<Record<number, string>>({});
+const batchIds = ref<number[]>([]);
+const batchPerson = ref("");
+const batching = ref(false);
+const previewing = ref<ReviewFace>();
+const workspace = ref<HTMLElement>();
+const loading = ref(false);
+const saving = ref(false);
+const scanning = ref(false);
+const stopScan = ref(false);
+const scanned = ref(0);
+const error = ref("");
+const notice = ref<{ text: string; params?: { n: number } }>();
 
-async function load(refreshPeople = false) {
-  const requested = ++generation;
-  loading.value = true; error.value = "";
-  const params = new URLSearchParams({ scope: all.value ? "all" : "pending", limit: "12" });
-  if (tab.value === "faces" && cursor.value.faces) params.set("before", String(cursor.value.faces));
-  if (tab.value === "faces" && filterMedia.value) params.set("media_id", String(filterMedia.value));
-  const petParams = new URLSearchParams({ scope: all.value ? "all" : "pending", limit: "12" });
-  if (cursor.value.pets) petParams.set("before", String(cursor.value.pets));
-  if (filterMedia.value) petParams.set("media_id", String(filterMedia.value));
-  const memoryParams = new URLSearchParams({ scope: all.value ? "all" : "pending", limit: "12" });
-  if (cursor.value.memories) memoryParams.set("before", String(cursor.value.memories));
+onBeforeUnmount(() => { stopScan.value = true; });
+
+const items = computed(() => queue.value?.items ?? []);
+const activeIndex = computed(() => items.value.findIndex(face => face.id === activeId.value));
+const current = computed(() => items.value[activeIndex.value]);
+const people = computed(() => yearly.children.filter(person => person.profile_type !== "pet"));
+const choice = computed({
+  get: () => current.value ? (batching.value ? batchPerson.value : choices.value[current.value.id] ?? storedChoice(current.value)) : "",
+  set: value => {
+    if (batching.value) batchPerson.value = value;
+    else if (current.value) choices.value[current.value.id] = value;
+  },
+});
+const similar = computed(() => {
+  const group = current.value?.review_group_id;
+  return scope.value === "pending" && group != null ? items.value.filter(face => face.review_group_id === group) : [];
+});
+const locked = computed(() => loading.value || saving.value || scanning.value);
+const canConfirm = computed(() => {
+  if (locked.value || !current.value) return false;
+  if (batching.value) return !!choice.value && !!batchIds.value.length;
+  return choice.value !== storedChoice(current.value) || !!current.value.auto_assigned;
+});
+
+function storedChoice(face: ReviewFace) {
+  return face.ignored ? "ignore" : String(face.child_id ?? "");
+}
+
+async function load(targetBefore = before.value, targetScope = scope.value) {
+  loading.value = true;
+  error.value = "";
   try {
-    const [faces, petList, memoryList, profiles] = await Promise.all([
-      tab.value === "faces" && !cursor.value.facesDone ? api<ReviewQueue>(`/faces/review?${params}`) : Promise.resolve(null),
-      tab.value === "faces" && !cursor.value.petsDone ? api<PetQueue>(`/pets/review?${petParams}`) : Promise.resolve(null),
-      tab.value === "memories" ? api<{ items: ReviewMedia[]; next_cursor: number | null }>(`/memory-interviews?${memoryParams}`) : Promise.resolve(null),
-      refreshPeople ? api<any[]>("/children", { cache: "reload" }) : Promise.resolve(null),
-    ]);
-    if (!active || requested !== generation) return;
-    const previous = new Map(subjects.value.map(item => [item.key, item.ignored ? "ignore" : String(item.child_id ?? "")]));
-    if (faces) queue.value = faces;
-    if (petList) pets.value = petList;
-    pageFaces.value = faces?.items ?? []; pagePets.value = petList?.items ?? [];
-    if (profiles) yearly.children = profiles;
-    for (const item of subjects.value) if (!(item.key in choices.value) || choices.value[item.key] === previous.get(item.key)) choices.value[item.key] = item.ignored ? "ignore" : String(item.child_id ?? "");
-    if (memoryList) memories.value = memoryList.items;
-    nextCursor.value = memoryList ? (memoryList.next_cursor ? { memories: memoryList.next_cursor } : null)
-      : faces?.next_cursor || petList?.next_cursor ? { faces: faces?.next_cursor, pets: petList?.next_cursor, facesDone: !faces?.next_cursor, petsDone: !petList?.next_cursor } : null;
-    if (!selected.value) selected.value = memoryList?.items[0] ?? subjects.value[0]?.media;
-  } catch (e) { if (active && requested === generation) error.value = (e as Error).message; }
-  finally { if (active && requested === generation) loading.value = false; }
+    const params = new URLSearchParams({ scope: targetScope, limit: "12" });
+    if (targetBefore != null) params.set("before", String(targetBefore));
+    const data = await api<ReviewQueue>(`/faces/review?${params}`);
+    const samePage = targetBefore === before.value && targetScope === scope.value;
+    const priorChoices = Object.fromEntries(items.value
+      .filter(face => choices.value[face.id] !== undefined && choices.value[face.id] !== storedChoice(face))
+      .map(face => [face.id, choices.value[face.id]]));
+    choices.value = samePage ? priorChoices : {};
+    queue.value = data;
+    scope.value = targetScope;
+    before.value = targetBefore;
+    if (!samePage || !items.value.some(face => face.id === activeId.value)) activeId.value = items.value[0]?.id;
+    if (batching.value) {
+      const available = new Set(similar.value.map(face => face.id));
+      batchIds.value = batchIds.value.filter(id => available.has(id));
+      if (!samePage || similar.value.length < 2) batching.value = false;
+    }
+    return true;
+  } catch (e) {
+    error.value = (e as Error).message;
+    return false;
+  } finally {
+    loading.value = false;
+  }
 }
-function reset() { cursor.value = {}; history.value = []; void load(); }
-function switchTab(value: "faces" | "memories" | "organization") { tab.value = value; filterMedia.value = null; if (value !== "organization") reset(); }
-async function choose(media: ReviewMedia) {
-  selected.value = media;
-  await nextTick();
-  const workspace = document.getElementById("memory-workspace");
-  if (workspace) workspace.scrollTop = 0;
-  if (window.matchMedia("(max-width: 1000px)").matches) workspace?.scrollIntoView({ block: "start", behavior: "smooth" });
+
+async function switchScope(event: Event) {
+  const input = event.target as HTMLInputElement;
+  if (await load(null, input.checked ? "all" : "pending")) {
+    history.value = [];
+    notice.value = undefined;
+  } else {
+    input.checked = scope.value === "all";
+  }
 }
-function reviewPets(id: number) { reviewFaces(id); }
-function reviewFaces(id: number) { tab.value = "faces"; filterMedia.value = id; reset(); }
-async function saveFace(face: Subject, ignore = false) {
-  if (saving.value[face.key]) return;
-  saving.value[face.key] = true; error.value = ""; notice.value = "";
-  const choice = ignore ? "ignore" : choices.value[face.key];
+
+async function page(step: -1 | 1) {
+  const previous = before.value;
+  const target = step === 1 ? queue.value?.next_cursor : history.value.at(-1);
+  if (target === undefined || (step === 1 && target === null)) return;
+  if (await load(target)) {
+    if (step === 1) history.value.push(previous);
+    else history.value.pop();
+  }
+}
+
+function selectFace(id: number) {
+  if (locked.value || id === activeId.value) return;
+  if (batching.value && !similar.value.some(face => face.id === id)) batching.value = false;
+  activeId.value = id;
+  error.value = "";
+}
+
+function startBatch() {
+  if (!current.value) return;
+  batchPerson.value = choice.value;
+  batchIds.value = [current.value.id];
+  batching.value = true;
+}
+
+async function save(ignore = false) {
+  const face = current.value;
+  if (!face || !queue.value || locked.value || (ignore ? face.ignored || batching.value : !canConfirm.value)) return;
+  const selected = ignore ? "ignore" : choice.value;
+  const childId = selected && selected !== "ignore" ? Number(selected) : null;
+  const ids = batching.value ? [...batchIds.value] : [face.id];
+  const ignored = selected === "ignore";
+  const wasPending = !face.child_id && !face.ignored;
+  const pending = !childId && !ignored;
+  saving.value = true;
+  error.value = "";
+  notice.value = undefined;
   try {
-    const assignment = { child_id: choice && choice !== "ignore" ? Number(choice) : null, ignored: choice === "ignore" };
-    const response = await put<{ matching_queued?: boolean }>(`/${face.pet ? "pets" : "faces"}/media/${face.media.id}/confirm`, face.pet ? { index: face.id, ...assignment } : { assignments: [{ face_id: face.id, ...assignment }] });
-    notice.value = face.pet ? t("宠物确认已保存，后续候选会参考这些样本。") : response.matching_queued ? t("人物确认已保存，后台会继续整理相关影像。") : t(ignore ? "已忽略这张脸。" : "人物确认已保存。");
-    delete choices.value[face.key];
-    if (selected.value && (selected.value.id === face.media.id)) revision.value++;
-    await load();
-  } catch (e) { error.value = (e as Error).message; }
-  finally { saving.value[face.key] = false; }
+    const result = scope.value === "pending" && childId
+      ? await put<{ matching_queued?: boolean }>("/faces/review/confirm-group", { child_id: childId, face_ids: ids })
+      : await put<{ matching_queued?: boolean }>(`/faces/media/${face.media.id}/confirm`, {
+          assignments: [{ face_id: face.id, child_id: childId, ignored }],
+        });
+    const nextFace = items.value.slice(activeIndex.value + 1).find(item => !ids.includes(item.id))
+      ?? items.value.slice(0, activeIndex.value).reverse().find(item => !ids.includes(item.id));
+    queue.value.pending_faces += pending ? Number(!wasPending) : wasPending ? -ids.length : 0;
+    if (scope.value === "pending") queue.value.items = items.value.filter(item => !ids.includes(item.id));
+    else Object.assign(face, { child_id: childId, ignored, auto_assigned: false, candidates: [] });
+    for (const id of ids) delete choices.value[id];
+    batching.value = false;
+    activeId.value = nextFace?.id ?? queue.value.items[0]?.id;
+    notice.value = {
+      text: ignored ? "已忽略这张脸。" : pending ? "已恢复为待确认。"
+        : result.matching_queued ? "已确认 {n} 张人脸，后台会继续整理相关影像。" : "已确认 {n} 张人脸。",
+      params: { n: ids.length },
+    };
+    if (!items.value.length) {
+      if (queue.value.next_cursor) await page(1);
+      else if (queue.value.pending_faces > 0 && await load(null)) history.value = [];
+    }
+    await nextTick();
+    workspace.value?.focus({ preventScroll: true });
+  } catch (e) {
+    error.value = (e as Error).message;
+  } finally {
+    saving.value = false;
+  }
 }
-async function scanPets() {
-  scanning.value = true; error.value = "";
-  try { const result = await post<{ processed: number[] }>("/pets/analyze-next"); notice.value = t("本次已分析 {n} 份影像。", { n: result.processed.length }); await load(); }
-  catch (e) { error.value = (e as Error).message; }
-  finally { scanning.value = false; }
-}
+
 async function scan() {
-  if (scanning.value) return;
-  scanning.value = true; scanned.value = 0; stopScan.value = false; error.value = ""; notice.value = "";
+  scanning.value = true;
+  stopScan.value = false;
+  scanned.value = 0;
+  error.value = "";
+  notice.value = undefined;
   let failure = "";
   try {
     for (let batch = 0; batch < 4 && !stopScan.value; batch++) {
-      const response = await post<{ processed: number[]; failed: { message: string }[]; remaining: number }>("/faces/analyze-next?limit=5");
-      scanned.value += response.processed.length;
-      if (response.failed.length) { failure = response.failed.map(f => f.message).join("；"); break; }
-      if (!response.remaining || !response.processed.length) break;
+      const result = await post<{ processed: number[]; failed: { message: string }[]; remaining: number }>("/faces/analyze-next?limit=5");
+      scanned.value += result.processed.length;
+      if (result.failed.length) {
+        failure = result.failed.map(item => item.message).join("；");
+        break;
+      }
+      if (!result.remaining || !result.processed.length) break;
     }
-    if (active) { notice.value = t("本次已分析 {n} 份影像。", { n: scanned.value }); await load(); if (failure) error.value = failure; }
-  } catch (e) { if (active) error.value = (e as Error).message; }
-  finally { scanning.value = false; }
+    notice.value = { text: "本次已分析 {n} 份影像。", params: { n: scanned.value } };
+    await load();
+    if (failure) error.value = failure;
+  } catch (e) {
+    error.value = (e as Error).message;
+  } finally {
+    scanning.value = false;
+  }
 }
-function next() { history.value.push(cursor.value); cursor.value = nextCursor.value ?? {}; void load(); }
-function previous() { cursor.value = history.value.pop() ?? {}; void load(); }
-function saved(id: number) { if (selected.value?.id === id) revision.value++; void load(); }
-void load(true);
+
+function shortcut(event: KeyboardEvent) {
+  const target = event.target as HTMLElement;
+  if (locked.value || previewing.value || !current.value || event.isComposing ||
+      event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+      target.closest("input, select, textarea, [contenteditable]")) return;
+  if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+    const item = items.value[activeIndex.value + (event.key === "ArrowLeft" ? -1 : 1)];
+    if (item) {
+      event.preventDefault();
+      selectFace(item.id);
+      workspace.value?.focus({ preventScroll: true });
+    }
+  } else if (/^[1-3]$/.test(event.key)) {
+    const candidate = current.value.candidates[Number(event.key) - 1];
+    if (candidate) {
+      event.preventDefault();
+      choice.value = String(candidate.child_id);
+    }
+  } else if (event.key.toLowerCase() === "c" && canConfirm.value && !event.repeat) {
+    event.preventDefault();
+    void save();
+  }
+}
+
+void load();
 </script>
 
 <template>
-  <div class="face-console">
-    <header class="console-heading"><div><span class="eyebrow">{{ t("认出家人，留住故事") }}</span><h1>{{ t("人物与宠物确认及智能打标签") }}</h1><p>{{ t("确认人物与宠物，再智能推荐有依据的标签。") }}</p></div><button class="button console-refresh" :aria-label="t('刷新')" :disabled="loading" @click="load(true)"><RefreshCw :size="16" /><span>{{ t("刷新") }}</span></button></header>
-    <div class="console-summary" v-if="queue && tab !== 'organization'">
-      <div><strong>{{ queue.pending_faces }}</strong><span>{{ t("张脸待确认") }}</span></div>
-      <div><strong>{{ pets?.pending_pets ?? 0 }}</strong><span>{{ t("条宠物待确认") }}</span></div>
-      <div><strong>{{ queue.unanalysed_media }}</strong><span>{{ t("份影像待分析") }}</span></div>
-      <div><strong>{{ queue.pending_memories }}</strong><span>{{ t("份回忆待补充") }}</span></div>
-      <div class="scan-action"><button class="button primary" :disabled="scanning || !queue.enabled || !queue.ready || !queue.unanalysed_media" @click="scan"><ScanFace :size="17" />{{ t("分析下一批影像") }}</button><button class="button" :disabled="scanning || loading || !pets?.unanalysed_media" @click="scanPets"><PawPrint :size="17" />{{ t("补充宠物识别") }}</button><small>{{ t("最多分析 20 份照片或视频。") }}</small></div>
+  <section class="face-workbench" :aria-label="t('人脸审核')">
+    <header class="face-toolbar">
+      <div v-if="queue" class="queue-counts">
+        <span><strong>{{ queue.pending_faces }}</strong> {{ t("张脸待确认") }}</span>
+        <span><strong>{{ queue.unanalysed_media }}</strong> {{ t("份影像待分析") }}</span>
+      </div>
+      <div class="toolbar-actions">
+        <button type="button" class="button" :disabled="locked" @click="load()">
+          <RefreshCw :size="16" aria-hidden="true" />{{ t("刷新") }}
+        </button>
+        <button type="button" class="button" :disabled="locked || !queue?.enabled || !queue.ready || !queue.unanalysed_media" @click="scan">
+          <ScanFace :size="17" aria-hidden="true" />{{ t("分析下一批影像") }}
+        </button>
+      </div>
+    </header>
+    <p v-if="queue && (!queue.enabled || !queue.ready)" class="notice">{{ t(queue.message) }}</p>
+    <div v-if="scanning" class="scan-progress">
+      <span role="status">{{ t("已分析 {n} 份，正在处理下一组…", { n: scanned }) }}</span>
+      <button type="button" class="button" :disabled="stopScan" @click="stopScan = true">
+        {{ t(stopScan ? "当前一组完成后停止" : "停止后续分析") }}
+      </button>
     </div>
-    <p v-if="tab !== 'organization' && queue?.auto_link_enabled" class="muted">{{ t("每次确认人物后会自动整理相似人脸，关联到其他人脸时弹窗提醒；可在已处理项中纠正。") }}</p>
-    <p v-if="tab !== 'organization' && queue && (!queue.enabled || !queue.ready)" class="notice">{{ t(queue.message) }}</p>
-    <div v-if="scanning" class="scan-progress" role="status"><span>{{ t("已分析 {n} 份，正在处理下一组…", { n: scanned }) }}</span><button class="button small" @click="stopScan = true" :disabled="stopScan">{{ t(stopScan ? "当前一组完成后停止" : "停止后续分析") }}</button></div>
-    <p v-if="error" role="alert" class="notice">{{ error }} <button class="button small" :disabled="loading" @click="load(true)">{{ t("重试") }}</button></p>
-    <p v-if="notice" role="status" class="console-notice">{{ notice }}</p>
-    <div class="console-layout" :class="{ organization: tab === 'organization' }">
-      <section class="review-list" :aria-label="t('集中确认队列')">
-        <div class="queue-toolbar"><div class="queue-tabs" role="tablist" :aria-label="t('处理内容')"><button role="tab" :aria-selected="tab === 'faces'" @click="switchTab('faces')"><ScanFace :size="16" />{{ t("人物与宠物") }}</button><button role="tab" :aria-selected="tab === 'memories'" @click="switchTab('memories')"><MessageCircle :size="16" />{{ t("智能打标签") }}</button><button role="tab" :aria-selected="tab === 'organization'" @click="switchTab('organization')">{{ t("审核记录") }}</button></div><label v-if="tab !== 'organization'" class="queue-all"><input type="checkbox" v-model="all" @change="reset" />{{ t("含已处理") }}</label></div>
-        <div v-if="filterMedia" class="queue-filter"><span>{{ t("只看当前影像的人物与宠物") }}</span><button class="text-button" @click="filterMedia = null; reset()">{{ t("清除筛选") }}</button></div>
-        <p v-if="loading" class="muted" role="status">{{ t("正在读取待处理内容…") }}</p>
-        <template v-if="tab === 'faces'">
-          <div v-if="subjects.length" class="face-grid">
-            <article v-for="(face, index) in subjects" :key="face.key" class="review-face" :class="{ selected: selected?.id === face.media.id }">
-              <span class="subject-kind"><PawPrint v-if="face.pet" :size="15" /><ScanFace v-else :size="15" />{{ t(face.pet ? "识别到宠物" : "识别到人物") }}</span><div class="review-face-top"><button class="source-thumbnail" :aria-label="t('查看来源照片或视频')" @click="previewing = face"><img class="review-face-image" :src="face.thumbnail" :alt="t(face.pet ? '待确认的狗狗' : '待确认人脸 {n}', { n: index + 1 })" /></button><div><p class="muted">{{ localDate(face.media.timeline_day || face.media.taken_at_local || undefined) }}</p><strong>{{ t(face.ignored ? "已忽略" : face.child_id ? "已确认" : face.pet ? "这只宠物是谁？" : "这张脸是谁？") }}</strong><small v-if="face.auto_assigned">{{ t("已自动关联，可人工纠正") }}</small><small v-if="face.frame_seconds !== null">{{ t("视频 {seconds} 秒", { seconds: face.frame_seconds }) }}</small></div></div>
-              <button class="button small source-preview" @click="previewing = face">{{ t(face.media.media_type === "video" || face.frame_seconds != null ? "查看来源视频" : "查看来源照片") }}</button>
-              <div class="review-candidates" v-if="face.candidates.length"><button v-for="candidate in face.candidates" :key="candidate.child_id" class="candidate-choice" :class="{ chosen: choices[face.key] === String(candidate.child_id) }" :disabled="saving[face.key]" :aria-label="t(face.pet ? '选择推荐宠物 {name}' : '选择推荐人物 {name}', { name: candidate.name })" @click="choices[face.key] = String(candidate.child_id)"><img :src="candidate.reference_thumbnail" :alt="t('{name} 的参考样本', { name: candidate.name })" /><span>{{ t("可能是 {name}", { name: candidate.name }) }}<small>{{ t("相似度 {score}，供人工判断", { score: candidate.similarity.toFixed(2) }) }}</small></span><Check v-if="choices[face.key] === String(candidate.child_id)" :size="16" /></button></div>
-              <p v-if="face.pet" class="muted no-candidate">{{ face.appearance }}</p>
-              <p v-if="!face.pet && !face.candidates.length && !face.child_id && !face.ignored" class="muted no-candidate">{{ t("没有足够相似的样本，请选择人物。") }}</p>
-              <label class="face-person"><span>{{ t(face.pet ? "关联宠物" : "关联人物") }}</span><select v-model="choices[face.key]" :disabled="saving[face.key]" :aria-label="t(face.pet ? '为宠物 {n} 选择档案' : '为人脸 {n} 选择人物', { n: index + 1 })"><option value="">{{ t("待确认") }}</option><option v-for="person in (face.pet ? dogs : people)" :key="person.id" :value="String(person.id)">{{ person.name }}</option><option value="ignore">{{ t(face.pet ? "忽略" : "忽略这张脸") }}</option></select></label>
-              <div class="face-actions"><button class="button primary small" :disabled="saving[face.key] || (!face.auto_assigned && choices[face.key] === (face.ignored ? 'ignore' : String(face.child_id ?? '')))" @click="saveFace(face)">{{ t(face.pet ? "确认宠物" : "确认人物") }}</button><button class="button small" :disabled="saving[face.key] || face.ignored" @click="saveFace(face, true)">{{ t("忽略") }}</button></div>
-              <button class="face-context" @click="choose(face.media)">{{ t("智能打标签") }}<ArrowRight :size="14" /></button>
-            </article>
-          </div>
-          <div v-else-if="!loading" class="console-empty"><ScanFace :size="28" /><h2>{{ t("当前没有待确认的人物或宠物") }}</h2><p>{{ t("可分析下一批影像，或使用智能打标签整理标签。") }}</p><button class="button" @click="switchTab('memories')">{{ t("去智能打标签") }}</button></div>
-        </template>
-        <template v-else-if="tab === 'memories'"><div v-if="memories.length" class="memory-grid"><div v-for="media in memories" :key="media.id" class="memory-pick" :class="{ selected: selected?.id === media.id }"><MediaCard :media="media" thumbnail @open="choose(media)" /><button class="memory-pick-label" @click="choose(media)"><span>{{ media.title || localDate(media.timeline_day || media.taken_at_local || undefined) }}</span><small>{{ t(media.interview_status === 'completed' ? "已保存" : media.interview_status === 'draft' ? "继续完善标签" : "智能推荐标签") }}</small></button></div></div><div v-else-if="!loading" class="console-empty"><MessageCircle :size="28" /><h2>{{ t("当前回忆已处理完成") }}</h2><p>{{ t("可以勾选含已处理，继续查看和补充。") }}</p></div></template>
-        <OrganizationReview v-if="tab === 'organization'" @updated="revision++" />
-        <div v-if="tab !== 'organization'" class="queue-pagination"><button class="button small" :disabled="loading || !history.length" @click="previous">{{ t("上一页") }}</button><button class="button small" :disabled="loading || !nextCursor" @click="next">{{ t("下一页") }}</button></div>
-      </section>
-      <aside v-if="tab !== 'organization'" id="memory-workspace" class="memory-workspace" :aria-label="t('当前回忆')">
-        <template v-if="selected"><div class="console-preview"><MediaViewer :key="selected.id" :media="selected" /></div><MemoryInterview :media="selected" :revision="revision" @saved="saved" @review-faces="reviewFaces" @review-pets="reviewPets" /></template>
-        <div v-else class="workspace-empty"><MessageCircle :size="30" /><h2>{{ t("一起把记忆补完整") }}</h2><p>{{ t("选择一张脸或一份回忆，在这里确认人物、回答问题并保存标签。") }}</p></div>
-      </aside>
-    </div>
-    <MotionDialog :model-value="!!previewing" @update:model-value="(value: boolean) => { if (!value) previewing = undefined }" :title="t('识别来源')" width="900px" destroy-on-close>
-      <template v-if="previewing"><p>{{ localDate(previewing.media.timeline_day || undefined) }}<span v-if="previewing.frame_seconds != null"> · {{ t("视频 {seconds} 秒", { seconds: previewing.frame_seconds }) }}</span></p><MediaViewer :key="previewing.key" :media="previewing.media" :initial-seconds="previewing.frame_seconds ?? undefined" /></template>
-    </MotionDialog>
 
-  </div>
+    <div class="review-layout" @keydown="shortcut">
+      <aside class="review-queue" :aria-label="t('人脸队列')">
+        <div class="queue-heading">
+          <h2>{{ t("人脸队列") }}</h2>
+          <label class="queue-scope">
+            <input type="checkbox" :checked="scope === 'all'" :disabled="locked" @change="switchScope" />
+            {{ t("含已处理") }}
+          </label>
+        </div>
+        <div v-if="items.length" class="queue-faces">
+          <button v-for="(face, index) in items" :key="face.id" type="button" class="queue-face"
+            :aria-label="t('人脸 {n}', { n: index + 1 })" :aria-current="face.id === activeId ? 'true' : undefined"
+            :disabled="locked" @click="selectFace(face.id)">
+            <img :src="face.thumbnail" alt="" />
+            <Check v-if="face.child_id" class="queue-mark" :size="14" aria-hidden="true" />
+            <span v-else-if="face.ignored" class="queue-mark" aria-hidden="true">–</span>
+          </button>
+        </div>
+        <div v-if="history.length || queue?.next_cursor" class="queue-pages">
+          <button type="button" class="button" :aria-label="t('上一页')" :disabled="locked || !history.length" @click="page(-1)"><ArrowLeft :size="17" aria-hidden="true" /></button>
+          <span>{{ t("第 {n} 页", { n: history.length + 1 }) }}</span>
+          <button type="button" class="button" :aria-label="t('下一页')" :disabled="locked || !queue?.next_cursor" @click="page(1)"><ArrowRight :size="17" aria-hidden="true" /></button>
+        </div>
+      </aside>
+
+      <article ref="workspace" class="review-stage" tabindex="0" :aria-label="t('当前人脸')" :aria-busy="locked"
+        :aria-describedby="current ? 'face-review-shortcuts' : undefined">
+        <p v-if="loading && !current" class="review-message" role="status">{{ t("正在读取待处理内容…") }}</p>
+        <template v-if="current">
+          <header class="stage-heading">
+            <div>
+              <h2>{{ t("人脸 {n}", { n: activeIndex + 1 }) }} <small>/ {{ items.length }}</small></h2>
+              <p>{{ t(current.ignored ? "已忽略" : current.auto_assigned ? "自动关联" : current.child_id ? "已确认" : "待确认") }}</p>
+            </div>
+            <div class="item-navigation">
+              <button type="button" class="button" :aria-label="t('上一张人脸')" aria-keyshortcuts="ArrowLeft" :disabled="locked || activeIndex === 0" @click="selectFace(items[activeIndex - 1].id)"><ArrowLeft :size="18" aria-hidden="true" /></button>
+              <button type="button" class="button" :aria-label="t('下一张人脸')" aria-keyshortcuts="ArrowRight" :disabled="locked || activeIndex + 1 === items.length" @click="selectFace(items[activeIndex + 1].id)"><ArrowRight :size="18" aria-hidden="true" /></button>
+            </div>
+          </header>
+          <div class="face-comparison">
+            <div class="current-face">
+              <img :src="current.thumbnail" :alt="t('当前人脸')" />
+              <div class="source-details">
+                <span v-if="current.media.timeline_day || current.media.taken_at_local || current.frame_seconds != null">
+                  {{ localDate(current.media.timeline_day || current.media.taken_at_local || undefined) }}
+                  <span v-if="current.frame_seconds != null">{{ t("视频 {seconds} 秒", { seconds: current.frame_seconds }) }}</span>
+                </span>
+                <button type="button" class="button source-preview" @click="previewing = current"><Image :size="16" aria-hidden="true" />{{ t("查看来源影像") }}</button>
+              </div>
+            </div>
+            <section class="candidate-panel" :aria-label="t('候选人物')">
+              <h3>{{ t("候选人物") }}</h3>
+              <div v-if="current.candidates.length" class="candidate-grid">
+                <button v-for="(candidate, index) in current.candidates" :key="candidate.child_id" type="button" class="candidate-choice"
+                  :aria-pressed="choice === String(candidate.child_id)" :aria-keyshortcuts="String(index + 1)" :disabled="locked" @click="choice = String(candidate.child_id)">
+                  <img :src="candidate.reference_thumbnail" :alt="t('{name} 的参考样本', { name: candidate.name })" />
+                  <span><strong>{{ candidate.name }}</strong><kbd>{{ index + 1 }}</kbd></span>
+                  <small>{{ t("相似度 {score}", { score: candidate.similarity.toFixed(2) }) }}</small>
+                </button>
+              </div>
+              <p v-else-if="!current.child_id && !current.ignored">{{ t("没有足够相似的已确认样本，请手动选择。") }}</p>
+              <p v-else>{{ t("可以更改人物，或将这张脸恢复为待确认。") }}</p>
+            </section>
+          </div>
+
+          <section v-if="similar.length > 1" class="batch-panel">
+            <div class="batch-heading">
+              <button v-if="!batching" type="button" class="button" :disabled="locked" @click="startBatch">
+                <Layers :size="16" aria-hidden="true" />{{ t("核对 {n} 张相似人脸", { n: similar.length }) }}
+              </button>
+              <template v-else>
+                <h3>{{ t("本组选中 {n} / {total} 张", { n: batchIds.length, total: similar.length }) }}</h3>
+                <div>
+                  <button type="button" class="button" :disabled="locked" @click="batchIds = similar.map(face => face.id)">{{ t("选择本组") }}</button>
+                  <button type="button" class="button" :disabled="locked" @click="batching = false">{{ t("取消多选") }}</button>
+                </div>
+              </template>
+            </div>
+            <div v-if="batching" class="similar-faces">
+              <div v-for="face in similar" :key="face.id" class="similar-face">
+                <button type="button" class="similar-preview" :aria-label="t('查看人脸 {n} 的来源影像', { n: items.indexOf(face) + 1 })"
+                  @click="previewing = face"><img :src="face.thumbnail" alt="" /></button>
+                <label><input v-model="batchIds" type="checkbox" :value="face.id" :disabled="locked" />{{ t("人脸 {n}", { n: items.indexOf(face) + 1 }) }}</label>
+              </div>
+            </div>
+          </section>
+
+          <div class="review-actions">
+            <label class="person-field">
+              <span>{{ t("关联人物") }}</span>
+              <select v-model="choice" :disabled="locked">
+                <option value="">{{ t(!batching && (current.child_id || current.ignored) ? "恢复为待确认" : "选择人物") }}</option>
+                <option v-for="person in people" :key="person.id" :value="String(person.id)">{{ person.name }}</option>
+                <option v-if="!batching && current.ignored" value="ignore">{{ t("已忽略") }}</option>
+              </select>
+            </label>
+            <div class="review-buttons">
+              <button v-if="!batching" type="button" class="button" :disabled="locked || current.ignored" @click="save(true)">{{ t("忽略这张脸") }}</button>
+              <button type="button" class="button primary" aria-keyshortcuts="C" :disabled="!canConfirm" @click="save()">
+                <Check :size="17" aria-hidden="true" />
+                {{ saving ? t("正在保存…") : batching ? t("确认所选 {n} 张", { n: batchIds.length }) : choice ? t("确认人物") : (current.child_id || current.ignored) ? t("恢复为待确认") : t("确认人物") }}
+              </button>
+            </div>
+          </div>
+          <p id="face-review-shortcuts" class="shortcuts">
+            <span><kbd>←</kbd> <kbd>→</kbd> {{ t("切换人脸") }}</span>
+            <span><kbd>1–3</kbd> {{ t("选择候选") }}</span>
+            <span><kbd>C</kbd> {{ t("确认选择") }}</span>
+          </p>
+        </template>
+        <div v-else-if="!loading && !error" class="review-empty">
+          <ScanFace :size="30" aria-hidden="true" />
+          <h2>{{ t(scope === 'pending' ? "本页没有待确认人脸" : "没有可查看的人脸") }}</h2>
+          <p>{{ t("可以分析下一批影像，或查看其他页。") }}</p>
+        </div>
+        <p v-if="error" role="alert" class="notice">{{ error }}</p>
+        <p class="review-notice" role="status">{{ notice ? t(notice.text, notice.params) : "" }}</p>
+      </article>
+    </div>
+    <MotionDialog :model-value="!!previewing" :title="t('识别来源')" width="900px" destroy-on-close
+      @update:model-value="(value: boolean) => { if (!value) previewing = undefined }">
+      <MediaViewer v-if="previewing" :key="previewing.id" :media="previewing.media" :initial-seconds="previewing.frame_seconds ?? undefined" />
+    </MotionDialog>
+  </section>
 </template>
 
 <style scoped>
-.source-thumbnail { padding: 0; border: 0; background: none; cursor: pointer; flex-shrink: 0; line-height: 0; }
-.subject-kind { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--sage); }
-.face-console { max-width: 1480px; margin: 0 auto; display: grid; gap: 24px; }
-.console-heading { display: flex; justify-content: space-between; align-items: center; gap: 20px; }
-.console-heading h1 { font-size: 27px; margin: 8px 0; font-weight: var(--weight-heading); }
-.console-heading p { margin: 0; color: var(--muted); line-height: 1.6; }
-.console-summary { display: flex; flex-wrap: wrap; gap: 28px; align-items: center; padding: 20px 0; border-block: 1px solid var(--line); }
-.console-summary > div { display: grid; gap: 4px; }
-.console-summary strong { font-size: 26px; font-weight: var(--weight-medium); font-variant-numeric: tabular-nums; }
-.console-summary span, .scan-action small { font-size: 13px; color: var(--muted); }
-.console-summary .scan-action { margin-left: auto; gap: 8px; }
-.scan-progress { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
-.console-notice { color: var(--sage); margin: 0; }
-.console-layout { display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(350px, 1fr); gap: 28px; align-items: start; }
-.console-layout.organization { display: block; }
-.review-list, .memory-workspace { min-width: 0; }
-.queue-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding-bottom: 18px; }
-.queue-tabs { display: flex; flex-wrap: wrap; gap: 8px; }
-.queue-tabs button { display: flex; gap: 6px; align-items: center; padding: 10px 9px; min-height: 44px; border: 0; background: none; border-bottom: 2px solid transparent; font: inherit; cursor: pointer; color: var(--muted); }
-.queue-tabs button[aria-selected="true"] { border-color: var(--sage); color: var(--text); }
-.queue-all { display: flex; flex-direction: row; align-items: center; gap: 7px; min-height: 44px; font-size: 13px; }
-.queue-all input { width: auto; }
-.queue-filter { display: flex; gap: 12px; align-items: center; margin-bottom: 14px; font-size: 13px; }
-.face-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
-.review-face { min-width: 0; display: grid; align-content: start; gap: 14px; padding: 16px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
-.review-face.selected { border-color: var(--sage); }
-.review-face-top { display: flex; gap: 12px; align-items: center; }
-.review-face-image { width: 64px; height: 76px; object-fit: cover; border-radius: 8px; }
-.review-face-top p { margin: 0 0 6px; font-size: 12px; }
-.review-face-top small { display: block; margin-top: 4px; }
-.review-candidates { display: grid; gap: 8px; }
-.candidate-choice { display: flex; align-items: center; gap: 8px; width: 100%; text-align: start; background: var(--surface-soft); border: 1px solid transparent; border-radius: 8px; padding: 8px; color: var(--text); cursor: pointer; }
-.candidate-choice.chosen { border-color: var(--sage); }
-.candidate-choice img { width: 34px; height: 42px; border-radius: 5px; object-fit: cover; }
-.candidate-choice > span { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
-.candidate-choice small { display: block; font-size: 12px; color: var(--muted); margin-top: 4px; }
-.face-person { display: grid; gap: 7px; font-size: 13px; }
-.face-person select { width: 100%; min-height: 44px; }
-.face-actions { display: flex; gap: 8px; }
-.face-actions .primary { flex: 1; }
-.face-context { display: flex; align-items: center; justify-content: space-between; min-height: 44px; gap: 8px; padding: 5px 0 0; border: 0; border-top: 1px solid var(--line); background: none; font: inherit; font-size: 12px; color: var(--muted); cursor: pointer; }
-.no-candidate { font-size: 13px; margin: 0; line-height: 1.5; }
-.memory-workspace { position: sticky; top: 20px; max-height: calc(100dvh - 40px); overflow-y: auto; overscroll-behavior: contain; padding: 20px; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; scroll-margin-top: 20px; }
-.console-preview { margin: -20px -20px 24px; overflow: hidden; border-radius: 13px 13px 0 0; }
-.console-preview :deep(.media-viewer-shell:not(.expanded)) { height: 280px; min-height: 0; }
-.console-preview :deep(.viewer-toolbar) { padding: 8px 12px; }
-.memory-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
-.memory-pick { min-width: 0; border: 1px solid transparent; border-radius: 12px; overflow: hidden; }
-.memory-pick.selected { border-color: var(--sage); }
-.memory-pick-label { display: grid; gap: 5px; width: 100%; min-height: 60px; padding: 10px; background: var(--surface); border: 0; color: var(--text); text-align: start; cursor: pointer; }
-.memory-pick-label span { overflow-wrap: anywhere; }
-.memory-pick-label small { color: var(--muted); }
-.console-empty, .workspace-empty { display: grid; justify-items: start; align-content: start; gap: 16px; padding: 28px 12px; color: var(--muted); }
-.console-empty h2, .workspace-empty h2 { font-size: 18px; margin: 0; color: var(--text); }
-.console-empty p, .workspace-empty p { margin: 0; line-height: 1.7; }
-.queue-pagination { display: flex; justify-content: space-between; margin-top: 20px; }
-.face-console button { min-height: 44px; }
-@media (max-width: 1250px) { .face-grid { grid-template-columns: 1fr; } .console-layout { grid-template-columns: minmax(0, 1fr) minmax(340px, 1.1fr); gap: 20px; } }
-@media (max-width: 1000px) { .console-layout { grid-template-columns: 1fr; } .face-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .console-summary { gap: 18px; flex-wrap: wrap; } .console-summary .scan-action { margin-left: 0; } .memory-workspace { position: static; max-height: none; overflow: visible; } }
-@media (max-width: 520px) { .console-heading { align-items: flex-start; } .console-heading h1 { font-size: 23px; } .console-refresh { min-width: 44px; flex-shrink: 0; padding-inline: 12px; } .console-refresh span { display: none; } .console-summary { justify-content: space-between; gap: 16px 10px; } .console-summary strong { font-size: 23px; } .console-summary span { font-size: 12px; } .console-summary .scan-action { width: 100%; } .face-grid { grid-template-columns: 1fr; } .memory-workspace { padding: 16px; } .console-preview { margin: -16px -16px 20px; } .queue-tabs { gap: 2px; } .queue-tabs button { padding-inline: 5px; } }
+.face-workbench { display: grid; gap: 16px; }
+.face-toolbar, .toolbar-actions, .queue-counts, .queue-heading, .queue-pages, .stage-heading,
+.item-navigation, .batch-heading, .batch-heading > div, .review-buttons, .scan-progress, .shortcuts {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.face-toolbar { justify-content: space-between; gap: 12px; }
+.queue-counts { gap: 18px; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.queue-counts strong { color: var(--text); font-size: 24px; margin-inline-end: 3px; }
+.face-workbench .button { min-height: 44px; }
+.review-layout { display: grid; grid-template-columns: clamp(215px, 25%, 300px) minmax(0, 1fr); background: var(--surface); border: 1px solid var(--line); border-radius: 16px; }
+.review-queue { padding: 16px; border-inline-end: 1px solid var(--line); }
+.queue-heading, .stage-heading, .queue-pages, .batch-heading { justify-content: space-between; }
+.queue-heading h2, .stage-heading h2, .candidate-panel h3, .batch-heading h3, .review-empty h2 { margin: 0; font-weight: var(--weight-heading); }
+.queue-heading h2, .candidate-panel h3, .batch-heading h3 { font-size: 14px; }
+.queue-scope { display: inline-flex; flex-direction: row; align-items: center; gap: 5px; min-height: 44px; margin: 0; color: var(--muted); font-size: 13px; cursor: pointer; }
+.queue-scope input, .similar-face input { width: 16px; height: 16px; accent-color: var(--sage); }
+.queue-faces { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.queue-face, .similar-preview { position: relative; display: grid; width: 100%; aspect-ratio: 1; min-height: 44px; padding: 2px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-soft); cursor: pointer; }
+.queue-face[aria-current] { border: 2px solid var(--sage); box-shadow: inset 0 0 0 1px var(--sage-light); }
+.queue-face img, .similar-preview img { position: absolute; inset: 3px; height: calc(100% - 6px); width: calc(100% - 6px); object-fit: cover; border-radius: 5px; }
+.queue-mark { position: absolute; bottom: 1px; right: 1px; min-width: 17px; min-height: 17px; padding: 2px; color: var(--text); background: var(--surface); border-radius: 6px; text-align: center; }
+.queue-pages { margin-top: 14px; font-size: 13px; color: var(--muted); }
+.queue-pages .button, .item-navigation .button { width: 44px; padding: 0; }
+.review-stage { display: grid; align-content: start; gap: 16px; padding: clamp(14px, 2.2vw, 26px); min-width: 0; border-radius: 0 16px 16px 0; }
+.review-stage:focus-visible { outline: 2px solid var(--sage); outline-offset: -2px; }
+.stage-heading h2 { font-size: 21px; font-variant-numeric: tabular-nums; }
+.stage-heading small, .stage-heading p { color: var(--muted); font-size: 13px; margin: 3px 0 0; }
+.face-comparison { display: grid; grid-template-columns: minmax(126px, .65fr) minmax(0, 1.6fr); align-items: start; gap: 16px; }
+.current-face { display: grid; gap: 8px; }
+.current-face > img { display: block; width: 100%; max-height: 220px; aspect-ratio: 1; object-fit: contain; background: var(--surface-soft); border-radius: 12px; }
+.source-details { display: grid; justify-items: start; gap: 6px; color: var(--muted); font-size: 12px; }
+.source-details > span { display: flex; flex-wrap: wrap; gap: 6px; }
+.source-preview { max-width: 100%; padding-inline: 9px; text-align: start; }
+.source-preview svg { flex-shrink: 0; }
+.candidate-panel { display: grid; gap: 8px; min-width: 0; }
+.candidate-panel p { margin: 0; color: var(--muted); line-height: 1.55; }
+.candidate-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.candidate-choice { display: grid; min-width: 0; gap: 5px; padding: 5px; text-align: start; color: var(--text); border: 1px solid var(--line); border-radius: 10px; background: var(--surface-soft); cursor: pointer; }
+.candidate-choice[aria-pressed="true"] { border-color: var(--sage); box-shadow: inset 0 0 0 1px var(--sage); background: var(--sage-light); }
+.candidate-choice img { width: 100%; min-width: 0; max-height: 158px; aspect-ratio: 1; object-fit: cover; border-radius: 6px; }
+.candidate-choice > span { display: flex; align-items: baseline; justify-content: space-between; gap: 3px; overflow-wrap: anywhere; }
+.candidate-choice strong { min-width: 0; font-size: 13px; }
+.candidate-choice small { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.batch-panel { border-top: 1px solid var(--line); padding-top: 12px; }
+.similar-faces { display: grid; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 8px; margin-top: 10px; }
+.similar-face { max-width: 96px; min-width: 0; }
+.similar-face:has(input:checked) .similar-preview { border-color: var(--sage); box-shadow: inset 0 0 0 1px var(--sage); }
+.similar-face label { display: flex; flex-direction: row; align-items: center; justify-content: center; gap: 4px; min-height: 44px; margin: 0; font-size: 12px; cursor: pointer; }
+.similar-face input { margin: 0; flex-shrink: 0; }
+.review-actions { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 10px; padding-top: 12px; border-top: 1px solid var(--line); }
+.person-field { display: grid; gap: 5px; flex: 1 1 170px; min-width: 0; margin: 0; font-size: 13px; }
+.person-field select { width: 100%; min-height: 44px; }
+.review-buttons { justify-content: end; }
+.shortcuts { margin: 0; gap: 12px; font-size: 12px; color: var(--muted); }
+kbd { border: 1px solid var(--line); border-radius: 4px; padding: 0 3px; font-size: 11px; color: var(--muted); background: var(--surface); white-space: nowrap; }
+.review-notice, .review-message, .face-workbench .notice { margin: 0; }
+.review-notice, .review-message { color: var(--sage); }
+.review-notice:empty { display: none; }
+.review-empty { display: grid; justify-items: center; align-content: center; gap: 10px; min-height: 230px; text-align: center; color: var(--muted); }
+.review-empty h2 { color: var(--text); font-size: 18px; }
+.review-empty p { margin: 0; }
+@media (max-width: 980px) {
+  .review-layout { grid-template-columns: 1fr; }
+  .review-queue { border-inline-end: 0; border-bottom: 1px solid var(--line); padding: 12px; }
+  .queue-faces { grid-template-columns: repeat(6, minmax(0, 56px)); }
+  .review-stage { border-radius: 0 0 16px 16px; }
+}
+@media (max-width: 560px) {
+  .face-comparison { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .current-face { grid-template-columns: minmax(0, 120px) minmax(0, 1fr); align-items: center; }
+  .review-buttons { flex: 1 1 100%; }
+  .review-buttons .button { flex: 1 1 auto; }
+  .shortcuts { display: none; }
+}
 </style>
