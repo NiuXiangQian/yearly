@@ -84,6 +84,11 @@ struct UploadResource: Codable, Equatable {
          "file_size": size, "sha256": sha256, "crc64": crc64]
     }
 }
+struct UploadPermissions: Codable, Equatable {
+    var analysisAllowed = true
+    var adminsOnly = false
+}
+
 struct UploadItem: Codable, Identifiable {
     var id = UUID()
     let assetIdentifier: String
@@ -103,6 +108,7 @@ struct UploadItem: Codable, Identifiable {
     var childIDs: [Int] = []
     var batchName = ""
     var archiveDate: String?
+    var permissions: UploadPermissions?
     var confirmed = false
     var requestStarted = false
     var mediaID: Int?
@@ -161,6 +167,10 @@ struct UploadItem: Codable, Identifiable {
         json["child_ids"] = childIDs
         json["batch_name"] = batchName
         json["timeline_date"] = archiveDate as Any? ?? NSNull()
+        if let permissions {
+            json["share_allowed"] = !permissions.adminsOnly
+            json["analysis_allowed"] = permissions.analysisAllowed
+        }
         return try JSONSerialization.data(withJSONObject: json, options: [.sortedKeys])
     }
 }
@@ -340,7 +350,7 @@ enum PhotoResourcePolicy {
 }
 
 @MainActor protocol UploadService {
-    func create(body: Data, key: UUID) async throws -> UploadCreation
+    func create(body: Data, key: UUID, withPermissions: Bool) async throws -> UploadCreation
     func status(_ task: RemoteUpload) async throws -> RemoteStatus
     func sign(_ task: RemoteUpload, number: Int) async throws -> URL
     func put(_ data: Data, to url: URL) async throws
@@ -366,7 +376,7 @@ enum PhotoResourcePolicy {
         let body = try JSONSerialization.data(withJSONObject: [
             "purpose": "avatar", "media_type": "photo", "files": [resource.specification],
         ])
-        let result = try await retry { try await service.create(body: body, key: key) }
+        let result = try await retry { try await service.create(body: body, key: key, withPermissions: false) }
         guard result.media_id > 0 else { throw UploadFailure(message: "未获得有效的头像记录。") }
         if result.duplicate == true && result.tasks.isEmpty {
             progress(1)

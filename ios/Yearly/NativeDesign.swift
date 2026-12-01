@@ -51,6 +51,19 @@ struct NativeAppearanceOverride: UIViewRepresentable {
     }
 }
 
+struct UploadPermissionControls: View {
+    @Binding var permissions: UploadPermissions
+
+    var body: some View {
+        Toggle("允许分析", isOn: $permissions.analysisAllowed)
+            .accessibilityIdentifier("upload-allow-analysis")
+        Toggle("仅管理员可见", isOn: $permissions.adminsOnly)
+            .accessibilityIdentifier("upload-admins-only")
+    }
+
+    static let explanation = "分析用于智能搜索、人脸和宠物识别等功能。仅管理员可见的影像也不会出现在分享链接里。"
+}
+
 enum NativeTheme {
     static let accent = Color(UIColor { $0.userInterfaceStyle == .dark
         ? UIColor(red: 0.65, green: 0.80, blue: 0.94, alpha: 1)

@@ -286,16 +286,20 @@ import Photos
         guard let item = items.first(where: { $0.id == id }), let resource = item.resources.first else { return nil }
         return try? store?.file(resource, itemID: id)
     }
-    func confirm(ids: Set<UUID>, childIDs: [Int], batchName: String, archiveDate: String?) {
+    func confirm(ids: Set<UUID>, childIDs: [Int], batchName: String, archiveDate: String?, permissions: UploadPermissions) {
         guard session?.canEdit == true else { return }
         let batchName = batchName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard batchName.unicodeScalars.count <= 255 else { error = "批次名称最多 255 个字符，请缩短后上传。"; return }
+        let requestedPermissions = permissions == UploadPermissions() ? nil : permissions
         beginBatchIfNeeded()
         var skipped: [UUID] = []
         for index in items.indices where ids.contains(items[index].id) && items[index].phase == .ready && items[index].ownerID == session?.account?.id && items[index].site == site?.url.absoluteString {
             uploadGroup.insert(items[index].id)
             if !items[index].requestStarted,
-               let original = items.first(where: { $0.id != items[index].id && $0.confirmed && !$0.isTerminal && $0.sameOriginals(as: items[index]) }) {
+               let original = items.first(where: {
+                   $0.id != items[index].id && $0.confirmed && !$0.isTerminal &&
+                   $0.permissions == requestedPermissions && $0.sameOriginals(as: items[index])
+               }) {
                 items[index].skipDuplicate(of: original.id)
                 skipped.append(items[index].id)
                 continue
@@ -304,6 +308,7 @@ import Photos
                 items[index].childIDs = childIDs.sorted()
                 items[index].batchName = batchName
                 items[index].archiveDate = archiveDate ?? items[index].albumArchiveDay()
+                items[index].permissions = requestedPermissions
             }
             items[index].confirmed = true
             items[index].phase = .queued
@@ -718,7 +723,8 @@ import Photos
             items[index].requestStarted = true
             let body = try items[index].body()
             try persist() // The UUID and exact payload must survive a lost create response.
-            let creation = try await MultipartUploader.retry { try await service.create(body: body, key: id) }
+            let withPermissions = items[index].permissions != nil
+            let creation = try await MultipartUploader.retry { try await service.create(body: body, key: id, withPermissions: withPermissions) }
             if creation.duplicate != true {
                 guard creation.tasks.count == items[index].resources.count else { throw UploadFailure(message: "服务端返回的资源任务不完整。") }
                 for r in items[index].resources.indices {
@@ -756,7 +762,13 @@ import Photos
         if items[index].phase != .cancelled || items[index].canRestoreSelection {
             items[index].retainsCancelledSelection = nil
             items[index].phase = items[index].duplicate ? .skipped : .complete
-            items[index].message = items[index].duplicate ? "相同原件已上传，本次已跳过。" : "全部资源已通过服务端校验，可返回时间线查看。"
+            if items[index].duplicate {
+                items[index].message = "相同原件已上传，本次已跳过。"
+            } else if items[index].permissions?.adminsOnly == true {
+                items[index].message = "全部资源已通过服务端校验，仅管理员可在时间线查看。"
+            } else {
+                items[index].message = "全部资源已通过服务端校验，可返回时间线查看。"
+            }
         }
         try persist()
         try? store.removeFiles(id)

@@ -205,8 +205,13 @@ final class UploadRedirectPolicy: NSObject, URLSessionTaskDelegate {
     func profiles() async throws -> [UploadProfile] {
         try JSONDecoder().decode([UploadProfile].self, from: await request("/children"))
     }
-    func create(body: Data, key: UUID) async throws -> UploadCreation {
-        try JSONDecoder().decode(UploadCreation.self, from: await request("/uploads", body: body, key: key))
+    func create(body: Data, key: UUID, withPermissions: Bool = false) async throws -> UploadCreation {
+        let path = withPermissions ? "/uploads/with-permissions" : "/uploads"
+        do {
+            return try JSONDecoder().decode(UploadCreation.self, from: await request(path, body: body, key: key))
+        } catch let error as UploadHTTPError where withPermissions && [404, 405].contains(error.status) {
+            throw UploadFailure(message: "当前站点尚不支持上传权限。站点更新后可重试，原件和权限设置已保留。")
+        }
     }
     func status(_ task: RemoteUpload) async throws -> RemoteStatus {
         try JSONDecoder().decode(RemoteStatus.self, from: await request("/uploads/\(task.id)"))

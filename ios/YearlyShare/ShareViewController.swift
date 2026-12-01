@@ -41,6 +41,7 @@ struct ShareUploadView: View {
     @State private var message = ""
     @State private var useArchiveDate = false
     @State private var archiveDate = Date()
+    @State private var permissions = UploadPermissions()
 
     init(providers: [NSItemProvider], close: @escaping () -> Void) {
         self.providers = providers
@@ -117,6 +118,14 @@ struct ShareUploadView: View {
                         Toggle("指定归档日期", isOn: $useArchiveDate)
                         if useArchiveDate { DatePicker("归档日期", selection: $archiveDate, displayedComponents: .date) }
                     } footer: { Text("未指定时优先采用图片拍摄日期；没有拍摄日期则按上传日期归档。") }
+                    .disabled(queue.running || loading)
+                    Section {
+                        UploadPermissionControls(permissions: $permissions)
+                    } header: {
+                        Text("上传权限")
+                    } footer: {
+                        Text(UploadPermissionControls.explanation)
+                    }
                     .disabled(queue.running || loading)
                 }
                 if done { Section { Label("上传完成", systemImage: "checkmark.circle.fill").foregroundStyle(.green) } }
@@ -256,6 +265,6 @@ struct ShareUploadView: View {
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.dateFormat = "yyyy-MM-dd"
         queue.confirm(ids: Set(ready.map(\.id)), childIDs: children.sorted(), batchName: "",
-                      archiveDate: useArchiveDate ? formatter.string(from: archiveDate) : nil)
+                      archiveDate: useArchiveDate ? formatter.string(from: archiveDate) : nil, permissions: permissions)
     }
 }

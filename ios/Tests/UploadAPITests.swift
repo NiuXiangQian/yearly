@@ -7,6 +7,7 @@ private final class MockHTTP: URLProtocol {
     static var role = "member"
     static var authenticated = true
     static var invalidUpload = false
+    static var permissionRouteAvailable = true
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
@@ -26,6 +27,9 @@ private final class MockHTTP: URLProtocol {
                 status = 422
                 body = #"{"detail":[{"type":"string_too_long","loc":["body","batch_name"],"ctx":{"max_length":255},"input":"private-input-must-not-appear"}]}"#
             } else { body = "{\"media_id\":42,\"duplicate\":true,\"tasks\":[]}" }
+        case "/yearly/api/uploads/with-permissions":
+            status = Self.permissionRouteAvailable ? 200 : 405
+            body = "{\"media_id\":43,\"tasks\":[] }"
         case "/expired-part": status = 403
         case "/yearly/api/uploads/test-task/sign":
             let server = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.contains {
@@ -73,6 +77,18 @@ private final class MockHTTP: URLProtocol {
         precondition(create.value(forHTTPHeaderField: "Origin") == "https://yearly.invalid")
         precondition(create.value(forHTTPHeaderField: "X-CSRF-Token") == "synthetic-csrf")
         precondition(create.value(forHTTPHeaderField: "Idempotency-Key") == key.uuidString.lowercased())
+        let restrictedBody = Data(#"{"share_allowed":false,"analysis_allowed":false}"#.utf8)
+        let restricted = try await api.create(body: restrictedBody, key: key, withPermissions: true)
+        precondition(restricted.media_id == 43 && MockHTTP.captured().last?.httpBody == restrictedBody)
+        MockHTTP.reset()
+        MockHTTP.permissionRouteAvailable = false
+        do {
+            _ = try await api.create(body: restrictedBody, key: key, withPermissions: true)
+            fatalError("a restricted upload must fail if the route is unavailable")
+        } catch is UploadFailure {
+            precondition(MockHTTP.captured().map { $0.url!.path } == ["/yearly/api/auth/me", "/yearly/api/uploads/with-permissions"])
+        }
+        MockHTTP.permissionRouteAvailable = true
         let payload = Data("synthetic-original".utf8)
         MockHTTP.invalidUpload = true
         do { _ = try await api.create(body: Data("{}".utf8), key: UUID()); fatalError("invalid upload accepted") }

@@ -18,6 +18,7 @@ struct NativeUploadView: View {
     @State private var batchName = ""
     @State private var useArchiveDate = false
     @State private var archiveDate = Date()
+    @State private var permissions = UploadPermissions()
     @State private var showPicker = false
     @State private var addingCount = 0
     @State private var excluded: Set<UUID> = []
@@ -52,6 +53,8 @@ struct NativeUploadView: View {
         }
         let title = batchName.trimmingCharacters(in: .whitespacesAndNewlines)
         if !title.isEmpty { details.append(title) }
+        if !permissions.analysisAllowed { details.insert("禁止分析", at: 0) }
+        if permissions.adminsOnly { details.insert("仅管理员可见", at: 0) }
         return details.joined(separator: " · ")
     }
     private var items: [UploadItem] { queue.items(for: session) }
@@ -85,16 +88,19 @@ struct NativeUploadView: View {
     private var batchResult: (title: String, detail: String, ids: [Int], success: Bool)? {
         let group = items.filter { queue.uploadGroup.contains($0.id) }
         guard !group.isEmpty, group.allSatisfy({ $0.isTerminal || $0.phase == .failed }) else { return nil }
-        let ids = group.filter { $0.phase == .complete }.compactMap(\.mediaID)
+        let completed = group.filter { $0.phase == .complete }
+        let administratorsOnly = completed.filter { $0.permissions?.adminsOnly == true }.count
+        let ids = completed.filter { account?.role == "admin" || $0.permissions?.adminsOnly != true }.compactMap(\.mediaID)
         let failures = group.filter { $0.phase == .failed }.count
         let skipped = group.filter { $0.phase == .skipped }.count
         let cancelled = group.filter { $0.phase == .cancelled }.count
         let title: String
         if failures > 0 { title = "上传结束，\(failures) 项失败" }
-        else if !ids.isEmpty { title = "上传完成" }
+        else if !completed.isEmpty { title = "上传完成" }
         else if skipped > 0 { title = "本批已处理" }
         else { title = "本批已取消" }
-        var detail = ["\(ids.count) 项上传成功"]
+        var detail = ["\(completed.count) 项上传成功"]
+        if administratorsOnly > 0 { detail.append("\(administratorsOnly) 项仅管理员可见") }
         if skipped > 0 { detail.append("\(skipped) 项重复已跳过") }
         if cancelled > 0 { detail.append("\(cancelled) 项已取消") }
         return (title, detail.joined(separator: " · "), ids, failures == 0 && cancelled == 0)
@@ -464,6 +470,14 @@ struct NativeUploadView: View {
                 }
                 .listRowBackground(NativeTheme.surface)
                 Section {
+                    UploadPermissionControls(permissions: $permissions)
+                } header: {
+                    Text("上传权限")
+                } footer: {
+                    Text(UploadPermissionControls.explanation)
+                }
+                .listRowBackground(NativeTheme.surface)
+                Section {
                     NativeProfilePickerLink(title: "关联人物与宠物", session: session, profiles: profiles,
                         selection: Binding(get: { children }, set: {
                             selectPeople($0)
@@ -597,6 +611,12 @@ struct NativeUploadView: View {
             if let day = item.albumArchiveDay() {
                 Text("相册日期：\(day)").font(.caption).foregroundStyle(.secondary)
             }
+            if item.permissions?.adminsOnly == true {
+                Label("仅管理员可见", systemImage: "lock").font(.caption).foregroundStyle(.secondary)
+            }
+            if item.permissions?.analysisAllowed == false {
+                Text("禁止分析").font(.caption).foregroundStyle(.secondary)
+            }
             if !item.warning.isEmpty { Text(item.warning).font(.caption).foregroundStyle(.orange) }
             if let progress {
                 if let fraction = progress.fraction { ProgressView(value: fraction) }
@@ -621,7 +641,7 @@ struct NativeUploadView: View {
                 }
             } else if !item.isTerminal {
                 if item.phase == .ready && item.requestStarted {
-                    Text("再次上传时沿用原归档设置和已传分片。")
+                    Text("再次上传时沿用原归档设置、权限和已传分片。")
                         .font(.caption).foregroundStyle(NativeTheme.secondaryText)
                 }
                 uploadActionLayout {
@@ -804,7 +824,7 @@ struct NativeUploadView: View {
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd"
         queue.confirm(ids: ids, childIDs: Array(children), batchName: batchName,
-                      archiveDate: useArchiveDate ? formatter.string(from: archiveDate) : nil)
+                      archiveDate: useArchiveDate ? formatter.string(from: archiveDate) : nil, permissions: permissions)
     }
 
     private func selectPeople(_ ids: Set<Int>) {

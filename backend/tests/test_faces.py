@@ -67,6 +67,41 @@ def test_faces_are_admin_only_before_analysis(context, detector, role):
     assert detector == []
 
 
+def test_analysis_opt_out_keeps_regular_browsing_but_skips_ai(context, detector, monkeypatch):
+    from app import ai_search
+
+    allowed = image_media(context, share_allowed=False)
+    excluded = image_media(context, analysis_allowed=False)
+    client = context.client
+    assert client.get("/api/ai-search/status").json()["total"] == 1
+    assert client.get("/api/faces/review").json()["unanalysed_media"] == 1
+    assert [item["id"] for item in client.get("/api/memory-interviews").json()["items"]] == [allowed]
+    for path, body in [
+        (f"/api/faces/media/{excluded}/analyze", {}),
+        (f"/api/pets/media/{excluded}/analyze", {}),
+        (f"/api/curation/media/{excluded}/quality", {}),
+        (f"/api/memory-interviews/{excluded}/prepare", {}),
+        (f"/api/memory-interviews/{excluded}/reply", {"answer": "合成影像"}),
+    ]:
+        response = client.post(path, json=body)
+        assert response.status_code == 403, (path, response.text)
+    assert detector == []
+    indexed = []
+
+    def fake_analysis(db, storage, media, file):
+        indexed.append(media.id)
+        return "合成影像", [1.0], []
+
+    monkeypatch.setattr(ai_search, "analyze_media", fake_analysis)
+    with context.db() as db:
+        assert ai_search.index_one(db, context.storage, refresh_context=False)
+        assert not ai_search.index_one(db, context.storage, refresh_context=False)
+    assert indexed == [allowed]
+    act(context, "member")
+    assert client.get(f"/api/media/{excluded}").status_code == 200
+    assert client.get(f"/api/media/{allowed}").status_code == 404
+
+
 def test_detection_cache_empty_and_legacy_contract(context, detector, monkeypatch):
     mid = image_media(context)
     legacy = context.client.get(f"/api/media/{mid}").json()

@@ -21,6 +21,7 @@ from .models import MediaChild
 from .storage import get_storage, get_transfer_storage, verify_object
 from .config import settings
 from .media_transfer import DISK_RESERVE, transfer_url, upload_directory, verify_transfer
+from .visibility import visible_query
 
 router = APIRouter(prefix="/api/uploads", tags=["uploads"])
 UPLOAD_PARTS_PATH = "/api/upload-parts"
@@ -71,6 +72,7 @@ def owned_task(db, tid, user):
 
 
 @router.post("")
+@router.post("/with-permissions")
 def create_upload(
     data: UploadIn,
     idempotency_key: str | None = Header(default=None, max_length=36),
@@ -79,6 +81,8 @@ def create_upload(
     storage=Depends(get_storage),
 ):
     cfg = settings()
+    permission_fields = {"share_allowed", "analysis_allowed"}
+    permissions = data.model_dump(include=permission_fields, exclude_none=True)
     # All upload creators share a short DB-only critical section. A per-owner lock
     # cannot prevent two family members reserving the same originals concurrently.
     # Use an existing stable row; no MySQL-8 feature or schema migration is needed.
@@ -92,9 +96,10 @@ def create_upload(
             key = str(UUID(idempotency_key))
         except ValueError:
             raise HTTPException(422, "Idempotency-Key 必须为 UUID")
+        # Omitted permissions retain the fingerprint of uploads already queued before these fields existed.
         fingerprint = hashlib.sha256(
             json.dumps(
-                data.model_dump(mode="json"),
+                {**data.model_dump(mode="json", exclude=permission_fields), **permissions},
                 sort_keys=True,
                 separators=(",", ":"),
                 ensure_ascii=False,
@@ -112,7 +117,7 @@ def create_upload(
         )
         if previous:
             if previous.raw_metadata["_upload_receipt"]["fingerprint"] != fingerprint:
-                raise HTTPException(409, "同一上传请求不能更换文件或归档信息")
+                raise HTTPException(409, "同一上传请求不能更换文件、归档信息或权限")
             media = db.scalar(select(Media).where(Media.id == previous.media_id).with_for_update())
             if media.status not in ("uploading", "active"):
                 raise HTTPException(409, "原上传媒体已不可用")
@@ -199,7 +204,9 @@ def create_upload(
             != signature
         ):
             continue
-        if existing.batch_hidden and user.role != "admin":
+        if user.role != "admin" and db.scalar(visible_query(
+            select(Media.id).where(Media.id == existing.id), Media, user,
+        ).with_for_update()) is None:
             raise HTTPException(409, "相同原件已有记录，无法重复创建")
         if existing.status == "uploading":
             tasks = db.scalars(select(UploadTask).where(
@@ -212,6 +219,8 @@ def create_upload(
             continue
         if any(f.upload_status != "complete" for f in existing_files if f.file_role != "preview"):
             continue
+        if any(getattr(existing, name) != value for name, value in permissions.items()):
+            raise HTTPException(409, "相同原件已上传，所选权限与已有记录不同")
         if not can_edit(user, existing):
             return {
                 "media_id": existing.id,
@@ -237,8 +246,8 @@ def create_upload(
             "duplicate": True,
             "notice": notice,
         }
-    fields = data.model_dump(exclude={"files", "metadata", "child_ids", "time_source"})
-    media = Media(**fields, owner_id=user.id, original_time_source=data.time_source)
+    fields = data.model_dump(exclude={"files", "metadata", "child_ids", "time_source"} | permission_fields)
+    media = Media(**fields, **permissions, owner_id=user.id, original_time_source=data.time_source)
     apply_time(media)
     db.add(media)
     db.flush()

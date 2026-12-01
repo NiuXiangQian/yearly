@@ -20,7 +20,7 @@ from .config import settings
 from .db import get_db
 from .models import MediaFaceIndex, Media, MediaFile, MediaChild, MediaCuration, CurationBatch, DisplayPreview, VideoPreview
 from .security import admin
-from .services import pin_manual_people, media_data, set_children, validate_children
+from .services import pin_manual_people, media_data, require_analysis_allowed, set_children, validate_children
 from .storage import get_storage
 
 router = APIRouter(prefix="/api/curation", tags=["影像整理"])
@@ -218,6 +218,7 @@ def sampled_images(db, storage, media, file):
 @router.post("/media/{mid}/quality")
 def quality(mid: int, db=Depends(get_db), user=Depends(admin), storage=Depends(get_storage)):
     media = active(db, mid)
+    require_analysis_allowed(media)
     file = db.scalar(select(MediaFile).where(MediaFile.media_id == mid, MediaFile.file_role == "original", MediaFile.upload_status == "complete"))
     if file is None: raise HTTPException(409, "请等待上传完成")
     fingerprint = hashlib.sha256(json.dumps([file.sha256, media.media_type, settings().ai_quality_model, QUALITY_VERSION]).encode()).hexdigest()

@@ -21,7 +21,7 @@ from .video_faces import detect_video_faces, overlap, similarity, VIDEO_FACE_SIM
 from .config import settings
 from .models import Child, DisplayPreview, Media, MediaChild, MediaFace, MediaFaceIndex, MediaFile, VideoPreview, MediaInterview, OrganizationReview
 from .security import admin
-from .services import sync_review_albums, media_data
+from .services import sync_review_albums, media_data, require_analysis_allowed
 from .storage import get_storage
 from .visibility import visible_row
 
@@ -197,7 +197,7 @@ def unanalysed_media():
         .outerjoin(DisplayPreview, DisplayPreview.sha256 == MediaFile.sha256)
         .outerjoin(VideoPreview, VideoPreview.sha256 == MediaFile.sha256)
         .outerjoin(MediaFaceIndex, MediaFaceIndex.media_id == Media.id)
-        .where(Media.status == "active", Media.purpose == "memory",
+        .where(Media.status == "active", Media.purpose == "memory", Media.analysis_allowed.is_(True),
             MediaFile.file_role == "original", MediaFile.upload_status == "complete", MediaFaceIndex.media_id.is_(None),
             or_((Media.media_type == "video") & (VideoPreview.status == "ready"),
                 Media.media_type.in_(["photo", "live_photo"]) & (DisplayPreview.status == "ready"))))
@@ -256,7 +256,7 @@ def review_queue(scope: Literal["pending", "all"] = "pending", before: int | Non
             else:
                 anchors.append((face, child_id, {face.media_id}))
                 item["review_group_id"] = face.id
-    todo = select(Media.id).outerjoin(MediaInterview).where(Media.status == "active", Media.purpose == "memory",
+    todo = select(Media.id).outerjoin(MediaInterview).where(Media.status == "active", Media.purpose == "memory", Media.analysis_allowed.is_(True),
         or_(MediaInterview.media_id.is_(None), MediaInterview.status == "draft"))
     return dict(**availability(), items=[dict(**item, media=media_data(media[face.media_id])) for item, face in zip(items, rows, strict=True)],
         auto_link_enabled=settings().face_auto_link_enabled,
@@ -556,6 +556,7 @@ def get_faces(mid: int, db=Depends(get_db), user=Depends(admin)):
 @router.post("/media/{mid}/analyze")
 def analyze_faces(mid: int, data: AnalyzeFaces | None = None, db=Depends(get_db), user=Depends(admin), storage=Depends(get_storage)):
     media = active_media(db, mid, user)
+    require_analysis_allowed(media)
     state = availability()
     if not state["enabled"] or not state["ready"]:
         raise HTTPException(503, state["message"])

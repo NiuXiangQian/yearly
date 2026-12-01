@@ -26,6 +26,12 @@ The browser uploads each file's parts sequentially, automatically retrying a fai
 
 Integrity errors return 409 and prevent publication. If an assembled object differs from the declaration, retain its record for investigation and create a new upload task. Daily cleanup aborts expired multipart uploads but retains completed objects for recovery and investigation. It does not automatically delete physical originals.
 
+## Upload permissions
+
+Upload creation accepts `analysis_allowed` and `share_allowed`. Both default to `true` for new media. Set `share_allowed` to `false` for administrator-only viewing, including exclusion from public share links. Set `analysis_allowed` to `false` to skip search indexing, face and pet recognition, automatic tags, AI interviews, and quality analysis. Standard browsing previews remain available.
+
+iOS submits restrictive choices to `POST /api/uploads/with-permissions` and uses the usual endpoints for parts and completion. Retries reuse the original permissions. A duplicate with different explicit permissions returns 409 and preserves the existing record. Apply migration `0032`, then update the search indexer and automatic organization worker before updating the API.
+
 ## Bucket and RAM configuration
 
 1. Make the bucket private, disable public read/write, and enable Block Public Access.

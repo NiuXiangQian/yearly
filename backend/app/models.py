@@ -126,6 +126,9 @@ class Media(Base, Timestamp, ModifiedBy):
     share_allowed: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="1"
     )
+    analysis_allowed: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="1"
+    )
     __tablename__ = "media"
     __table_args__ = (
         Index("ix_media_status_taken", "status", "taken_at_local", "id"),

@@ -6,6 +6,7 @@ from app.db import now
 from app.models import Media, MediaFile, MediaMetadata, UploadTask, UserSession
 from app.security import digest
 from conftest import file_payload
+from test_accounts import act
 
 
 def live_body():
@@ -51,6 +52,37 @@ def test_native_create_lost_response_reuses_both_tasks(context):
         assert meta.raw_metadata["original"] == body["metadata"]["original"]
     assert context.storage.initiations == 0
     assert context.client.post("/api/uploads", json={**body, "batch_name": "changed"}, headers=key).status_code == 409
+
+
+def test_native_upload_permissions_apply_before_publication_and_survive_retry(context):
+    client = context.client
+    act(context, "member")
+    key = {"Idempotency-Key": str(uuid4())}
+    body = {**live_body(), "share_allowed": False, "analysis_allowed": False}
+    path = "/api/uploads/with-permissions"
+    response = client.post(path, json=body, headers=key)
+    assert response.status_code == 200, response.text
+    mid = response.json()["media_id"]
+    still, motion = response.json()["tasks"]
+    assert finish(context, still, b"still").status_code == 200
+    retry = client.post(path, json=body, headers=key)
+    assert retry.json()["media_id"] == mid
+    assert [task["status"] for task in retry.json()["tasks"]] == ["complete", "pending"]
+    assert client.post(path, json={**body, "analysis_allowed": True}, headers=key).status_code == 409
+    assert finish(context, motion, b"motion").status_code == 200
+    assert client.get(f"/api/media/{mid}").status_code == 404
+    assert client.get(f"/api/media/{mid}/files/{still['file_id']}/url?purpose=original").status_code == 404
+    assert client.get("/api/timeline").json()["total"] == 0
+    duplicate = client.post("/api/uploads", json=live_body())
+    assert duplicate.status_code == 409 and "media_id" not in duplicate.json()
+
+    act(context, "admin")
+    media = client.get(f"/api/media/{mid}").json()
+    assert media["share_allowed"] is False and media["analysis_allowed"] is False
+    assert client.get(f"/api/media/{mid}/files/{still['file_id']}/url?purpose=original").status_code == 200
+    share = client.post("/api/shares", json={"start_date": "2020-01-02", "end_date": "2020-01-02", "hours": 24}).json()
+    assert client.get(f"/api/public/shares/{share['token']}/media/{mid}/url").status_code == 404
+    assert client.post(path, json={**body, "share_allowed": True}).status_code == 409
 
 
 def test_live_photo_does_not_publish_until_mov_verified_then_resumes(context):
