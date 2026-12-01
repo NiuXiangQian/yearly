@@ -24,6 +24,9 @@ private final class BackgroundHTTP: URLProtocol {
         if Self.hold == "later part signatures", request.url!.path.hasSuffix("/sign") {
             let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems
             waiting = query?.first(where: { $0.name == "number" })?.value != "1"
+        } else if Self.hold == "first part reconciliation" {
+            waiting = Self.held.isEmpty && request.httpMethod == "GET" &&
+                request.url!.pathComponents.count == 5 && request.url!.path.hasPrefix("/yearly/api/uploads/")
         } else {
             waiting = request.url!.absoluteString.contains(Self.hold ?? "never-match")
         }
@@ -295,6 +298,29 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         let parallelCreates = BackgroundHTTP.captured().compactMap { $0.value(forHTTPHeaderField: "Idempotency-Key") }
         precondition(parallelCreates.count == 5 && Set(parallelCreates).count == 5)
 
+        BackgroundHTTP.reset(hold: "/complete")
+        let verifying = try queue("overlap-final-verification", count: 5, phases: Array(repeating: .queued, count: 5))
+        try await wait("the fourth file transfers while the server is still verifying the first three") {
+            verifying.items.prefix(4).allSatisfy {
+                verifying.uploadStatus(for: $0) == UploadActivity.verifyingFile.rawValue && $0.uploadedBytes == $0.size
+            }
+        }
+        precondition(verifying.items.prefix(4).allSatisfy { $0.phase == .uploading })
+        precondition(verifying.items[4].phase == .queued, "verification can free only one extra worker slot")
+        BackgroundHTTP.release()
+        try await wait("all files complete after the server verifies them") { !verifying.running }
+        precondition(verifying.items.allSatisfy { $0.phase == .complete })
+
+        BackgroundHTTP.reset(hold: "first part reconciliation")
+        let reconciling = try queue("overlap-part-reconciliation", count: 2, phases: [.queued, .queued])
+        try await wait("another file completes while one file is still checking its existing parts") {
+            reconciling.items.contains { $0.phase == .complete } &&
+                reconciling.items.contains { reconciling.uploadStatus(for: $0) == UploadActivity.checkingParts.rawValue }
+        }
+        BackgroundHTTP.release()
+        try await wait("the original file resumes after checking its existing parts") { !reconciling.running }
+        precondition(reconciling.items.allSatisfy { $0.phase == .complete })
+
         BackgroundHTTP.reset(hold: "-original/1")
         let pipelined = try queue("delayed-first-confirmation", phases: [.queued])
         try await wait("later parts are confirmed while the first PUT awaits acknowledgement") {
@@ -501,7 +527,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
                      "A continued processing task must keep direct transfers and avoid duplicate alerts")
         let initial = continued.batchProgress(for: continuedIDs)
         precondition(initial.totalBytes > 0 && initial.totalItems == 2 && initial.hasActiveUploads && !initial.succeeded)
-        precondition(initial.activity == UploadActivity.sendingPart.rawValue, "concurrent files sharing a stage report it once")
+        precondition(continued.items.allSatisfy { continued.uploadStatus(for: $0) == UploadActivity.transferring.rawValue })
         precondition(initial.remainingBytes == initial.totalBytes)
         precondition(initial.uploadedBytes == 0 && initial.checkedBytes == initial.totalBytes)
         precondition(initial.completedWork > 0 && initial.completedWork < initial.totalWork)
@@ -509,7 +535,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         try await wait("both uploads complete during continued processing") { !continued.running }
         let done = continued.batchProgress(for: continuedIDs)
         precondition(done.completedItems == 2 && done.uploadedBytes == done.totalBytes && done.succeeded && !done.hasActiveUploads)
-        precondition(done.activity.isEmpty, "finished workers leave no transfer activity")
+        precondition(continued.items.allSatisfy { continued.uploadStatus(for: $0) == UploadPhase.complete.label })
         precondition(done.remainingBytes == 0 && continued.uploadRate == nil)
         precondition(done.completedWork == done.totalWork && continued.expireContinuedExecution(for: continuedIDs) == .complete)
 

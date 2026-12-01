@@ -188,7 +188,7 @@ import UniformTypeIdentifiers
             pendingBytes = bytes
             expect(confirmed + bytes <= multipart.size, "confirmed and in-flight bytes cannot overlap")
         }, activity: { events.append($0) }) { bytes, _ in confirmed = bytes }
-        expect(events.contains([.sendingPart, .confirmingPart]), "a part can be sending while another awaits its HTTP response")
+        expect(events.contains([.transferring, .confirmingPart]), "a part can be transferring while another awaits its HTTP response")
         expect(events.contains { $0.contains(.preparingPart) } && events.contains { $0.contains(.requestingPartURL) },
                "part preparation and URL requests are observable")
         expect(events.last == [.verifyingFile], "whole-file verification replaces part activity after all acknowledgements")

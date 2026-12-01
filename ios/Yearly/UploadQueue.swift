@@ -29,6 +29,7 @@ import Photos
     private struct Worker {
         let work: Work
         let task: Task<Void, Never>
+        var verifyingFinalResource = false
     }
     struct Preparation {
         let itemID: UUID
@@ -47,7 +48,6 @@ import Photos
         let totalItems: Int
         let hasActiveUploads: Bool
         let succeeded: Bool
-        let activity: String
 
         // Local integrity checks and transfers each process the original once. Reserve
         // a final unit per item for the server's confirmation, including duplicates.
@@ -190,18 +190,13 @@ import Photos
         let completed = batch.filter { $0.phase == .complete || $0.phase == .skipped }.count
         return BatchProgress(uploadedBytes: uploaded, checkedBytes: checked, totalBytes: transfers.reduce(0) { $0 + $1.size }, remainingBytes: remaining,
                              completedItems: completed, totalItems: batch.count,
-                             hasActiveUploads: !active.isEmpty, succeeded: !batch.isEmpty && completed == batch.count,
-                             activity: uploadActivity(for: active))
+                             hasActiveUploads: !active.isEmpty, succeeded: !batch.isEmpty && completed == batch.count)
     }
 
-    func uploadActivity(for active: [UploadItem]) -> String {
-        if active.isEmpty { return "" }
-        var stages = Set<UploadActivity>()
-        for item in active where item.phase == .uploading {
-            if let current = uploadActivities[item.id] { stages.formUnion(current) }
-        }
-        if stages.isEmpty { return "排队上传" }
-        return UploadActivity.allCases.filter(stages.contains).map(\.rawValue).joined(separator: "、")
+    func uploadStatus(for item: UploadItem) -> String {
+        guard let stages = uploadActivities[item.id] else { return item.phase.label }
+        if stages.contains(.transferring) { return UploadActivity.transferring.rawValue }
+        return UploadActivity.allCases.first(where: stages.contains)?.rawValue ?? item.phase.label
     }
 
     func bytesSent(_ item: UploadItem) -> Int64 {
@@ -562,8 +557,10 @@ import Photos
         guard !suspended, let session, session.canEdit, let ownerID = session.account?.id,
               ownerID == configuredOwnerID, let store else { return }
         let address = session.site.url.absoluteString
-        // The share extension runs within its host's smaller memory budget.
-        let uploadLimit = backgroundExecution == nil ? 1 : 3
+        // Let another file start while the server verifies a fully transmitted file.
+        // Keep one extra slot so slow confirmations do not build an unbounded backlog.
+        let verifying = workers.values.contains(where: \.verifyingFinalResource)
+        let uploadLimit = backgroundExecution == nil ? 1 : verifying ? 4 : 3
         var availableUploads = uploadLimit - uploadWorkerCount
         var canPrepare = !workers.values.contains { $0.work == .preparation }
         for index in items.indices {
@@ -712,7 +709,7 @@ import Photos
         }
         items[index].phase = .uploading
         reportActivity([.checkingOriginal])
-        items[index].message = "正在核对原件与上传任务…"
+        items[index].message = ""
         var verified = items[index].resources.filter(\.complete).reduce(Int64(0)) { $0 + $1.size }
         checkedBytes[id] = verified
         try persist()
@@ -767,22 +764,23 @@ import Photos
             try persist()
         }
         if !items[index].duplicate {
+            let lastPendingResource = items[index].resources.lastIndex { !$0.complete }
             for r in items[index].resources.indices {
                 try Task.checkCancellation()
                 let resource = items[index].resources[r]
                 if resource.complete { continue }
-                items[index].message = items[index].mediaType == "live_photo" ? "正在上传实况原件" : "正在上传原件"
                 let throughServer = MediaTransferRoute.preference(MediaTransferRoute.uploadKey) == .server
                 try await MultipartUploader.upload(resource, file: store.file(resource, itemID: id), service: service,
-                                                   concurrentParts: throughServer ? 2 : 1, progress: reportProgress, activity: reportActivity) { bytes, complete in
+                                                   concurrentParts: throughServer ? 2 : 1, progress: reportProgress, activity: { stages in
+                    reportActivity(stages)
+                    if r == lastPendingResource, stages.contains(.verifyingFile), self.workers[id]?.verifyingFinalResource == false {
+                        self.workers[id]?.verifyingFinalResource = true
+                        self.start()
+                    }
+                }) { bytes, complete in
                     self.items[index].resources[r].uploadedBytes = bytes
                     self.items[index].resources[r].complete = complete
                     self.inFlightBytes[id] = nil
-                    if bytes == resource.size && !complete {
-                        self.items[index].message = "分片已传完，等待服务端完整性校验…"
-                    } else if self.inBackground && self.hasContinuedExecution {
-                        self.items[index].message = "正在后台上传原件"
-                    }
                     try self.persist()
                 }
             }

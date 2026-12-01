@@ -3,6 +3,13 @@ import PhotosUI
 
 struct NativeUploadView: View {
     enum Destination { case timeline, recentUploads, batch([Int]), archive(NativeTimelineItem) }
+
+    private enum Stage: String, CaseIterable {
+        case selection = "待上传"
+        case transfers = "上传任务"
+        case history = "已结束"
+    }
+
     @ObservedObject var queue: UploadQueue
     @ObservedObject var session: NativeSession
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -27,8 +34,9 @@ struct NativeUploadView: View {
     @State private var openingPicker = false
     @State private var loadedProfileRevision: Int?
     @State private var showingBatchSettings = false
-    @State private var showFinished = false
+    @State private var stage: Stage?
     @State private var showingPreparationTasks = false
+    @State private var expandedInterruptions: Set<UploadPhase> = []
     @State private var listRevision = 0
     @State private var expandedTaskID: UUID?
     @State private var previewItem: UploadItem?
@@ -59,19 +67,30 @@ struct NativeUploadView: View {
     private var items: [UploadItem] { queue.items(for: session) }
     private var ready: [UploadItem] { readyItems.filter { !excluded.contains($0.id) } }
     private var pending: [UploadItem] { items.filter { !$0.isTerminal } }
+    private var selections: [UploadItem] { pending.filter { !$0.confirmed } }
+    private var transfers: [UploadItem] { pending.filter(\.confirmed) }
+    private var currentStage: Stage { stage ?? (transfers.isEmpty ? .selection : .transfers) }
     private var finished: [UploadItem] {
         items.filter { $0.isTerminal && ($0.phase != .skipped || $0.hasVisibleDuplicateRecord) }
     }
-    private var preparing: [UploadItem] { pending.filter { $0.phase == .selected || $0.phase == .preparing } }
-    private var readyItems: [UploadItem] { pending.filter { $0.phase == .ready } }
-    private var uploadingTasks: [UploadItem] { pending.filter { $0.phase == .uploading } }
-    private var preparationTasks: [UploadItem] {
-        guard showingPreparationTasks else { return [] }
-        return preparing.filter { $0.phase == .preparing } + preparing.filter { $0.phase == .selected } + readyItems
+    private var preparing: [UploadItem] {
+        selections.filter { $0.phase == .preparing } + selections.filter { $0.phase == .selected }
     }
-    private var queuedTasks: [UploadItem] { pending.filter { $0.phase == .queued } }
-    private var remainingTasks: [UploadItem] {
-        pending.filter { $0.phase == .paused || $0.phase == .failed || ($0.phase == .ready && !showingPreparationTasks) }
+    private var readyItems: [UploadItem] { selections.reversed().filter { $0.phase == .ready } }
+    private var activeTransfers: [UploadItem] {
+        transfers.filter { $0.phase == .uploading } + transfers.filter { $0.phase == .queued }
+    }
+    private var interruptionTasks: [UploadItem] {
+        let tasks = currentStage == .selection ? selections : transfers
+        return tasks.filter { $0.phase == .failed } + tasks.filter { $0.phase == .paused }
+    }
+    private var visibleTasks: [UploadItem] {
+        let interruptions = interruptionTasks.filter { expandedInterruptions.contains($0.phase) }
+        switch currentStage {
+        case .selection: return (showingPreparationTasks ? preparing : []) + interruptions + readyItems
+        case .transfers: return interruptions + activeTransfers
+        case .history: return Array(finished.reversed())
+        }
     }
     private var canAdd: Bool { account != nil && !openingPicker && addingCount == 0 }
     private var canUpload: Bool { account != nil && addingCount == 0 && !ready.isEmpty && batchNameError == nil }
@@ -79,10 +98,6 @@ struct NativeUploadView: View {
         guard let sample = queue.preparation,
               preparing.contains(where: { $0.id == sample.itemID && $0.phase == .preparing }) else { return nil }
         return sample
-    }
-    private var uploadItems: [UploadItem] {
-        items.filter { $0.confirmed && !$0.duplicate && $0.phase != .cancelled &&
-            (queue.uploadGroup.isEmpty ? !$0.isTerminal : queue.uploadGroup.contains($0.id)) }
     }
     private var batchResult: (title: String, detail: String, ids: [Int], success: Bool)? {
         let group = items.filter { queue.uploadGroup.contains($0.id) }
@@ -104,8 +119,6 @@ struct NativeUploadView: View {
         if cancelled > 0 { detail.append("\(cancelled) 项已取消") }
         return (title, detail.joined(separator: " · "), ids, failures == 0 && cancelled == 0)
     }
-    private var uploadSize: Int64 { uploadItems.reduce(0) { $0 + $1.size } }
-    private var sentBytes: Int64 { uploadItems.reduce(0) { $0 + queue.bytesSent($1) } }
 
     private func bytesLabel(_ bytes: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
@@ -119,7 +132,7 @@ struct NativeUploadView: View {
     @ViewBuilder private var preparationSection: some View {
         let preparingItems = preparing
         let ready = readyItems
-        if !preparingItems.isEmpty || (showingPreparationTasks && !ready.isEmpty) {
+        if !preparingItems.isEmpty {
             let readyBytes = ready.reduce(Int64(0)) { $0 + $1.size }
             let knownSizes = preparingItems.compactMap(\.sourceByteCount)
             let total = knownSizes.count == preparingItems.count ? readyBytes + knownSizes.reduce(0, +) : nil
@@ -132,7 +145,8 @@ struct NativeUploadView: View {
                 } label: {
                     HStack(alignment: .top, spacing: 12) {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("准备原件 · \(count)").font(.subheadline.weight(.semibold)).monospacedDigit()
+                            Text("正在准备原件").font(.subheadline.weight(.semibold))
+                            Text(count).font(.caption).foregroundStyle(NativeTheme.secondaryText).monospacedDigit()
                             if let fraction = progress.fraction { ProgressView(value: fraction) }
                             else { ProgressView() }
                             Group {
@@ -161,63 +175,63 @@ struct NativeUploadView: View {
                 .accessibilityValue("\(count)，\(read)，\(showingPreparationTasks ? "已展开" : "已收起")")
                 .accessibilityHint(showingPreparationTasks ? "收起准备任务列表" : "展开准备任务列表")
                 .accessibilityIdentifier("upload-preparation-tasks")
-                ForEach(preparationTasks) { taskRow($0) }
+                if showingPreparationTasks {
+                    ForEach(preparingItems) { taskRow($0) }
+                }
             }
             .listRowBackground(NativeTheme.background)
         }
     }
 
-    @ViewBuilder private func uploadSummary(canPause: Bool, canResume: Bool) -> some View {
-        let paused = !canPause && canResume
-        let hasProgress = uploadSize > 0 && batchResult == nil
-        if canPause || canResume || hasProgress {
-            let group = uploadItems
-            let active = group.filter { $0.phase == .queued || $0.phase == .uploading }
-            let blocked = group.contains { [.paused, .failed].contains($0.phase) }
-            let progress = ByteProgress(processed: sentBytes, total: uploadSize)
-            let fraction = progress.fraction ?? 0
-            let sending = active.filter { $0.phase == .uploading }.count
-            let title = if paused { "上传已暂停" }
-                        else if sending > 1 { "\(sending) 项同时上传" }
-                        else { "上传进度" }
-            let percent = fraction.formatted(.percent.precision(.fractionLength(0...1)))
-            VStack(alignment: .leading, spacing: 6) {
-                Text(hasProgress ? "\(title) · \(percent)" : title)
-                    .font(.subheadline.weight(.semibold))
-                if let name = UploadItem.commonBatchName(in: pending.filter(\.confirmed)) {
-                    Text("批次：\(name)").font(.subheadline)
-                }
-                if hasProgress {
-                    ProgressView(value: fraction)
-                        .accessibilityLabel("上传进度")
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("已上传 \(progressLabel(progress))")
-                        if active.isEmpty && blocked && !paused { Text("上传已中断，继续后显示剩余时间") }
-                        else if !active.isEmpty {
-                            let activeProgress = ByteProgress(processed: active.reduce(0) { $0 + queue.bytesSent($1) },
-                                                              total: active.reduce(0) { $0 + $1.size })
-                            let activity = queue.uploadActivity(for: active)
-                            if activeProgress.processed == activeProgress.total {
-                                Text(blocked ? "进行中任务已发完数据 · \(activity)" : "已发完数据 · \(activity)")
-                            } else {
-                                let remaining = blocked ? "进行中任务预计剩余" : "预计剩余"
-                                TimelineView(.periodic(from: .now, by: 1)) { _ in
-                                    if let rate = queue.uploadRate, let seconds = activeProgress.remainingTime(bytesPerSecond: rate) {
-                                        Text("\(bytesLabel(Int64(rate)))/秒 · \(remaining) \(ByteProgress.remainingTimeLabel(seconds)) · \(activity)")
-                                            .monospacedDigit()
-                                    } else {
-                                        Text("估算剩余时间… · \(activity)")
-                                    }
-                                }
-                            }
+    private var uploadSummary: some View {
+        let active = activeTransfers
+        let completed = finished.filter { $0.phase == .complete && queue.uploadGroup.contains($0.id) }
+        let group = active + completed
+        let progress = ByteProgress(processed: group.reduce(0) { $0 + queue.bytesSent($1) },
+                                    total: group.reduce(0) { $0 + $1.size })
+        let activeProgress = ByteProgress(processed: active.reduce(0) { $0 + queue.bytesSent($1) },
+                                          total: active.reduce(0) { $0 + $1.size })
+        let sending = active.filter { $0.phase == .uploading }.count
+        let percent = progress.fraction?.formatted(.percent.precision(.fractionLength(0...1)))
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("上传进度")
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+            let waiting = active.count - sending
+            Text(sending == 0 ? "\(waiting) 项排队" :
+                    waiting == 0 ? "\(sending) 项进行中" : "\(sending) 项进行中，\(waiting) 项排队")
+                .font(.subheadline)
+                .foregroundStyle(NativeTheme.secondaryText)
+                .monospacedDigit()
+            if let name = UploadItem.commonBatchName(in: active) {
+                Text("批次：\(name)").font(.subheadline)
+            }
+            if let fraction = progress.fraction, let percent {
+                ProgressView(value: fraction).accessibilityLabel("上传进度")
+                Text("已上传 \(progressLabel(progress)) · \(percent)").monospacedDigit()
+                    .font(.caption).foregroundStyle(NativeTheme.secondaryText)
+                if sending > 0 && activeProgress.processed != activeProgress.total {
+                    TimelineView(.periodic(from: .now, by: 1)) { _ in
+                        if let rate = queue.uploadRate, let seconds = activeProgress.remainingTime(bytesPerSecond: rate) {
+                            Text("\(bytesLabel(Int64(rate)))/秒 · 预计剩余 \(ByteProgress.remainingTimeLabel(seconds))")
+                                .monospacedDigit()
+                        } else {
+                            Text("估算剩余时间…")
                         }
                     }
                     .font(.caption)
                     .foregroundStyle(NativeTheme.secondaryText)
                 }
             }
-            .padding(.vertical, 6)
+            Button { queue.pauseUploads() } label: {
+                Label("暂停上传", systemImage: "pause")
+            }
+            .buttonStyle(UploadTaskActionStyle(emphasized: true))
+            .disabled(!session.canEdit)
+            .accessibilityHint("暂停正在上传和排队的文件")
+            .accessibilityIdentifier("upload-pause-queue")
         }
+        .padding(.vertical, 8)
     }
 
     private var uploadActionLayout: AnyLayout {
@@ -233,9 +247,6 @@ struct NativeUploadView: View {
                     .font(.title3.bold()).foregroundStyle(tint)
                     .accessibilityAddTraits(.isHeader)
                 Text(result.detail).font(.subheadline)
-                photoPickerButton("继续上传", fullWidth: true)
-                    .buttonStyle(NativeActionStyle(kind: .primary))
-                    .accessibilityIdentifier("upload-continue")
                 if !result.ids.isEmpty {
                     Button {
                         onTimeline(result.ids.count <= 5 ? .batch(result.ids) : .recentUploads)
@@ -252,61 +263,81 @@ struct NativeUploadView: View {
         }
     }
     private var addMediaButton: some View {
-        photoPickerButton("添加照片与视频")
-            .accessibilityIdentifier("upload-add-media")
-    }
-
-    private func photoPickerButton(_ title: LocalizedStringKey, fullWidth: Bool = false) -> some View {
         Button { Task { await choosePhotos() } } label: {
-            Label(title, systemImage: "plus")
-                .frame(maxWidth: fullWidth ? .infinity : nil)
+            Label("选择照片与视频", systemImage: "plus")
         }
         .disabled(!canAdd)
+        .accessibilityIdentifier("upload-add-media")
+    }
+
+    private func stageCount(_ stage: Stage) -> Int {
+        switch stage {
+        case .selection: return selections.count
+        case .transfers: return transfers.count
+        case .history: return finished.count
+        }
     }
 
     private var taskFilters: some View {
-        HStack(spacing: 4) {
-            taskFilter("当前", count: pending.count, finished: false)
-            taskFilter("已结束", count: finished.count, finished: true)
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                Menu {
+                    ForEach(Stage.allCases, id: \.self) { stage in
+                        Button { showStage(stage) } label: {
+                            if stage == currentStage {
+                                Label("\(stage.rawValue) \(stageCount(stage))", systemImage: "checkmark")
+                            } else {
+                                Text("\(stage.rawValue) \(stageCount(stage))")
+                            }
+                        }
+                    }
+                } label: {
+                    Label("\(currentStage.rawValue) \(stageCount(currentStage))", systemImage: "chevron.up.chevron.down")
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }
+                .buttonStyle(NativeActionStyle(kind: .secondary, compact: true))
+            } else {
+                HStack(spacing: 4) {
+                    ForEach(Stage.allCases, id: \.self) { stage in
+                        let selected = currentStage == stage
+                        Button { showStage(stage) } label: {
+                            VStack(spacing: 2) {
+                                Text(stage.rawValue).lineLimit(1).minimumScaleFactor(0.8)
+                                Text(stageCount(stage), format: .number)
+                                    .font(.caption2.weight(.semibold))
+                                    .monospacedDigit()
+                            }
+                            .foregroundStyle(selected ? NativeTheme.accent : NativeTheme.secondaryText)
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(NativeActionStyle(kind: selected ? .secondary : .quiet, compact: true))
+                        .accessibilityLabel("\(stage.rawValue) \(stageCount(stage)) 项")
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                        .accessibilityIdentifier("upload-stage-\(String(describing: stage))")
+                    }
+                }
+                .padding(4)
+                .background(NativeTheme.surface, in: RoundedRectangle(cornerRadius: 14))
+            }
         }
-        .padding(4)
-        .background(NativeTheme.surface, in: RoundedRectangle(cornerRadius: 14))
         .padding(.horizontal, 16)
         .padding(.vertical, 4)
     }
 
-    private func taskFilter(_ title: String, count: Int, finished: Bool) -> some View {
-        let selected = showFinished == finished
-        return Button {
-            if !selected { showTasks(finished: finished) }
-        } label: {
-            Text("\(title) \(count)")
-                .monospacedDigit()
-                .foregroundStyle(selected ? NativeTheme.accent : NativeTheme.secondaryText)
-                .frame(maxWidth: .infinity)
-        }
-        .buttonStyle(NativeActionStyle(kind: selected ? .secondary : .quiet, compact: true))
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityIdentifier(finished ? "upload-finished-tasks" : "upload-current-tasks")
-    }
-
     private var hasLimitedAccess: Bool { PHPhotoLibrary.authorizationStatus(for: .readWrite) == .limited }
 
-    private func taskMenu(cancellableUploads: Set<UUID>) -> some View {
+    private var taskMenu: some View {
         Menu {
-            if !showFinished {
-                Section {
-                    if !cancellableUploads.isEmpty {
-                        Button { restoreSelection(cancellableUploads) } label: {
-                            Label("取消上传", systemImage: "arrow.uturn.backward")
-                        }
-                        .disabled(!session.canEdit)
-                        .accessibilityHint("将正在上传、排队和暂停的文件退回待上传")
-                        .accessibilityIdentifier("upload-cancel-queue")
-                    }
-                    if pending.contains(where: { $0.phase.canPause }) {
-                        Button { queue.pauseAll() } label: { Label("全部暂停", systemImage: "pause.circle") }
-                    }
+            if currentStage == .transfers && !transfers.isEmpty {
+                Button { restoreSelection(Set(transfers.map(\.id))) } label: {
+                    Label("退回 \(transfers.count) 项到待上传", systemImage: "arrow.uturn.backward")
+                }
+                .disabled(!session.canEdit)
+                .accessibilityIdentifier("upload-cancel-queue")
+            }
+            if currentStage == .selection && account != nil {
+                Button { showingBatchSettings = true } label: {
+                    Label("批次设置", systemImage: "slider.horizontal.3")
                 }
             }
             if hasLimitedAccess {
@@ -322,9 +353,8 @@ struct NativeUploadView: View {
         .accessibilityIdentifier("upload-task-menu")
     }
 
-    private var currentStatus: some View {
-        let interrupted = pending.filter { $0.phase == .failed || ($0.phase == .paused && !$0.confirmed) }
-        return Section {
+    @ViewBuilder private var currentStatus: some View {
+        if currentStage == .selection {
             if addingCount > 0 {
                 ProgressView("正在加入 \(addingCount) 项…")
             } else if openingPicker {
@@ -333,25 +363,63 @@ struct NativeUploadView: View {
                 ProgressView("正在读取登录状态…")
             }
             if !message.isEmpty { Text(message).font(.footnote).foregroundStyle(NativeTheme.inputError) }
-            if !queue.error.isEmpty { Text(queue.error).font(.footnote).foregroundStyle(NativeTheme.inputError) }
             if account == nil && !loadingAccount {
                 Button("刷新登录状态") { Task { await loadAccount() } }
             }
-            if !interrupted.isEmpty {
-                Button {
-                    IOSUploadNotifications.requestPermission()
-                    queue.retryInterrupted(ids: Set(interrupted.map(\.id)))
-                } label: {
-                    Label("全部重试（\(interrupted.count) 项）", systemImage: "arrow.clockwise")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(NativeActionStyle(compact: true))
-                .disabled(!session.canEdit)
-                .accessibilityIdentifier("upload-retry-all")
-            }
-            duplicateButton
         }
-        .listRowBackground(NativeTheme.background)
+        if !queue.error.isEmpty { Text(queue.error).font(.footnote).foregroundStyle(NativeTheme.inputError) }
+    }
+
+    @ViewBuilder private func interruptionSection(_ phase: UploadPhase) -> some View {
+        let tasks = interruptionTasks.filter { $0.phase == phase }
+        if !tasks.isEmpty {
+            let failed = phase == .failed
+            let preparing = currentStage == .selection
+            let operation = preparing ? "准备" : "上传"
+            let status = failed ? "\(operation)失败" : "\(operation)已暂停"
+            let action = failed ? "重试\(operation)" : "继续\(operation)"
+            let expanded = expandedInterruptions.contains(phase)
+            Section {
+                uploadActionLayout {
+                    Button {
+                        withAnimation(reduceMotion ? nil : NativeMotion.spring) {
+                            if expanded { expandedInterruptions.remove(phase) }
+                            else { expandedInterruptions.insert(phase) }
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Text("\(status) \(tasks.count) 项").monospacedDigit()
+                            Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .accessibilityHidden(true)
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(failed ? NativeTheme.inputError : .primary)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityValue(expanded ? "已展开" : "已收起")
+                    .accessibilityHint(expanded ? "收起文件列表" : "展开文件列表")
+                    Button {
+                        if !preparing { IOSUploadNotifications.requestPermission() }
+                        if !failed && !preparing { queue.resumePausedUploads() }
+                        else { queue.retryInterrupted(ids: Set(tasks.map(\.id))) }
+                    } label: {
+                        Label(action, systemImage: failed ? "arrow.clockwise" : "play")
+                    }
+                    .buttonStyle(UploadTaskActionStyle(emphasized: true))
+                    .disabled(!session.canEdit)
+                    .accessibilityLabel("\(action) \(tasks.count) 项")
+                }
+                .padding(.vertical, 4)
+                .listRowSeparator(.hidden)
+                if expanded {
+                    ForEach(tasks) { taskRow($0) }
+                }
+            }
+            .listRowBackground(NativeTheme.background)
+        }
     }
 
     @ViewBuilder private var duplicateButton: some View {
@@ -374,13 +442,15 @@ struct NativeUploadView: View {
         }
     }
 
-    private var emptyQueue: some View {
+    private var emptySelection: some View {
         VStack(alignment: .leading, spacing: 12) {
             Image(systemName: "photo.on.rectangle.angled")
                 .font(.title2)
                 .foregroundStyle(NativeTheme.accent)
                 .accessibilityHidden(true)
-            Text("当前没有任务").font(.title3.weight(.semibold))
+            Text("待上传的照片与视频").font(.title3.weight(.semibold))
+            Text("从系统相册选择文件，准备好后即可上传。")
+                .font(.subheadline).foregroundStyle(NativeTheme.secondaryText)
             addMediaButton.buttonStyle(NativeActionStyle(kind: .primary))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -434,7 +504,7 @@ struct NativeUploadView: View {
                 if !readyItems.isEmpty {
                     let count = ready.count
                     Button { requestUpload() } label: {
-                        Text(count == 0 ? "选择要上传的文件" : "上传\(preparing.isEmpty ? "所选" : "已就绪的") \(count) 项")
+                        Text(count == 0 ? "请选择要上传的文件" : "上传所选 \(count) 项")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(NativeActionStyle(kind: .primary))
@@ -515,7 +585,7 @@ struct NativeUploadView: View {
         case .preparing: status = "准备中"
         case .ready: status = isExcluded ? "未选入本批" : "待上传"
         case .queued: status = "排队上传"
-        case .uploading: status = item.message.isEmpty ? item.phase.label : item.message
+        case .uploading: status = queue.uploadStatus(for: item)
         case .complete: status = "已上传"
         default: status = item.phase.label
         }
@@ -547,6 +617,10 @@ struct NativeUploadView: View {
                             Text(detail.map { "\(status) · \($0)" } ?? status)
                                 .font(.caption)
                                 .foregroundStyle(statusColor)
+                            if item.phase == .failed && !expanded && !item.message.isEmpty {
+                                Text(item.message).font(.caption).foregroundStyle(NativeTheme.secondaryText)
+                                    .lineLimit(2)
+                            }
                             if let progress, isActive || expanded {
                                 ProgressView(value: progress.fraction)
                                     .progressViewStyle(.linear)
@@ -623,7 +697,7 @@ struct NativeUploadView: View {
                 Text(item.phase == .preparing ? "已读取 \(progressLabel(progress))" : "已上传 \(progressLabel(progress))")
                     .font(.caption)
             }
-            if !item.message.isEmpty {
+            if !item.message.isEmpty && item.phase != .uploading {
                 Text(item.message).font(.caption).foregroundStyle(item.phase == .failed ? NativeTheme.inputError : NativeTheme.secondaryText)
             }
             if item.canRestoreSelection {
@@ -644,22 +718,23 @@ struct NativeUploadView: View {
                         .font(.caption).foregroundStyle(NativeTheme.secondaryText)
                 }
                 uploadActionLayout {
+                    let operation = item.confirmed ? "上传" : "准备"
                     if [.paused, .failed].contains(item.phase) {
-                        Button(item.phase == .failed ? "重试" : "继续") {
-                            IOSUploadNotifications.requestPermission()
+                        Button(item.phase == .failed ? "重试\(operation)" : "继续\(operation)") {
+                            if item.confirmed { IOSUploadNotifications.requestPermission() }
                             queue.resume(item.id)
                         }
                         .buttonStyle(UploadTaskActionStyle(emphasized: true))
                         .disabled(!session.canEdit)
                     } else if item.phase != .ready {
-                        Button("暂停") { queue.pause(item.id) }
+                        Button("暂停\(operation)") { queue.pause(item.id) }
                             .buttonStyle(UploadTaskActionStyle(emphasized: true))
                     }
                     Button {
                         if item.confirmed { restoreSelection([item.id]) }
                         else { queue.cancelSelection(item.id) }
                     } label: {
-                        Label(item.confirmed ? "取消上传" : "取消任务", systemImage: item.confirmed ? "arrow.uturn.backward" : "xmark")
+                        Label(item.confirmed ? "退回待上传" : "取消选择", systemImage: item.confirmed ? "arrow.uturn.backward" : "xmark")
                     }
                     .buttonStyle(UploadTaskActionStyle())
                     .disabled(!session.canEdit)
@@ -669,15 +744,52 @@ struct NativeUploadView: View {
         .padding(.vertical, 8)
     }
 
-    private func taskList(canPause: Bool, canResume: Bool) -> some View {
-        let current = pending
-        return List {
-            if showFinished || (current.isEmpty && addingCount == 0) {
+    private var taskList: some View {
+        List {
+            currentStatus.listRowBackground(NativeTheme.background)
+            switch currentStage {
+            case .selection:
+                if selections.isEmpty && addingCount == 0 && !openingPicker {
+                    emptySelection
+                }
+                preparationSection
+                interruptionSection(.failed)
+                interruptionSection(.paused)
+                if !readyItems.isEmpty {
+                    Section {
+                        ForEach(readyItems) { taskRow($0) }
+                    } header: {
+                        Text("已就绪 \(readyItems.count) 项").monospacedDigit()
+                    }
+                }
+                duplicateButton.listRowBackground(NativeTheme.background)
+            case .transfers:
+                if !activeTransfers.isEmpty {
+                    uploadSummary
+                        .listRowBackground(NativeTheme.surface)
+                        .listRowSeparator(.hidden)
+                }
+                interruptionSection(.failed)
+                interruptionSection(.paused)
+                ForEach(activeTransfers) { taskRow($0) }
                 completionBanner
                     .listRowBackground(NativeTheme.background)
                     .listRowSeparator(.hidden)
-            }
-            if showFinished {
+                if transfers.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if batchResult == nil {
+                            Text("暂无上传任务").font(.headline)
+                            Text("在待上传中选好文件并开始上传，就能在这里查看进度。")
+                                .font(.subheadline).foregroundStyle(NativeTheme.secondaryText)
+                        }
+                        Button("前往待上传") { showStage(.selection) }
+                            .buttonStyle(NativeActionStyle(kind: .secondary))
+                    }
+                    .padding(.vertical, 8)
+                    .listRowBackground(NativeTheme.background)
+                    .listRowSeparator(.hidden)
+                }
+            case .history:
                 duplicateButton.listRowBackground(NativeTheme.background)
                 if finished.isEmpty {
                     Text("暂无已结束的任务")
@@ -688,16 +800,6 @@ struct NativeUploadView: View {
                 Button("查看家庭时间线") { onTimeline(.timeline) }
                     .listRowBackground(NativeTheme.background)
                     .listRowSeparator(.hidden)
-            } else {
-                currentStatus
-                if current.isEmpty && addingCount == 0 && !openingPicker && batchResult == nil {
-                    emptyQueue
-                }
-                uploadSummary(canPause: canPause, canResume: canResume).listRowBackground(NativeTheme.background)
-                ForEach(uploadingTasks) { taskRow($0) }
-                preparationSection
-                ForEach(queuedTasks) { taskRow($0) }
-                ForEach(remainingTasks) { taskRow($0) }
             }
         }
         .id(listRevision)
@@ -707,59 +809,31 @@ struct NativeUploadView: View {
     }
 
     var body: some View {
-        let activeUploads = queue.activeConfirmedUploadIDs
-        let pausedUploads = queue.pausedConfirmedUploadIDs
-        let canPause = !activeUploads.isEmpty
-        let canResume = !pausedUploads.isEmpty
-        return NavigationStack {
+        NavigationStack {
             VStack(spacing: 0) {
                 taskFilters
-                taskList(canPause: canPause, canResume: canResume)
+                taskList
             }
-            .navigationTitle("上传任务")
+            .navigationTitle("上传")
             .navigationBarTitleDisplayMode(.inline)
             .background(NativeTheme.background)
             .tint(NativeTheme.accent)
             .toolbar {
-                if !showFinished && (canPause || canResume) {
-                    ToolbarItem(placement: .navigationBarLeading) {
-                        Button {
-                            if canPause { queue.pauseUploads() }
-                            else {
-                                IOSUploadNotifications.requestPermission()
-                                queue.resumePausedUploads()
-                            }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: canPause ? "pause.fill" : "play.fill")
-                                Text(canPause ? "暂停" : "继续")
-                            }
-                            .font(.callout.weight(.semibold))
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
-                        }
-                        .disabled(!session.canEdit)
-                        .accessibilityLabel(canPause ? "暂停上传" : "继续上传")
-                        .accessibilityHint(canPause ? "暂停正在上传和排队的文件" : "继续所有已暂停的上传任务")
-                        .accessibilityIdentifier(canPause ? "upload-pause-queue" : "upload-resume-queue")
-                    }
-                }
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
-                    taskMenu(cancellableUploads: activeUploads.union(pausedUploads))
-                    if showFinished || !pending.isEmpty || batchResult != nil || addingCount > 0 {
+                    taskMenu
+                    if currentStage == .selection && (!selections.isEmpty || addingCount > 0 || openingPicker) {
                         addMediaButton.labelStyle(.iconOnly)
                     }
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if !showFinished && account != nil && (useArchiveDate || pending.isEmpty || pending.contains(where: { !$0.confirmed })) {
+                if currentStage == .selection && account != nil && (useArchiveDate || !selections.isEmpty) {
                     batchActions
                 }
             }
             .fullScreenCover(item: $previewItem) { item in
                 let active = items.first { $0.id == item.id } ?? item
-                let pages = showFinished ? Array(finished.reversed()) : uploadingTasks + preparationTasks + queuedTasks + remainingTasks
-                UploadTaskPreview(initial: active, items: pages, queue: queue, session: session)
+                UploadTaskPreview(initial: active, items: visibleTasks, queue: queue, session: session)
             }
             .nativeSheet(isPresented: $showingBatchSettings) {
                 batchSettings
@@ -785,11 +859,12 @@ struct NativeUploadView: View {
                 if let day = requestedDay {
                     archiveDate = day
                     useArchiveDate = true
-                    showTasks(finished: false)
+                    showStage(.selection)
                     requestedDay = nil
                 }
             }
             .task(id: profileRevision) {
+                if stage == nil { stage = currentStage }
                 queue.configure(session: session)
                 if loadedProfileRevision != profileRevision { await loadAccount() }
             }
@@ -808,29 +883,31 @@ struct NativeUploadView: View {
         }
     }
 
-    private func showTasks(finished: Bool) {
-        showFinished = finished
+    private func showStage(_ destination: Stage) {
+        guard currentStage != destination || stage == nil else { return }
+        stage = destination
         expandedTaskID = nil
+        expandedInterruptions.removeAll()
         listRevision += 1
     }
 
     private func restoreSelection(_ ids: Set<UUID>) {
         excluded.subtract(ids)
         queue.restoreSelection(ids)
-        if showFinished { showTasks(finished: false) }
+        showStage(.selection)
     }
 
     private func addSelectedMedia(_ identifiers: [String], unavailable: Int) {
         showPicker = false
         guard !identifiers.isEmpty || unavailable > 0 else { return }
         message = unavailable > 0 ? "有 \(unavailable) 项无法读取，请调整照片权限后重新选择。" : ""
-        showTasks(finished: false)
+        showStage(.selection)
         guard let account, !identifiers.isEmpty else { return }
         addingCount = identifiers.count
+        listRevision += 1
         Task {
             await queue.add(identifiers: identifiers, account: account)
             addingCount = 0
-            if !showFinished { listRevision += 1 }
         }
     }
 
@@ -851,6 +928,7 @@ struct NativeUploadView: View {
         formatter.dateFormat = "yyyy-MM-dd"
         queue.confirm(ids: ids, childIDs: Array(children), batchName: batchName,
                       archiveDate: useArchiveDate ? formatter.string(from: archiveDate) : nil, permissions: permissions)
+        showStage(.transfers)
     }
 
     private func selectPeople(_ ids: Set<Int>) {
@@ -888,7 +966,6 @@ struct NativeUploadView: View {
         let status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
         guard status == .authorized || status == .limited else {
             message = "读取未修改原件需要照片访问权限。请在设置 → Yearly → 照片中允许访问所选照片。"
-            if showFinished { showTasks(finished: false) }
             return
         }
         showPicker = true

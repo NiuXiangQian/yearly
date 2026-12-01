@@ -178,9 +178,9 @@ final class YearlyAppDelegate: NSObject, UIApplicationDelegate {
         if progress.succeeded { return "已完成 \(progress.totalItems) 项" }
         let count = "\(progress.completedItems)/\(progress.totalItems) 项"
         if !progress.hasActiveUploads { return "上传已中断 · \(count)" }
-        if progress.remainingBytes == 0 { return "\(progress.activity) · \(count)" }
         let sent = ByteCountFormatter.string(fromByteCount: progress.uploadedBytes, countStyle: .file)
         let total = ByteCountFormatter.string(fromByteCount: progress.totalBytes, countStyle: .file)
+        if progress.remainingBytes == 0 { return "\(count) · \(sent) / \(total)" }
         let remaining = ByteProgress(processed: 0, total: progress.remainingBytes)
         let estimate: String
         if let rate = queue.uploadRate, let seconds = remaining.remainingTime(bytesPerSecond: rate) {
@@ -188,7 +188,7 @@ final class YearlyAppDelegate: NSObject, UIApplicationDelegate {
         } else {
             estimate = "估算中"
         }
-        return "\(estimate) · \(progress.activity) · \(count) · \(sent) / \(total)"
+        return "\(estimate) · \(count) · \(sent) / \(total)"
     }
 }
 
@@ -232,7 +232,7 @@ final class YearlyAppDelegate: NSObject, UIApplicationDelegate {
             trigger = nil
         case .finished(let completed, let interrupted):
             content.title = interrupted == 0 ? "后台上传完成" : "有上传任务中断"
-            content.body = interrupted == 0 ? "已处理 \(completed) 项。" : "\(interrupted) 项待重试。可在上传页点「全部重试」。"
+            content.body = interrupted == 0 ? "已处理 \(completed) 项。" : "\(interrupted) 项上传中断。可在上传页的「上传任务」中查看并处理。"
             center.removePendingNotificationRequests(withIdentifiers: [startedIdentifier])
             identifier = "yearly.upload.\(UUID().uuidString)"
             trigger = nil

@@ -368,7 +368,7 @@ enum UploadActivity: String, CaseIterable {
     case checkingParts = "正在核对已传分片"
     case preparingPart = "正在准备文件分片"
     case requestingPartURL = "正在获取分片上传地址"
-    case sendingPart = "正在发送分片"
+    case transferring = "正在上传"
     case confirmingPart = "等待服务器确认分片"
     case verifyingFile = "等待服务器校验原件"
     case retrying = "等待重试"
@@ -472,11 +472,11 @@ enum UploadActivity: String, CaseIterable {
             try await retry(onRetry: { updatePart(number, .retrying) }) {
                 updatePart(number, .requestingPartURL)
                 let url = try await service.sign(task, number: number)
-                updatePart(number, .preparingPart)
+                updatePart(number, .transferring)
                 try await service.put(data, to: url) { bytes in
                     let previous = inFlight[number] ?? 0
                     if let bytes, bytes > 0 && bytes < previous { return }
-                    if let bytes { updatePart(number, bytes == Int64(length) ? .confirmingPart : .sendingPart) }
+                    if let bytes { updatePart(number, bytes == Int64(length) ? .confirmingPart : .transferring) }
                     inFlight[number] = bytes
                     progress(inFlight.values.reduce(0, +), max(0, (bytes ?? 0) - previous))
                 }
