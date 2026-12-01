@@ -42,7 +42,7 @@ private final class BackgroundHTTP: URLProtocol {
             body = ["id": 1, "role": "member", "csrf_token": "synthetic-csrf"]
         } else if path == "/yearly/api/uploads", let mediaID = Self.duplicateMediaID {
             body = ["media_id": mediaID, "duplicate": true, "tasks": []]
-        } else if path == "/yearly/api/uploads" {
+        } else if path == "/yearly/api/uploads" || path == "/yearly/api/uploads/with-permissions" {
             var payload = request.httpBody ?? Data()
             if let stream = request.httpBodyStream {
                 stream.open(); defer { stream.close() }
@@ -54,6 +54,9 @@ private final class BackgroundHTTP: URLProtocol {
                 }
             }
             let input = try! JSONSerialization.jsonObject(with: payload) as! [String: Any]
+            if path.hasSuffix("/with-permissions") {
+                precondition(input["link_share_allowed"] as? Bool == false && input["share_allowed"] as? Bool == false)
+            }
             let key = request.value(forHTTPHeaderField: "Idempotency-Key")!
             let files = input["files"] as! [[String: Any]]
             let tasks = files.map { file -> [String: Any] in
@@ -276,7 +279,8 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         BackgroundHTTP.reset(hold: "/sign?number=2")
         let reversible = try queue("reversible-cancellation", phases: [.ready])
         let selectionID = reversible.items[0].id
-        reversible.confirm(ids: [selectionID], childIDs: [4], batchName: "First batch", archiveDate: "2026-11-29")
+        let restricted = UploadPermissions(linkSharingAllowed: false, adminsOnly: true)
+        reversible.confirm(ids: [selectionID], childIDs: [4], batchName: "First batch", archiveDate: "2026-11-29", permissions: restricted)
         try await wait("the first part is uploaded before withdrawing the task") { BackgroundHTTP.waiting() }
         reversible.restoreSelection([selectionID])
         precondition(reversible.items[0].phase == .ready && !reversible.items[0].confirmed)
@@ -294,8 +298,9 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         try await wait("reconfirming the selection finishes the same upload") { !reopenedSelection.running }
         precondition(reopenedSelection.items[0].phase == .complete && reopenedSelection.items[0].batchName == "First batch")
         precondition(reopenedSelection.items[0].childIDs == [4] && reopenedSelection.items[0].archiveDate == "2026-11-29")
+        precondition(reopenedSelection.items[0].permissions == restricted)
         let resumedRequests = BackgroundHTTP.captured()
-        precondition(resumedRequests.filter { $0.url?.path == "/yearly/api/uploads" }.count == 1)
+        precondition(resumedRequests.filter { $0.url?.path == "/yearly/api/uploads/with-permissions" }.count == 1)
         precondition(resumedRequests.filter { $0.httpMethod == "PUT" && $0.url?.lastPathComponent == "1" }.count == 1)
 
         BackgroundHTTP.reset(hold: "/yearly/api/uploads")

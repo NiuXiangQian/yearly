@@ -286,7 +286,7 @@ import Photos
         guard let item = items.first(where: { $0.id == id }), let resource = item.resources.first else { return nil }
         return try? store?.file(resource, itemID: id)
     }
-    func confirm(ids: Set<UUID>, childIDs: [Int], batchName: String, archiveDate: String?, permissions: UploadPermissions) {
+    func confirm(ids: Set<UUID>, childIDs: [Int], batchName: String, archiveDate: String?, permissions: UploadPermissions = .init()) {
         guard session?.canEdit == true else { return }
         let batchName = batchName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard batchName.unicodeScalars.count <= 255 else { error = "批次名称最多 255 个字符，请缩短后上传。"; return }
