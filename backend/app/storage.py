@@ -3,6 +3,7 @@ from urllib.parse import quote
 import oss2
 from fastapi import HTTPException
 from .config import settings
+from .media_transfer import cached_preview_url
 
 
 class OSSStorage:
@@ -191,7 +192,7 @@ def get_transfer_storage():
     return OSSStorage(internal=True)
 
 
-def preview_resource(db, storage, file, purpose, expires=300, server_url=None):
+def preview_resource(db, storage, file, purpose, *, via, expires=300):
     from .models import DisplayPreview, VideoPreview, MediaFile
     from sqlalchemy import select
 
@@ -201,7 +202,7 @@ def preview_resource(db, storage, file, purpose, expires=300, server_url=None):
             return {"url": None, "status": preview.status if preview else "pending"}
         mime = "video/mp4"
         return {
-            "url": server_url(preview.object_key, "", mime) if server_url else storage.video_url(preview, expires=expires),
+            "url": cached_preview_url(preview.object_key, "", mime, expires) if via == "server" else storage.video_url(preview, expires=expires),
             "status": "ready",
             "mime_type": mime,
             "file_size": preview.file_size,
@@ -225,7 +226,7 @@ def preview_resource(db, storage, file, purpose, expires=300, server_url=None):
         key = preview.thumbnail_key if purpose == "thumbnail" else preview.image_key
         mime = "image/webp"
         return {
-            "url": server_url(key, "", mime) if server_url else storage.display_url(preview, purpose, expires=expires),
+            "url": cached_preview_url(key, "", mime, expires) if via == "server" else storage.display_url(preview, purpose, expires=expires),
             "status": "ready",
             "mime_type": mime,
             "file_size": (
@@ -236,8 +237,8 @@ def preview_resource(db, storage, file, purpose, expires=300, server_url=None):
     mime = "image/jpeg" if file.mime_type.startswith("video/") else "image/webp"
     return {
         "url": (
-            server_url(file.oss_object_key, OSSStorage.image_process(file, purpose), mime)
-            if server_url else storage.image_url(file, purpose, expires=expires)
+            cached_preview_url(file.oss_object_key, OSSStorage.image_process(file, purpose), mime, expires)
+            if via == "server" else storage.image_url(file, purpose, expires=expires)
         ),
         "status": "ready",
         "mime_type": mime,

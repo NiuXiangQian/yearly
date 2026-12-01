@@ -335,12 +335,12 @@ struct LoginCaptcha: Decodable {
         _ = try await send("/media/\(mediaID)/files/\(fileID)/restore", method: "POST", body: Data("{}".utf8))
     }
     func previewResource(mediaID: Int, fileID: Int, purpose: String, inTrash: Bool = false) async throws -> NativeMediaResource {
-        let viaServer = MediaTransferRoute.preference(MediaTransferRoute.previewKey) == .server
+        let route = MediaTransferRoute.preference(MediaTransferRoute.previewKey)
         var path = "/media/\(mediaID)/files/\(fileID)/url?purpose=\(purpose)"
         if inTrash { path += "&status=deleted" }
-        if viaServer { path += "&via=server" }
+        path += "&via=\(route.rawValue)"
         let resource: NativeMediaResource = try await get(path)
-        if viaServer, let raw = resource.url {
+        if route == .server, let raw = resource.url {
             guard let url = AppConfiguration.httpsURL(raw), site.contains(url),
                   url.path == site.basePath + "api/cached-preview" else {
                 throw UploadFailure(message: "家庭站点未返回服务器预览地址。")

@@ -343,7 +343,7 @@ def upload_status(
 def sign_part(
     tid: str,
     number: int = Query(ge=1, le=10000),
-    via: Literal["oss", "server"] = "oss",
+    via: Literal["oss", "server"] = "server",
     db=Depends(get_db),
     user=Depends(editor),
     storage=Depends(get_storage),

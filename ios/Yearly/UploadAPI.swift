@@ -62,11 +62,12 @@ struct NativeMediaResource: Decodable { let url: String?; let status: String; le
 enum MediaTransferRoute: String, CaseIterable {
     case oss, server
 
+    static let defaultRoute: Self = .server
     static let uploadKey = "yearlyUploadRoute"
     static let previewKey = "yearlyPreviewRoute"
 
     static func preference(_ key: String) -> Self {
-        UserDefaults.standard.string(forKey: key).flatMap(Self.init(rawValue:)) ?? .oss
+        UserDefaults.standard.string(forKey: key).flatMap(Self.init(rawValue:)) ?? defaultRoute
     }
 }
 
@@ -218,11 +219,11 @@ final class UploadRedirectPolicy: NSObject, URLSessionTaskDelegate {
     }
     func sign(_ task: RemoteUpload, number: Int) async throws -> URL {
         struct Signed: Decodable { let url: String }
-        let viaServer = MediaTransferRoute.preference(MediaTransferRoute.uploadKey) == .server
-        let path = "/uploads/\(task.id)/sign?number=\(number)" + (viaServer ? "&via=server" : "")
+        let route = MediaTransferRoute.preference(MediaTransferRoute.uploadKey)
+        let path = "/uploads/\(task.id)/sign?number=\(number)&via=\(route.rawValue)"
         let signed = try JSONDecoder().decode(Signed.self, from: await request(path, body: Data("{}".utf8)))
         guard let url = AppConfiguration.httpsURL(signed.url) else { throw UploadFailure(message: "服务端返回了不安全的上传地址。") }
-        if viaServer && !isServerPart(url) { throw UploadFailure(message: "家庭站点未返回服务器上传地址。") }
+        if route == .server && !isServerPart(url) { throw UploadFailure(message: "家庭站点未返回服务器上传地址。") }
         return url
     }
     private func isServerPart(_ url: URL) -> Bool {

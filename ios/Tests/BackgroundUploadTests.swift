@@ -68,13 +68,13 @@ private final class BackgroundHTTP: URLProtocol {
             }
             body = ["media_id": 42, "duplicate": false, "tasks": tasks]
         } else if request.httpMethod == "PUT" {
-            let id = request.url!.pathComponents[2], number = Int(request.url!.lastPathComponent)!
+            let id = request.url!.deletingLastPathComponent().lastPathComponent, number = Int(request.url!.lastPathComponent)!
             if Self.rejectPUT { status = 400 }
             else { Self.parts[id, default: []].append(number) }
         } else if path.hasSuffix("/sign") {
             let number = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!.queryItems!.first!.value!
             let id = request.url!.pathComponents[4]
-            body = ["url": "https://oss.invalid/parts/\(id)/\(number)"]
+            body = ["url": "https://yearly.invalid/yearly/api/upload-parts/\(id)/\(number)"]
         } else if path.hasSuffix("/complete") {
             let id = request.url!.pathComponents[4]
             let size = Self.tasks[id]!["file_size"] as! Int
@@ -192,7 +192,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
             return result
         }
 
-        BackgroundHTTP.reset(hold: "/parts/")
+        BackgroundHTTP.reset(hold: "/upload-parts/")
         let lease = ExecutionLease()
         var updates: [UploadQueue.BackgroundUpdate] = []
         let first = try queue("live", live: true, count: 2, execution: lease, updates: { updates.append($0) })
@@ -227,7 +227,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         let remainingParts = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("parts").path)
         precondition(remainingParts.isEmpty)
 
-        BackgroundHTTP.reset(hold: "/parts/")
+        BackgroundHTTP.reset(hold: "/upload-parts/")
         let foreground = try queue("return-to-foreground")
         foreground.retryInterrupted()
         foreground.enteredBackground()
@@ -242,7 +242,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         try await wait("foreground upload completes") { !foreground.running }
         precondition(foreground.items[0].phase == .complete)
 
-        BackgroundHTTP.reset(hold: "/parts/")
+        BackgroundHTTP.reset(hold: "/upload-parts/")
         let paused = try queue("manual-pause")
         paused.retryInterrupted()
         try await wait("transfer to pause") { BackgroundHTTP.waiting() }
@@ -257,7 +257,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         try await wait("explicit resume completes") { !paused.running }
         precondition(paused.items[0].phase == .complete)
 
-        BackgroundHTTP.reset(hold: "/parts/")
+        BackgroundHTTP.reset(hold: "/upload-parts/")
         let immediate = try queue("immediate-resume")
         immediate.retryInterrupted()
         try await wait("transfer to immediately resume") { BackgroundHTTP.waiting() }
@@ -266,7 +266,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         try await wait("immediate resume settles") { !immediate.running }
         precondition(immediate.items[0].phase == .complete, "pause cleanup must not cancel the new transfer")
 
-        BackgroundHTTP.reset(hold: "/parts/")
+        BackgroundHTTP.reset(hold: "/upload-parts/")
         let cancelled = try queue("cancel")
         cancelled.retryInterrupted()
         try await wait("transfer to cancel") { BackgroundHTTP.waiting() }
@@ -388,7 +388,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         try await wait("bulk retry resumes paused and failed tasks") { !restored.running }
         precondition(restored.items.allSatisfy { $0.phase == .complete })
 
-        BackgroundHTTP.reset(hold: "/parts/")
+        BackgroundHTTP.reset(hold: "/upload-parts/")
         let systemLease = ExecutionLease()
         var notifications: [UploadQueue.BackgroundUpdate] = []
         let continued = try queue("continued-processing", count: 2, execution: systemLease, updates: { notifications.append($0) })
@@ -417,7 +417,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         precondition(done.remainingBytes == 0 && continued.uploadRate == nil)
         precondition(done.completedWork == done.totalWork && continued.expireContinuedExecution(for: continuedIDs) == .complete)
 
-        BackgroundHTTP.reset(hold: "/parts/")
+        BackgroundHTTP.reset(hold: "/upload-parts/")
         let handoffLease = ExecutionLease()
         var handoffUpdates: [UploadQueue.BackgroundUpdate] = []
         let handoff = try queue("continued-expiration", live: true, count: 2, execution: handoffLease,
@@ -453,7 +453,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         try await wait("foreground resumes the saved item") { !unavailable.running }
         precondition(unavailable.items.map(\.phase) == [.complete, .paused])
 
-        BackgroundHTTP.reset(hold: "/parts/")
+        BackgroundHTTP.reset(hold: "/upload-parts/")
         let preparations = [UploadPhase.preparing, .selected, .paused].enumerated().map { index, phase in
             UploadItem(assetIdentifier: "library-\(index)", site: site.url.absoluteString, ownerID: 1,
                        name: "original-\(index)", mediaType: "photo", phase: phase)
@@ -542,7 +542,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         pausedUploads.resumePausedUploads()
         try await wait("explicit resume uploads both paused files") { !pausedUploads.running }
         precondition(pausedUploads.items.map(\.phase) == [.ready, .complete, .complete, .failed])
-        let firstPartPath = "/parts/\(firstUploadID.uuidString.lowercased())-original/1"
+        let firstPartPath = "/yearly/api/upload-parts/\(firstUploadID.uuidString.lowercased())-original/1"
         let firstPartPuts = BackgroundHTTP.captured().filter { $0.httpMethod == "PUT" && $0.url?.path == firstPartPath }
         precondition(firstPartPuts.count == 1, "Pausing must preserve server-confirmed parts")
 

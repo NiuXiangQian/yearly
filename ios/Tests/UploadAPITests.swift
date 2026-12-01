@@ -111,10 +111,10 @@ private final class MockHTTP: URLProtocol {
         defer { UserDefaults.standard.set(savedRoute, forKey: routeKey) }
         let task = RemoteUpload(id: "test-task", media_id: 42, sha256: "hash", file_size: Int64(payload.count),
                                 file_role: "original", part_size: 1024, status: "uploading")
-        UserDefaults.standard.removeObject(forKey: routeKey)
+        UserDefaults.standard.set(MediaTransferRoute.oss.rawValue, forKey: routeKey)
         let directURL = try await api.sign(task, number: 1)
-        precondition(directURL.host == "oss.invalid")
-        UserDefaults.standard.set(MediaTransferRoute.server.rawValue, forKey: routeKey)
+        precondition(directURL.host == "oss.invalid" && MockHTTP.captured().last?.url?.query == "number=1&via=oss")
+        UserDefaults.standard.removeObject(forKey: routeKey)
         let serverURL = try await api.sign(task, number: 1)
         precondition(serverURL.host == "yearly.invalid")
         try await api.put(payload, to: serverURL)

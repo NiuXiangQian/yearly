@@ -124,7 +124,7 @@ sudo systemctl reload nginx
 curl --fail https://yearly.example.com/api/health
 ```
 
-证书可通过现有 ACME 流程签发和续期。启用 HTTPS 后再开放家庭账户。CSP 允许 hash-wasm 的 WebAssembly 和 Element Plus 的 inline style，不允许第三方分析脚本。分片 PUT 请求默认直传 OSS，服务器上传使用上文的专用路由。
+证书可通过现有 ACME 流程签发和续期。启用 HTTPS 后再开放家庭账户。CSP 允许 hash-wasm 的 WebAssembly 和 Element Plus 的 inline style，不允许第三方分析脚本。分片 PUT 默认使用上文的服务器上传路由。
 
 ### 在已有 HTTPS 域名的子路径部署
 

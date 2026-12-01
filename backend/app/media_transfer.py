@@ -11,6 +11,7 @@ from .config import settings
 from .security import digest
 
 log = logging.getLogger(__name__)
+CACHED_PREVIEW_PATH = "/api/cached-preview"
 DISK_RESERVE = 512 * 1024**2
 
 
@@ -21,6 +22,10 @@ def transfer_url(path, duration, **params):
     )
     signature = digest(f"media-transfer:{path}?{query}")
     return f"{cfg.allowed_origin.rstrip('/')}{cfg.app_base_path}{path}?{query}&signature={signature}"
+
+
+def cached_preview_url(key, process, mime, expires):
+    return transfer_url(CACHED_PREVIEW_PATH, expires, key=key, process=process, mime=mime)
 
 
 def verify_transfer(path, expires, signature, **params):

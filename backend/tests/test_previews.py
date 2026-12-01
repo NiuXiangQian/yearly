@@ -13,9 +13,9 @@ from conftest import upload, file_payload
 def test_default_images_compressed_original_explicit_and_private(context):
     result = upload(context, files=[file_payload(name="photo.heic")])
     url = f"/api/media/{result['media_id']}/files/{result['tasks'][0]['file_id']}/url"
-    assert context.client.get(url).json()["url"].endswith("/preview")
+    assert context.client.get(url + "?via=oss").json()["url"].endswith("/preview")
     assert (
-        context.client.get(url + "?purpose=thumbnail").json()["mime_type"]
+        context.client.get(url + "?purpose=thumbnail&via=oss").json()["mime_type"]
         == "image/webp"
     )
     assert (
@@ -38,7 +38,7 @@ def test_pending_video_never_falls_back_to_original(context):
     url = f"/api/media/{result['media_id']}/files/{result['tasks'][0]['file_id']}/url"
     assert context.client.get(url).json() == {"url": None, "status": "pending"}
     assert (
-        context.client.get(url + "?purpose=thumbnail")
+        context.client.get(url + "?purpose=thumbnail&via=oss")
         .json()["url"]
         .endswith("thumbnail")
     )
@@ -50,7 +50,7 @@ def test_pending_video_never_falls_back_to_original(context):
         assert context.client.get(url).json() == {"url": None, "status": "failed"}
         row.status, row.object_key, row.file_size = "ready", "previews/test.mp4", 100
         db.commit()
-    data = context.client.get(url).json()
+    data = context.client.get(url + "?via=oss").json()
     assert data["url"].endswith("compressed.mp4") and data["file_size"] == 100
     assert (
         context.client.get(url + "?purpose=original")

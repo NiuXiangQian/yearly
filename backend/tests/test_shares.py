@@ -1,4 +1,6 @@
 import hashlib
+import time
+from urllib.parse import urlsplit, parse_qs
 from datetime import timedelta
 import pytest
 from sqlalchemy import select
@@ -25,6 +27,14 @@ def share(context, **kwargs):
 def public(context, data):
     context.client.cookies.clear()
     return "/api/public/shares/" + data["token"]
+
+
+def preview_ticket(url, max_ttl=60):
+    parts = urlsplit(url)
+    assert parts.netloc == "testserver" and parts.path == "/api/cached-preview"
+    query = parse_qs(parts.query, keep_blank_values=True)
+    assert 0 < int(query["expires"][0]) - int(time.time()) <= max_ttl
+    return query
 
 
 def test_share_visit_counts_and_client_deduplication(context):
@@ -177,12 +187,9 @@ def test_content_permissions_and_direct_access(context):
             )
     assert context.client.get(f'{base}/folders/{f["id"]}').status_code == 404
     assert context.client.get(base + "/days/2024-04-01").json()["items"] == []
-    assert (
-        context.client.get(f"{base}/media/{visible}/url")
-        .json()["url"]
-        .endswith("/preview")
-    )
-    assert context.storage.last_expiry == 60
+    resource = context.client.get(f"{base}/media/{visible}/url?via=oss").json()
+    assert preview_ticket(resource["url"])["mime"] == ["image/webp"]
+    assert resource["expires_in"] == 60
     assert (
         context.client.get(f"{base}/media/{visible}/url?purpose=original").status_code
         == 422
@@ -257,8 +264,9 @@ def test_expiry_revocation_owner_and_ttl(context):
     with context.db() as db:
         db.get(TimelineShare, data["id"]).expires_at = now() + timedelta(seconds=20)
         db.commit()
-    assert context.client.get(f"{base}/media/{mid}/url").status_code == 200
-    assert 1 <= context.storage.last_expiry <= 20
+    resource = context.client.get(f"{base}/media/{mid}/url").json()
+    preview_ticket(resource["url"], max_ttl=20)
+    assert 1 <= resource["expires_in"] <= 20
     with context.db() as db:
         db.get(TimelineShare, data["id"]).expires_at = now() - timedelta(seconds=1)
         db.commit()
@@ -369,12 +377,8 @@ def test_video_only_returns_compressed_preview(context):
             )
         )
         db.commit()
-    assert (
-        context.client.get(f"{base}/media/{mid}/url")
-        .json()["url"]
-        .endswith("compressed.mp4")
-    )
-    assert context.storage.last_expiry <= 60
+    ticket = preview_ticket(context.client.get(f"{base}/media/{mid}/url").json()["url"])
+    assert ticket["key"] == ["derived.mp4"] and ticket["mime"] == ["video/mp4"]
 
 
 def test_day_pagination_and_diary_exclusion(context):
@@ -547,8 +551,9 @@ def test_public_signing_cannot_cross_share_ranges_or_choose_another_object(
     other = upload(context, taken="2024-04-02T12:00:00")
     one = share(context, start_date="2024-03-31", end_date="2024-03-31")
     two = share(context, start_date="2024-04-02", end_date="2024-04-02")
-    signer = Mock(wraps=context.storage.image_url)
-    monkeypatch.setattr(context.storage, "image_url", signer)
+    from app import storage
+    signer = Mock(wraps=storage.cached_preview_url)
+    monkeypatch.setattr(storage, "cached_preview_url", signer)
     base = public(context, one)
     for suffix in ["", "?purpose=thumbnail", "?live=true"]:
         assert (
@@ -563,9 +568,11 @@ def test_public_signing_cannot_cross_share_ranges_or_choose_another_object(
         f'{base}/media/{allowed["media_id"]}/url?fid={other["tasks"][0]["file_id"]}&object_key=elsewhere.jpg&download=true'
     )
     assert result.status_code == 200
-    assert signer.call_args.args[0].id == allowed["tasks"][0]["file_id"]
-    assert signer.call_args.args[1] == "preview"
-    assert signer.call_args.kwargs["expires"] <= 60
+    ticket = preview_ticket(result.json()["url"])
+    with context.db() as db:
+        file = db.get(MediaFile, allowed["tasks"][0]["file_id"])
+        assert ticket["key"] == [file.oss_object_key]
+        assert ticket["process"] == [storage.OSSStorage.image_process(file, "preview")]
     other_base = "/api/public/shares/" + two["token"]
     assert (
         context.client.get(f'{other_base}/media/{allowed["media_id"]}/url').status_code

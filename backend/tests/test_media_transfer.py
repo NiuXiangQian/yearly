@@ -28,9 +28,9 @@ def test_server_part_uses_existing_task_and_video_worker(context, monkeypatch):
         },
     ).json()["tasks"][0]
     path = f"/api/uploads/{task['id']}"
-    server_url = client.post(path + "/sign?number=1&via=server", json={}).json()["url"]
+    server_url = client.post(path + "/sign?number=1", json={}).json()["url"]
     assert (
-        client.post(path + "/sign?number=1", json={}).json()["url"]
+        client.post(path + "/sign?number=1&via=oss", json={}).json()["url"]
         == "https://private.invalid/part"
     )
     assert context.storage.initiations == 1
@@ -77,7 +77,7 @@ def test_upload_can_resume_through_other_route(context, monkeypatch):
     ).json()
     task = result["tasks"][0]
     path = f"/api/uploads/{task['id']}"
-    assert client.post(path + "/sign?number=1", json={}).status_code == 200
+    assert client.post(path + "/sign?number=1&via=oss", json={}).status_code == 200
     with context.db() as db:
         upload_id = db.get(UploadTask, task["id"]).oss_upload_id
     context.storage.uploads[upload_id]["parts"][1] = first
@@ -109,7 +109,7 @@ def test_preview_ticket_ranges_and_cache_hit(context, monkeypatch):
         )
         db.commit()
     route = f"/api/media/{result['media_id']}/files/{file_id}/url"
-    response = context.client.get(route + "?via=server").json()
+    response = context.client.get(route).json()
     assert response["file_size"] == len(data)
     ticket = response["url"]
     assert CACHED_PREVIEW_PATH in ticket

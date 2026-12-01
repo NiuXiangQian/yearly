@@ -54,7 +54,7 @@ def test_display_images_persist_before_archive_tag(context, deleted):
     url = f"/api/media/{result['media_id']}/files/{result['tasks'][0]['file_id']}/url"
     if deleted:
         assert context.client.post(f"/api/media/{result['media_id']}/restore", json={}).status_code == 200
-    resource = context.client.get(url).json()
+    resource = context.client.get(url + "?via=oss").json()
     assert resource["url"].endswith("/preview.webp")
     assert resource["mime_type"] == "image/webp"
     assert "x-oss-process" not in resource["url"]

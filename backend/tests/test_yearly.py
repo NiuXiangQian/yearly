@@ -163,7 +163,7 @@ def test_trash_previews_respect_visibility_and_keep_media_deleted(context):
     client.cookies.set("yearly_session", "viewer")
     client.headers["X-CSRF-Token"] = "csrf-viewer"
     for purpose in ("thumbnail", "preview"):
-        response = client.get(resource, params={"status": "deleted", "purpose": purpose})
+        response = client.get(resource, params={"status": "deleted", "purpose": purpose, "via": "oss"})
         assert response.status_code == 200
         assert response.json()["url"] == f"https://private.invalid/{purpose}"
     for params in ({"purpose": "original"}, {"download": "true"}):

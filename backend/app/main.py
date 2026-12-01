@@ -80,7 +80,7 @@ from .media_batches import router as media_batches_router
 from .visibility import visible_query, visible_row
 from .accounts import require_editable
 from .storage import get_storage, get_transfer_storage, preview_resource
-from .media_transfer import transfer_url, verify_transfer
+from .media_transfer import CACHED_PREVIEW_PATH, verify_transfer
 from .preview_cache import get_preview_cache
 from .shares import router as share_router
 from .uploads import UPLOAD_PARTS_PATH, parts_router, router as upload_router
@@ -810,7 +810,7 @@ def file_url(
     download: bool = False,
     purpose: Literal["thumbnail", "preview", "original"] = "preview",
     status: Literal["active", "deleted"] = "active",
-    via: Literal["oss", "server"] = "oss",
+    via: Literal["oss", "server"] = "server",
     db=Depends(get_db),
     user=Depends(current_user),
     storage=Depends(get_storage),
@@ -837,19 +837,10 @@ def file_url(
             "file_size": file.file_size,
             "status": "ready",
         }
-    resource = preview_resource(
-        db, storage, file, purpose, server_url=cached_preview_url if via == "server" else None,
-    )
+    resource = preview_resource(db, storage, file, purpose, via=via)
     if resource["url"]:
         resource["expires_in"] = 300
     return resource
-
-
-CACHED_PREVIEW_PATH = "/api/cached-preview"
-
-
-def cached_preview_url(key, process, mime):
-    return transfer_url(CACHED_PREVIEW_PATH, 300, key=key, process=process, mime=mime)
 
 
 @app.api_route(CACHED_PREVIEW_PATH, methods=["GET", "HEAD"], include_in_schema=False)

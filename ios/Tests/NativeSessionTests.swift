@@ -231,10 +231,11 @@ private final class SessionHTTP: URLProtocol {
         try await session.login(username: "SYNTHETIC", password: "synthetic-password", captcha: captcha, position: 580)
         let previewKey = MediaTransferRoute.previewKey
         let savedPreviewPreference = UserDefaults.standard.object(forKey: previewKey)
-        UserDefaults.standard.removeObject(forKey: previewKey)
+        UserDefaults.standard.set(MediaTransferRoute.oss.rawValue, forKey: previewKey)
         let directPreview = try await session.previewResource(mediaID: 42, fileID: 1, purpose: "thumbnail")
         precondition(directPreview.url == "https://oss.invalid/preview")
-        UserDefaults.standard.set(MediaTransferRoute.server.rawValue, forKey: previewKey)
+        precondition(SessionHTTP.requests.last?.url?.query == "purpose=thumbnail&via=oss")
+        UserDefaults.standard.removeObject(forKey: previewKey)
         let serverPreview = try await session.previewResource(mediaID: 42, fileID: 1, purpose: "preview", inTrash: true)
         precondition(serverPreview.url == "https://native.invalid/yearly/api/cached-preview?signature=test")
         precondition(SessionHTTP.requests.last?.url?.query == "purpose=preview&status=deleted&via=server")

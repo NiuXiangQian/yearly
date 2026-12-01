@@ -11,7 +11,7 @@ from conftest import child, upload
 from test_folders import folder
 from test_people import person as create_person
 from test_pets import pet
-from test_shares import share
+from test_shares import preview_ticket, share
 
 
 def avatar_profile(context, name, color, sort_order=0):
@@ -149,9 +149,10 @@ def test_person_metadata_and_avatar_follow_link_expiry_and_escape_titles(context
     assert f'{base}/avatar' in page.text
     assert '/share-entry.js' in page.text
     assert '<script>' not in page.text
-    assert context.client.get(base + "/avatar", follow_redirects=False).status_code == 302
-    assert context.client.get(base + "/avatar?redirect=false").json()["url"] == "https://private.invalid/thumbnail"
-    assert context.storage.last_expiry <= 60
+    redirect = context.client.get(base + "/avatar", follow_redirects=False)
+    assert redirect.status_code == 302
+    for url in [redirect.headers["location"], context.client.get(base + "/avatar?redirect=false").json()["url"]]:
+        assert preview_ticket(url)["mime"] == ["image/webp"]
     with context.db() as db:
         record = db.get(TimelineShare, data["id"])
         if unavailable == "revoked":

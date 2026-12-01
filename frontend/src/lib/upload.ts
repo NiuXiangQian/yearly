@@ -40,10 +40,10 @@ export async function directUpload(
             xhr.status >= 200 && xhr.status < 300
               ? resolve()
               : reject(
-                  new Error(t("OSS 分片上传失败 ({p0})", { p0: xhr.status })),
+                  new Error(t("分片上传失败 ({p0})", { p0: xhr.status })),
                 );
           xhr.onerror = () =>
-            reject(new Error(t("OSS 网络请求失败，请检查 CORS 或网络")));
+            reject(new Error(t("上传请求失败，请检查网络连接")));
           xhr.ontimeout = () => reject(new Error(t("分片上传超时")));
           xhr.send(block);
         });

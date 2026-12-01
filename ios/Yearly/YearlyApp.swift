@@ -314,8 +314,8 @@ struct NativeAppShell: View {
     @StateObject private var session: NativeSession
     @StateObject private var timeline: NativeTimelineStore
     @Binding var appearance: NativeAppearance
-    @AppStorage(MediaTransferRoute.uploadKey) private var uploadRoute: MediaTransferRoute = .oss
-    @AppStorage(MediaTransferRoute.previewKey) private var previewRoute: MediaTransferRoute = .oss
+    @AppStorage(MediaTransferRoute.uploadKey) private var uploadRoute: MediaTransferRoute = .defaultRoute
+    @AppStorage(MediaTransferRoute.previewKey) private var previewRoute: MediaTransferRoute = .defaultRoute
     let queue: UploadQueue
     let editSite: () -> Void
     @State private var tab = 0

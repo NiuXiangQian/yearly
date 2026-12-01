@@ -112,7 +112,7 @@ sudo systemctl reload nginx
 curl --fail https://yearly.example.com/api/health
 ```
 
-Issue and renew certificates using your existing ACME workflow. Enable HTTPS before opening access to family accounts. The CSP permits hash-wasm WebAssembly and Element Plus inline styles, but not third-party analytics scripts. Multipart PUT requests go directly to OSS by default. Server uploads use the dedicated route above.
+Issue and renew certificates using your existing ACME workflow. Enable HTTPS before opening access to family accounts. The CSP permits hash-wasm WebAssembly and Element Plus inline styles, but not third-party analytics scripts. Multipart PUT requests use the dedicated server upload route above by default.
 
 ## 7. Release acceptance checks
 
