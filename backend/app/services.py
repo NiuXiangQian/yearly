@@ -16,11 +16,6 @@ def require_row(db, model, row_id):
     return row
 
 
-def require_analysis_allowed(media):
-    if not media.analysis_allowed:
-        raise HTTPException(403, "这份影像的上传设置禁止分析")
-
-
 def validate_children(db, ids):
     ids = set(ids)
     existing = set(

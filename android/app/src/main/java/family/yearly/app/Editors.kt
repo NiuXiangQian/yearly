@@ -53,7 +53,8 @@ fun MediaEditor(model: AppModel, memory: Memory, close: () -> Unit) {
     var location by remember { mutableStateOf(row.text("location_name")) }
     var latitude by remember { mutableStateOf(row.text("latitude")) }
     var longitude by remember { mutableStateOf(row.text("longitude")) }
-    var share by remember { mutableStateOf(row.optBoolean("share_allowed", true)) }
+    var share by remember { mutableStateOf(row.optBoolean("link_share_allowed", true)) }
+    var adminsOnly by remember { mutableStateOf(!row.optBoolean("share_allowed", true)) }
     var children by remember { mutableStateOf(row.ids("child_ids")) }
     var faceBusy by remember { mutableStateOf(false) }
     FormPage(
@@ -76,7 +77,8 @@ fun MediaEditor(model: AppModel, memory: Memory, close: () -> Unit) {
                     "location_name" to location,
                     "latitude" to latitude.takeIf(String::isNotBlank)?.toDouble(),
                     "longitude" to longitude.takeIf(String::isNotBlank)?.toDouble(),
-                    "share_allowed" to share,
+                    "share_allowed" to !adminsOnly,
+                    "link_share_allowed" to share,
                     "child_ids" to children,
                 )
             model.change("/media/${memory.id}", "PUT", body)
@@ -100,6 +102,7 @@ fun MediaEditor(model: AppModel, memory: Memory, close: () -> Unit) {
         Field("纬度", latitude) { latitude = it }
         Field("经度", longitude) { longitude = it }
         ToggleRow("允许分享", share) { share = it }
+        ToggleRow("仅管理员可见", adminsOnly) { adminsOnly = it }
         if (row.optBoolean("batch_hidden")) {
             Text("所属批次仅管理员可见", style = MaterialTheme.typography.bodySmall)
         } else if (!row.optBoolean("batch_share_allowed", true)) {

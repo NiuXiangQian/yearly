@@ -315,7 +315,8 @@ struct NativeMediaInfo: View {
             NativeFormField(title: "标签", hint: "多个标签用逗号分隔。") {
                 TextField("", text: $tags)
             }
-            Toggle("允许分享", isOn: Binding(get: { draft?.share_allowed ?? false }, set: { draft?.share_allowed = $0 }))
+            Toggle("允许分享", isOn: Binding(get: { draft?.link_share_allowed ?? true }, set: { draft?.link_share_allowed = $0 }))
+            Toggle("仅管理员可见", isOn: Binding(get: { draft?.share_allowed == false }, set: { draft?.share_allowed = !$0 }))
             if current.batch_hidden == true {
                 Label("所属批次仅管理员可见", systemImage: "eye.slash")
                     .font(.footnote).foregroundStyle(NativeTheme.secondaryText)
@@ -415,6 +416,7 @@ struct NativeMediaInfo: View {
                 "title": draft.title ?? "", "batch_name": draft.batch_name ?? "",
                 "remark": draft.remark ?? "", "location_name": draft.location_name ?? "",
                 "share_allowed": draft.share_allowed ?? false, "time_unknown": draft.time_unknown ?? false,
+                "link_share_allowed": draft.link_share_allowed ?? true,
                 "timeline_date": useArchive ? NativeDay.string(archive) as Any : NSNull(),
                 "corrected_taken_at_local": time as Any? ?? NSNull(),
                 "corrected_offset_minutes": offset as Any? ?? NSNull(),

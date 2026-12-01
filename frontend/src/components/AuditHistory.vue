@@ -33,6 +33,7 @@ const fields: Record<string, string> = {
   password: "密码",
   status: "状态",
   share_allowed: "允许分享",
+  link_share_allowed: "允许链接分享",
   hidden: "仅管理员可见",
   note: "批次备注",
   child_ids: "人物与宠物",

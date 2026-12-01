@@ -36,6 +36,7 @@ class ChildIn(BaseModel):
 
 class MediaEdit(BaseModel):
     share_allowed: bool = True
+    link_share_allowed: bool = True
     batch_name: str = Field(default="", max_length=255)
     timeline_date: date | None = None
     time_unknown: bool = False
@@ -83,7 +84,7 @@ class FileIn(BaseModel):
 class UploadIn(BaseModel):
     purpose: Literal["memory", "avatar"] = "memory"
     share_allowed: bool | None = None
-    analysis_allowed: bool | None = None
+    link_share_allowed: bool | None = None
     folder_id: int | None = Field(default=None, ge=1)
     batch_name: str = Field(default="", max_length=255)
     timeline_date: date | None = None
@@ -120,7 +121,7 @@ class UploadIn(BaseModel):
             or self.child_ids
             or self.folder_id
             or self.share_allowed is not None
-            or self.analysis_allowed is not None
+            or self.link_share_allowed is not None
         ):
             raise ValueError("独立头像需为 1 MiB 以内的 JPG、PNG 或 WebP 图片，不能归入时间线或文件夹")
         roles = [f.file_role for f in self.files]

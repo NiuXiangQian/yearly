@@ -31,9 +31,9 @@ OSS 图片处理与截帧可能有处理费用，生成视频预览也有首次�
 
 ## 上传权限
 
-上传创建接口接受 `analysis_allowed` 和 `share_allowed`，新影像的默认值均为 `true`。`share_allowed: false` 将影像设为仅管理员可见，公开链接也会排除它。`analysis_allowed: false` 禁止智能搜索索引、人脸与宠物识别、自动标签、AI 采访和画质复核，浏览预览仍正常生成。两个选项独立生效。
+上传创建和影像编辑接口接受 `link_share_allowed` 和 `share_allowed`，新影像的默认值均为 `true`。`link_share_allowed: false` 从分享链接中排除影像，家庭成员仍可按原权限查看。`share_allowed: false` 将影像设为仅管理员可见，分享链接也会排除它。
 
-iOS 提交限制性权限使用 `POST /api/uploads/with-permissions`，其余分片及完成接口相同。续传使用首次提交的权限。检测到相同原件且所提交权限与现有记录不一致时返回 409，现有权限保持原值。升级时先执行迁移 `0032`，更新智能搜索索引和自动整理进程后再更新 API。
+iOS 提交限制性权限使用 `POST /api/uploads/with-permissions`，其余分片及完成接口相同。续传使用首次提交的权限。检测到相同原件且权限与现有记录不一致时返回 409，现有权限保持原值。升级时先执行迁移 `0032_link_sharing`，再更新 API。
 
 ## Bucket 与 RAM
 

@@ -62,6 +62,7 @@ async function save() {
       time_unknown: form.value.time_unknown,
       title: form.value.title,
       share_allowed: form.value.share_allowed,
+      link_share_allowed: form.value.link_share_allowed,
       batch_name: form.value.batch_name,
       timeline_date: form.value.timeline_date || null,
       remark: form.value.remark,
@@ -157,13 +158,17 @@ async function trash() {
         <form @submit.prevent="save">
           <label class="checkbox-label"
             ><input
-              v-model="form.share_allowed"
+              v-model="form.link_share_allowed"
               type="checkbox"
               :disabled="!editable"
             />{{ t("允许分享") }}</label
           >
+          <label class="checkbox-label">
+            <input v-model="form.share_allowed" type="checkbox" :true-value="false" :false-value="true" :disabled="!editable" />
+            {{ t("仅管理员可见") }}
+          </label>
           <p class="muted">
-            {{ t(media.batch_hidden ? "所属批次仅管理员可见" : media.batch_share_allowed === false ? "所属批次已关闭链接分享" : "关闭后，此文件仅管理员可见，也不会出现在任何分享链接中。") }}
+            {{ t(media.batch_hidden ? "所属批次仅管理员可见" : media.batch_share_allowed === false ? "所属批次已关闭链接分享" : "仅管理员可见的影像不会出现在分享链接里。") }}
           </p>
           <div class="form-row">
             <label>

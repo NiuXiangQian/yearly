@@ -55,13 +55,13 @@ struct UploadPermissionControls: View {
     @Binding var permissions: UploadPermissions
 
     var body: some View {
-        Toggle("允许分析", isOn: $permissions.analysisAllowed)
-            .accessibilityIdentifier("upload-allow-analysis")
+        Toggle("允许分享", isOn: $permissions.linkSharingAllowed)
+            .accessibilityIdentifier("upload-allow-sharing")
         Toggle("仅管理员可见", isOn: $permissions.adminsOnly)
             .accessibilityIdentifier("upload-admins-only")
     }
 
-    static let explanation = "分析用于智能搜索、人脸和宠物识别等功能。仅管理员可见的影像也不会出现在分享链接里。"
+    static let explanation = "关闭分享后，家庭成员仍可按原权限查看。仅管理员可见的影像不会出现在分享链接里。"
 }
 
 enum NativeTheme {

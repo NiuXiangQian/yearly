@@ -31,7 +31,7 @@ from .models import (
     VideoPreview,
 )
 from .security import admin
-from .services import media_data, require_analysis_allowed, sync_review_albums
+from .services import media_data, sync_review_albums
 from .storage import get_storage
 
 router = APIRouter(prefix="/api/pets", tags=["宠物确认"])
@@ -112,7 +112,6 @@ def dog_media():
         .where(
             Media.status == "active",
             Media.purpose == "memory",
-            Media.analysis_allowed.is_(True),
             MediaSearchIndex.status == "ready",
             or_(
                 MediaSearchIndex.description.contains("狗"),
@@ -214,7 +213,6 @@ def items(db, rows, round_scores=True):
 
 
 def analyze(db, storage, media):
-    require_analysis_allowed(media)
     file = db.scalar(
         select(MediaFile).where(
             MediaFile.media_id == media.id,

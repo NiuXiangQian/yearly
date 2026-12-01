@@ -28,9 +28,9 @@ Integrity errors return 409 and prevent publication. If an assembled object diff
 
 ## Upload permissions
 
-Upload creation accepts `analysis_allowed` and `share_allowed`. Both default to `true` for new media. Set `share_allowed` to `false` for administrator-only viewing, including exclusion from public share links. Set `analysis_allowed` to `false` to skip search indexing, face and pet recognition, automatic tags, AI interviews, and quality analysis. Standard browsing previews remain available.
+Upload creation and media editing accept `link_share_allowed` and `share_allowed`. Both default to `true` for new media. Set `link_share_allowed` to `false` to exclude media from share links while retaining family access. Set `share_allowed` to `false` for administrator-only viewing, including exclusion from public share links.
 
-iOS submits restrictive choices to `POST /api/uploads/with-permissions` and uses the usual endpoints for parts and completion. Retries reuse the original permissions. A duplicate with different explicit permissions returns 409 and preserves the existing record. Apply migration `0032`, then update the search indexer and automatic organization worker before updating the API.
+iOS submits restrictive choices to `POST /api/uploads/with-permissions` and uses the usual endpoints for parts and completion. Retries reuse the original permissions. A duplicate with different explicit permissions returns 409 and preserves the existing record. Apply migration `0032_link_sharing` before updating the API.
 
 ## Bucket and RAM configuration
 

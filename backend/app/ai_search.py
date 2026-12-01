@@ -263,8 +263,7 @@ def embed_texts(db, values):
 
 
 def indexed_query(user):
-    return visible_query(select(Media).where(Media.status == "active", Media.purpose == "memory",
-                                             Media.analysis_allowed.is_(True)), Media, user)
+    return visible_query(select(Media).where(Media.status == "active", Media.purpose == "memory"), Media, user)
 
 
 def search_context(media, index):
@@ -989,7 +988,7 @@ def index_one(db, storage, *, refresh_context=True):
         .outerjoin(MediaSearchIndex, MediaSearchIndex.media_id == Media.id)
         .outerjoin(DisplayPreview, DisplayPreview.sha256 == MediaFile.sha256)
         .outerjoin(VideoPreview, VideoPreview.sha256 == MediaFile.sha256)
-        .where(Media.status == "active", Media.purpose == "memory", Media.analysis_allowed.is_(True), MediaFile.file_role == "original",
+        .where(Media.status == "active", Media.purpose == "memory", MediaFile.file_role == "original",
                MediaFile.upload_status == "complete", MediaSearchIndex.media_id.is_(None),
                ((Media.media_type == "video") & (VideoPreview.status == "ready")) |
                ((Media.media_type != "video") & (DisplayPreview.status == "ready")))
@@ -1021,7 +1020,7 @@ def index_one(db, storage, *, refresh_context=True):
 
 def ready_search_rows():
     return select(Media, MediaSearchIndex).join(MediaSearchIndex).where(
-        Media.status == "active", Media.purpose == "memory", Media.analysis_allowed.is_(True), MediaSearchIndex.status == "ready",
+        Media.status == "active", Media.purpose == "memory", MediaSearchIndex.status == "ready",
     ).options(
         load_only(Media.id, Media.tags, Media.title, Media.batch_name, Media.remark, Media.location_name,
                   Media.latitude, Media.longitude, Media.taken_at_local, Media.time_unknown,

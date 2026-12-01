@@ -169,7 +169,7 @@ fun MediaScreen(
                                             menu = false
                                             navigate(Destination("shares", ids = setOf(memory.id)))
                                         },
-                                        enabled = !memory.batchSharingLocked,
+                                        enabled = !memory.sharingLocked,
                                     )
                                     DropdownMenuItem(
                                         { Text("移入回收站") },

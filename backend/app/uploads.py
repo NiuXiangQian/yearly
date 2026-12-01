@@ -81,7 +81,7 @@ def create_upload(
     storage=Depends(get_storage),
 ):
     cfg = settings()
-    permission_fields = {"share_allowed", "analysis_allowed"}
+    permission_fields = {"share_allowed", "link_share_allowed"}
     permissions = data.model_dump(include=permission_fields, exclude_none=True)
     # All upload creators share a short DB-only critical section. A per-owner lock
     # cannot prevent two family members reserving the same originals concurrently.

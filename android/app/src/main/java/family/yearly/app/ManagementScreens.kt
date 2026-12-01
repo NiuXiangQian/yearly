@@ -454,6 +454,7 @@ val fieldLabels =
         "password" to "密码",
         "status" to "状态",
         "share_allowed" to "允许分享",
+        "link_share_allowed" to "允许链接分享",
         "hidden" to "仅管理员可见",
         "note" to "批次备注",
         "child_ids" to "人物与宠物",

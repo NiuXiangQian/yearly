@@ -629,7 +629,7 @@ def edit_media(mid: int, data: MediaEdit, db=Depends(get_db), user=Depends(edito
     pin_manual_people(db, mid, set(data.child_ids) - current)
     set_children(db, mid, data.child_ids, MediaChild)
     excluded = {"child_ids"} | (
-        {"batch_name", "timeline_date", "share_allowed"} - data.model_fields_set
+        {"batch_name", "timeline_date", "share_allowed", "link_share_allowed"} - data.model_fields_set
     )
     for key, value in data.model_dump(exclude=excluded).items():
         setattr(media, key, value)

@@ -138,7 +138,8 @@ data class Memory(val raw: JSONObject) {
     val title = raw.text("title")
     val label = title.ifBlank { raw.text("batch_name").ifBlank { "珍藏的瞬间" } }
     val type = raw.text("media_type", "photo")
-    val batchSharingLocked = raw.optBoolean("batch_hidden") || !raw.optBoolean("batch_share_allowed", true)
+    val sharingLocked = !raw.optBoolean("share_allowed", true) || !raw.optBoolean("link_share_allowed", true) ||
+        raw.optBoolean("batch_hidden") || !raw.optBoolean("batch_share_allowed", true)
     val day =
         listOf("timeline_day", "timeline_date", "taken_at_local", "start_at")
             .firstNotNullOfOrNull { raw.text(it).takeIf(String::isNotBlank) }

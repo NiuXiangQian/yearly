@@ -85,7 +85,7 @@ struct UploadResource: Codable, Equatable {
     }
 }
 struct UploadPermissions: Codable, Equatable {
-    var analysisAllowed = true
+    var linkSharingAllowed = true
     var adminsOnly = false
 }
 
@@ -169,7 +169,7 @@ struct UploadItem: Codable, Identifiable {
         json["timeline_date"] = archiveDate as Any? ?? NSNull()
         if let permissions {
             json["share_allowed"] = !permissions.adminsOnly
-            json["analysis_allowed"] = permissions.analysisAllowed
+            json["link_share_allowed"] = permissions.linkSharingAllowed
         }
         return try JSONSerialization.data(withJSONObject: json, options: [.sortedKeys])
     }

@@ -20,7 +20,7 @@ def family_visibility(model):
 
 def sharing_visibility(model):
     visibility = family_visibility(model)
-    return and_(visibility, Media.batch_share_allowed) if model is Media else visibility
+    return and_(visibility, Media.link_share_allowed.is_(True), Media.batch_share_allowed) if model is Media else visibility
 
 
 def visible_query(query, model, user):

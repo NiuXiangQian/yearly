@@ -230,8 +230,8 @@ import UniformTypeIdentifiers
         live.childIDs = [1, 2, 3]
         live.archiveDate = "2024-01-02"
         let defaultPayload = try JSONSerialization.jsonObject(with: live.body()) as! [String: Any]
-        expect(defaultPayload["share_allowed"] == nil && defaultPayload["analysis_allowed"] == nil, "existing queued uploads keep their request body")
-        live.permissions = UploadPermissions(analysisAllowed: false, adminsOnly: true)
+        expect(defaultPayload["share_allowed"] == nil && defaultPayload["link_share_allowed"] == nil, "existing queued uploads keep their request body")
+        live.permissions = UploadPermissions(linkSharingAllowed: false, adminsOnly: true)
         try store.save([live])
         var duplicate = live
         duplicate.name = "renamed original"
@@ -254,7 +254,7 @@ import UniformTypeIdentifiers
         let payload = try JSONSerialization.jsonObject(with: recovered.body()) as! [String: Any]
         expect((payload["files"] as? [[String: Any]])?.count == 2, "one request contains both roles")
         expect(payload["child_ids"] as? [Int] == [1, 2, 3], "one association list for all people and pets")
-        expect(payload["share_allowed"] as? Bool == false && payload["analysis_allowed"] as? Bool == false,
+        expect(payload["share_allowed"] as? Bool == false && payload["link_share_allowed"] as? Bool == false,
                "restart preserves both upload permissions in the creation request")
         live.resources.removeLast()
         await rejects("incomplete Live Photo creation") { _ = try live.body() }

@@ -53,7 +53,7 @@ struct NativeUploadView: View {
         }
         let title = batchName.trimmingCharacters(in: .whitespacesAndNewlines)
         if !title.isEmpty { details.append(title) }
-        if !permissions.analysisAllowed { details.insert("禁止分析", at: 0) }
+        if !permissions.linkSharingAllowed { details.insert("禁止分享", at: 0) }
         if permissions.adminsOnly { details.insert("仅管理员可见", at: 0) }
         return details.joined(separator: " · ")
     }
@@ -614,8 +614,8 @@ struct NativeUploadView: View {
             if item.permissions?.adminsOnly == true {
                 Label("仅管理员可见", systemImage: "lock").font(.caption).foregroundStyle(.secondary)
             }
-            if item.permissions?.analysisAllowed == false {
-                Text("禁止分析").font(.caption).foregroundStyle(.secondary)
+            if item.permissions?.linkSharingAllowed == false {
+                Text("禁止分享").font(.caption).foregroundStyle(.secondary)
             }
             if !item.warning.isEmpty { Text(item.warning).font(.caption).foregroundStyle(.orange) }
             if let progress {

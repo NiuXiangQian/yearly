@@ -126,7 +126,7 @@ class Media(Base, Timestamp, ModifiedBy):
     share_allowed: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="1"
     )
-    analysis_allowed: Mapped[bool] = mapped_column(
+    link_share_allowed: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="1"
     )
     __tablename__ = "media"

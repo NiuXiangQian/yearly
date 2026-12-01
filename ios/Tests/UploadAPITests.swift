@@ -77,7 +77,7 @@ private final class MockHTTP: URLProtocol {
         precondition(create.value(forHTTPHeaderField: "Origin") == "https://yearly.invalid")
         precondition(create.value(forHTTPHeaderField: "X-CSRF-Token") == "synthetic-csrf")
         precondition(create.value(forHTTPHeaderField: "Idempotency-Key") == key.uuidString.lowercased())
-        let restrictedBody = Data(#"{"share_allowed":false,"analysis_allowed":false}"#.utf8)
+        let restrictedBody = Data(#"{"share_allowed":false,"link_share_allowed":false}"#.utf8)
         let restricted = try await api.create(body: restrictedBody, key: key, withPermissions: true)
         precondition(restricted.media_id == 43 && MockHTTP.captured().last?.url?.path == "/yearly/api/uploads/with-permissions")
         MockHTTP.reset()
