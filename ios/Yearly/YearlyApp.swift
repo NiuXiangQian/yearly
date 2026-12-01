@@ -310,6 +310,7 @@ struct YearlyRootView: View {
 }
 
 struct NativeAppShell: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @StateObject private var session: NativeSession
     @StateObject private var timeline: NativeTimelineStore
     @Binding var appearance: NativeAppearance
@@ -370,7 +371,7 @@ struct NativeAppShell: View {
                     .pickerStyle(.inline)
                     .labelsHidden()
                 } footer: {
-                    Text(footer)
+                    Text(footer).foregroundStyle(NativeTheme.secondaryText)
                 }
             }
             .scrollContentBackground(.hidden)
@@ -378,9 +379,13 @@ struct NativeAppShell: View {
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
         } label: {
-            HStack(spacing: 12) {
-                NativeSettingsLabel(title: title, symbol: symbol)
-                Text(value).foregroundStyle(NativeTheme.secondaryText)
+            if dynamicTypeSize.isAccessibilitySize {
+                NativeSettingsLabel(title: title, symbol: symbol, detail: value)
+            } else {
+                HStack(spacing: 12) {
+                    NativeSettingsLabel(title: title, symbol: symbol)
+                    Text(value).foregroundStyle(NativeTheme.secondaryText)
+                }
             }
         }
         .accessibilityLabel(title)
