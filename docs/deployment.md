@@ -66,11 +66,11 @@ export PYTHONPATH="$PWD/backend"
 
 执行数据库迁移 `0015`，安装更新后的 `backend/requirements.txt`，并启动现有 `generate-previews --watch` 服务。任务同时保存照片的 480px / 1600px WebP、视频 MP4 与 WebP 封面。旧文件自动补齐，失败任务可通过 `generate-previews --retry-failed` 重新生成。OSS 拒绝处理超大图片时，后台从已校验原件本地生成 WebP，HEIC 由 pillow-heif 解码。
 
-在对应环境配置 `OSS_ARCHIVE_ORIGINALS=true`，并执行 `scripts/manage.sh test configure-archive`（正式环境将 test 改为 production）。命令保留既有生命周期规则，添加 `originals/` 且带 `yearly-preview=ready-v1` 标签的深度冷归档规则，上传满 1 天后转换。后台在独立预览完整就绪后标记每份原件，头像和 `previews/` 继续标准存储。同地域 ECS 后台可配置 `OSS_INTERNAL_ENDPOINT`，API 为浏览器签发地址继续使用公网 Endpoint / 自定义域名。
+新上传原件使用标准存储。部署时保持 `OSS_ARCHIVE_ORIGINALS=false`，并在对应 OSS 桶禁用生命周期规则 `yearly-originals-deep-archive-v1`。升级配置后重启预览任务，使其停止给原件添加归档标签。照片和视频的独立预览照常生成。同地域 ECS 后台可配置 `OSS_INTERNAL_ENDPOINT`，API 为浏览器签发地址继续使用公网 Endpoint / 自定义域名。
 
 新增权限见 `deploy/oss-ram-policy.json`。原件深度冷归档采用本地冗余，最短保留期 180 天。查看原件接口返回 archived / restoring 状态，登录用户可通过 POST `/api/media/{mid}/files/{fid}/restore` 申请 Bulk 解冻，通常 48 小时，完成后提供 1 天下载窗口。Web 展示解冻申请与状态，iOS 保存到相册时为 Live Photo 的两份原件一起申请解冻。公开分享继续读取独立预览。
 
-`backup` 会为缺少本地备份的归档原件申请解冻，保留本次已下载文件并提示解冻后重试。清单恢复会清除旧 Bucket 的归档就绪标记，由目标环境重新生成预览并标记。
+`backup` 会为缺少本地备份的归档原件申请解冻，保留本次已下载文件并提示解冻后重试。清单恢复会清除旧 Bucket 的归档就绪标记，目标环境照常生成预览。
 
 ## 4. 构建静态前端
 

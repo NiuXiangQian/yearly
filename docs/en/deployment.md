@@ -61,6 +61,8 @@ Alternatively, import `deploy/schema-mysql57.sql` manually and then run `alembic
 
 Follow [storage and metadata](storage-and-metadata.md) to create or choose a private bucket and configure the region required for V4 signing, CORS, RAM permissions, and an HTTPS domain. Use a dedicated RAM user's credentials in production, never the main account's access keys. Store them only in the server's `.env.production`.
 
+New originals use Standard storage. Keep `OSS_ARCHIVE_ORIGINALS=false` and disable the `yearly-originals-deep-archive-v1` lifecycle rule in the OSS bucket. Restart the preview worker after changing its configuration so it stops tagging originals for archival. The worker continues to generate photo and video previews.
+
 ## 4. Build the frontend
 
 ```bash
