@@ -167,10 +167,7 @@ struct NativeUploadView: View {
         }
     }
 
-    @ViewBuilder private var uploadSummary: some View {
-        let canPause = !queue.activeConfirmedUploadIDs.isEmpty
-        let canResume = pending.contains { $0.confirmed && $0.phase == .paused }
-        let cancellableUploads = queue.activeConfirmedUploadIDs.union(queue.pausedConfirmedUploadIDs)
+    @ViewBuilder private func uploadSummary(canPause: Bool, canResume: Bool) -> some View {
         let paused = !canPause && canResume
         let hasProgress = uploadSize > 0 && batchResult == nil
         if canPause || canResume || hasProgress {
@@ -214,32 +211,6 @@ struct NativeUploadView: View {
                     }
                     .font(.caption)
                     .foregroundStyle(NativeTheme.secondaryText)
-                }
-                uploadActionLayout {
-                    if canPause || canResume {
-                        Button {
-                            if canPause { queue.pauseUploads() }
-                            else {
-                                IOSUploadNotifications.requestPermission()
-                                queue.resumePausedUploads()
-                            }
-                        } label: {
-                            Label(canPause ? "暂停上传" : "继续上传", systemImage: canPause ? "pause.fill" : "play.fill")
-                        }
-                        .buttonStyle(UploadTaskActionStyle(emphasized: true))
-                        .disabled(!session.canEdit)
-                        .accessibilityHint(canPause ? "暂停正在上传和排队的文件" : "继续所有已暂停的上传任务")
-                        .accessibilityIdentifier(canPause ? "upload-pause-queue" : "upload-resume-queue")
-                    }
-                    if !cancellableUploads.isEmpty {
-                        Button { restoreSelection(cancellableUploads) } label: {
-                            Label("取消上传", systemImage: "arrow.uturn.backward")
-                        }
-                        .buttonStyle(UploadTaskActionStyle())
-                        .disabled(!session.canEdit)
-                        .accessibilityHint("将正在上传、排队和暂停的文件退回待上传")
-                        .accessibilityIdentifier("upload-cancel-queue")
-                    }
                 }
             }
             .padding(.vertical, 6)
@@ -316,13 +287,24 @@ struct NativeUploadView: View {
         .accessibilityIdentifier(finished ? "upload-finished-tasks" : "upload-current-tasks")
     }
 
-    private var canPause: Bool { pending.contains { $0.phase.canPause } }
     private var hasLimitedAccess: Bool { PHPhotoLibrary.authorizationStatus(for: .readWrite) == .limited }
 
-    private var taskMenu: some View {
+    private func taskMenu(cancellableUploads: Set<UUID>) -> some View {
         Menu {
-            if !showFinished && canPause {
-                Button { queue.pauseAll() } label: { Label("全部暂停", systemImage: "pause.circle") }
+            if !showFinished {
+                Section {
+                    if !cancellableUploads.isEmpty {
+                        Button { restoreSelection(cancellableUploads) } label: {
+                            Label("取消上传", systemImage: "arrow.uturn.backward")
+                        }
+                        .disabled(!session.canEdit)
+                        .accessibilityHint("将正在上传、排队和暂停的文件退回待上传")
+                        .accessibilityIdentifier("upload-cancel-queue")
+                    }
+                    if pending.contains(where: { $0.phase.canPause }) {
+                        Button { queue.pauseAll() } label: { Label("全部暂停", systemImage: "pause.circle") }
+                    }
+                }
             }
             if hasLimitedAccess {
                 Button { presentLimitedPicker() } label: { Label("管理允许访问的照片", systemImage: "photo.on.rectangle") }
@@ -334,6 +316,7 @@ struct NativeUploadView: View {
             Label("任务操作", systemImage: "ellipsis.circle")
         }
         .labelStyle(.iconOnly)
+        .accessibilityIdentifier("upload-task-menu")
     }
 
     private var currentStatus: some View {
@@ -683,7 +666,7 @@ struct NativeUploadView: View {
         .padding(.vertical, 8)
     }
 
-    private var taskList: some View {
+    private func taskList(canPause: Bool, canResume: Bool) -> some View {
         let current = pending
         return List {
             if showFinished || (current.isEmpty && addingCount == 0) {
@@ -707,7 +690,7 @@ struct NativeUploadView: View {
                 if current.isEmpty && addingCount == 0 && !openingPicker && batchResult == nil {
                     emptyQueue
                 }
-                uploadSummary.listRowBackground(NativeTheme.background)
+                uploadSummary(canPause: canPause, canResume: canResume).listRowBackground(NativeTheme.background)
                 ForEach(uploadingTasks) { taskRow($0) }
                 preparationSection
                 ForEach(queuedTasks) { taskRow($0) }
@@ -721,18 +704,45 @@ struct NativeUploadView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        let activeUploads = queue.activeConfirmedUploadIDs
+        let pausedUploads = queue.pausedConfirmedUploadIDs
+        let canPause = !activeUploads.isEmpty
+        let canResume = !pausedUploads.isEmpty
+        return NavigationStack {
             VStack(spacing: 0) {
                 taskFilters
-                taskList
+                taskList(canPause: canPause, canResume: canResume)
             }
             .navigationTitle("上传任务")
             .navigationBarTitleDisplayMode(.inline)
             .background(NativeTheme.background)
             .tint(NativeTheme.accent)
             .toolbar {
+                if !showFinished && (canPause || canResume) {
+                    ToolbarItem(placement: .navigationBarLeading) {
+                        Button {
+                            if canPause { queue.pauseUploads() }
+                            else {
+                                IOSUploadNotifications.requestPermission()
+                                queue.resumePausedUploads()
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: canPause ? "pause.fill" : "play.fill")
+                                Text(canPause ? "暂停" : "继续")
+                            }
+                            .font(.callout.weight(.semibold))
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                        }
+                        .disabled(!session.canEdit)
+                        .accessibilityLabel(canPause ? "暂停上传" : "继续上传")
+                        .accessibilityHint(canPause ? "暂停正在上传和排队的文件" : "继续所有已暂停的上传任务")
+                        .accessibilityIdentifier(canPause ? "upload-pause-queue" : "upload-resume-queue")
+                    }
+                }
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
-                    taskMenu
+                    taskMenu(cancellableUploads: activeUploads.union(pausedUploads))
                     if showFinished || !pending.isEmpty || batchResult != nil || addingCount > 0 {
                         addMediaButton.labelStyle(.iconOnly)
                     }
