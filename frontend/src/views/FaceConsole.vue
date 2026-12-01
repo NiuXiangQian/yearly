@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import { ArrowLeft, ArrowRight, Check, Image, Layers, RefreshCw, ScanFace } from "lucide-vue-next";
 import { api, localDate, post, put } from "../lib/api";
 import { t } from "../lib/i18n";
@@ -29,8 +29,18 @@ const stopScan = ref(false);
 const scanned = ref(0);
 const error = ref("");
 const notice = ref<{ text: string; params?: { n: number } }>();
+let refreshTimer: number;
+let refreshing = false;
 
-onBeforeUnmount(() => { stopScan.value = true; });
+onMounted(() => {
+  refreshTimer = window.setInterval(refreshPending, 15_000);
+  document.addEventListener("visibilitychange", refreshPending);
+});
+onBeforeUnmount(() => {
+  stopScan.value = true;
+  window.clearInterval(refreshTimer);
+  document.removeEventListener("visibilitychange", refreshPending);
+});
 
 const items = computed(() => queue.value?.items ?? []);
 const activeIndex = computed(() => items.value.findIndex(face => face.id === activeId.value));
@@ -54,14 +64,31 @@ const canConfirm = computed(() => {
   return choice.value !== current.value.child_id || !!current.value.auto_assigned;
 });
 
-async function load(targetBefore = before.value, targetScope = scope.value) {
-  loading.value = true;
-  error.value = "";
+function canRefreshPending() {
+  return scope.value === "pending" && queue.value?.auto_link_enabled && queue.value.pending_faces > 0 &&
+    !locked.value && !batching.value && !previewing.value && !error.value && !document.hidden;
+}
+
+function refreshPending() {
+  if (!refreshing && canRefreshPending()) void load(before.value, scope.value, true);
+}
+
+async function load(targetBefore = before.value, targetScope = scope.value, background = false) {
+  const previousQueue = queue.value;
+  const previousItems = previousQueue?.items;
+  if (background) refreshing = true;
+  else {
+    loading.value = true;
+    error.value = "";
+  }
   try {
     const params = new URLSearchParams({ scope: targetScope, limit: "12" });
     if (targetBefore != null) params.set("before", String(targetBefore));
     const data = await api<ReviewQueue>(`/faces/review?${params}`);
+    if (background && (!canRefreshPending() || queue.value !== previousQueue || queue.value?.items !== previousItems)) return false;
     const samePage = targetBefore === before.value && targetScope === scope.value;
+    const previousId = activeId.value;
+    const restoreFocus = background && workspace.value?.contains(document.activeElement);
     const priorChoices = Object.fromEntries(items.value
       .filter(face => choices.value[face.id] !== undefined && choices.value[face.id] !== face.child_id)
       .map(face => [face.id, choices.value[face.id]]));
@@ -69,7 +96,14 @@ async function load(targetBefore = before.value, targetScope = scope.value) {
     queue.value = data;
     scope.value = targetScope;
     before.value = targetBefore;
-    if (!samePage || !items.value.some(face => face.id === activeId.value)) activeId.value = items.value[0]?.id;
+    if (!samePage) activeId.value = items.value[0]?.id;
+    else if (!items.value.some(face => face.id === previousId)) {
+      activeId.value = items.value.find(face => previousId !== undefined && face.id < previousId)?.id ?? items.value[0]?.id;
+      if (background && previousId !== undefined) {
+        notice.value = { text: "待确认队列已更新。" };
+        if (restoreFocus) await nextTick(() => workspace.value?.focus({ preventScroll: true }));
+      }
+    }
     if (batching.value) {
       const available = new Set(similar.value.map(face => face.id));
       batchIds.value = batchIds.value.filter(id => available.has(id));
@@ -77,10 +111,11 @@ async function load(targetBefore = before.value, targetScope = scope.value) {
     }
     return true;
   } catch (e) {
-    error.value = (e as Error).message;
+    if (!background) error.value = (e as Error).message;
     return false;
   } finally {
-    loading.value = false;
+    if (background) refreshing = false;
+    else loading.value = false;
   }
 }
 
@@ -160,7 +195,12 @@ async function save(action: "confirm" | "ignore" | "reopen" = "confirm") {
     await nextTick();
     workspace.value?.focus({ preventScroll: true });
   } catch (e) {
-    error.value = (e as Error).message;
+    const failure = e as Error & { status?: number };
+    if (scope.value === "pending" && !batching.value && failure.status === 409 &&
+        await load() && !items.value.some(item => item.id === face.id)) {
+      notice.value = { text: "待确认队列已更新。" };
+      await nextTick(() => workspace.value?.focus({ preventScroll: true }));
+    } else error.value = failure.message;
   } finally {
     saving.value = false;
   }
@@ -296,7 +336,7 @@ void load();
             </div>
             <section class="candidate-panel" :aria-label="t('候选人物')">
               <h3>{{ t(!batching && current.candidates.length ? "点候选确认人物" : "候选人物") }}</h3>
-              <div v-if="current.candidates.length" class="candidate-grid">
+              <div v-if="current.candidates.length" :key="current.id" class="candidate-grid">
                 <button v-for="(candidate, index) in current.candidates" :key="candidate.child_id" type="button" class="candidate-choice"
                   :class="{ chosen: choice === candidate.child_id }"
                   :aria-label="t(batching ? '选择 {name}' : '确认为 {name}', { name: candidate.name })"
@@ -330,7 +370,7 @@ void load();
             </div>
           </section>
 
-          <section class="review-actions" aria-labelledby="face-people-heading">
+          <section :key="current.id" class="review-actions" aria-labelledby="face-people-heading">
             <h3 id="face-people-heading">{{ t(batching ? "为所选人脸选择人物" : "点姓名确认人物") }}</h3>
             <div v-if="people.length" class="child-picker person-choices">
               <button v-for="person in people" :key="person.id" type="button" class="child-pill"

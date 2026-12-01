@@ -20,7 +20,7 @@ vi.mock("../../components/MotionDialog.vue", () => ({ default: {
 } }));
 
 const face = (id: number, group?: number): ReviewFace => ({
-  id, thumbnail: "virtual-crop", child_id: null, ignored: false, frame_seconds: id === 21 ? 4.5 : null,
+  id, thumbnail: `virtual-crop-${id}`, child_id: null, ignored: false, frame_seconds: id === 21 ? 4.5 : null,
   review_group_id: group,
   media: { id: id + 100, title: "", media_type: id === 21 ? "video" : "photo", timeline_day: "2026-12-01", taken_at_local: null, tags: [], remark: "", child_ids: [], files: [] },
   candidates: [{ child_id: 7, name: "家人甲", similarity: .9, reference_thumbnail: "virtual-reference" }],
@@ -33,8 +33,8 @@ const queue = (items: ReviewFace[], next_cursor: number | null = null) => ({
 let app: ReturnType<typeof createApp>;
 afterEach(() => { app?.unmount(); document.body.innerHTML = ""; vi.resetAllMocks(); });
 
-async function mount(items = [face(21, 21), face(20, 21), face(19)], nextCursor: number | null = null) {
-  vi.mocked(api).mockResolvedValueOnce(queue(items, nextCursor));
+async function mount(items = [face(21, 21), face(20, 21), face(19)], nextCursor: number | null = null, autoLink = false) {
+  vi.mocked(api).mockResolvedValueOnce({ ...queue(items, nextCursor), auto_link_enabled: autoLink });
   const host = document.createElement("div");
   document.body.append(host);
   app = createApp(FaceConsole);
@@ -148,4 +148,36 @@ it("includes handled faces on request and can reopen an ignored face", async () 
   button(host, "恢复为待确认").click();
   await vi.waitFor(() => expect(host.textContent).toContain("已恢复为待确认。"));
   expect(put).toHaveBeenCalledWith("/faces/media/122/confirm", { assignments: [{ face_id: 22, child_id: null, ignored: false }] });
+});
+
+it("refreshes automatic matches on return, holds the active face, and pauses for batch review", async () => {
+  const host = await mount([face(23), face(22), face(21, 21), face(20, 21), face(19)], null, true);
+  button(host, "人脸 3").click();
+  await nextTick();
+  vi.mocked(api).mockResolvedValueOnce({ ...queue([face(22), face(21, 21), face(20, 21), face(19)]), auto_link_enabled: true });
+  document.dispatchEvent(new Event("visibilitychange"));
+  await vi.waitFor(() => expect(host.querySelectorAll(".queue-face")).toHaveLength(4));
+  expect(host.querySelector(".current-face > img")?.getAttribute("src")).toBe("virtual-crop-21");
+
+  button(host, "核对 2 张相似人脸").click();
+  await nextTick();
+  document.dispatchEvent(new Event("visibilitychange"));
+  expect(api).toHaveBeenCalledTimes(2);
+  button(host, "取消多选").click();
+  await nextTick();
+  vi.mocked(api).mockResolvedValueOnce({ ...queue([face(22), face(20), face(19)]), auto_link_enabled: true });
+  document.dispatchEvent(new Event("visibilitychange"));
+  await vi.waitFor(() => expect(host.textContent).toContain("待确认队列已更新。"));
+  expect(host.querySelector(".current-face > img")?.getAttribute("src")).toBe("virtual-crop-20");
+  expect(put).not.toHaveBeenCalled();
+});
+
+it("refreshes a single confirmation conflict and moves on if the face was already handled", async () => {
+  const host = await mount();
+  vi.mocked(put).mockRejectedValueOnce(Object.assign(new Error("部分人脸已被处理，请刷新后重试"), { status: 409 }));
+  vi.mocked(api).mockResolvedValueOnce(queue([face(20), face(19)]));
+  host.querySelector<HTMLButtonElement>(".candidate-choice")!.click();
+  await vi.waitFor(() => expect(host.textContent).toContain("待确认队列已更新。"));
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+  expect(host.querySelector(".current-face > img")?.getAttribute("src")).toBe("virtual-crop-20");
 });
