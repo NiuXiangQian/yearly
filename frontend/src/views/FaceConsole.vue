@@ -4,6 +4,7 @@ import { ArrowLeft, ArrowRight, Check, Image, Layers, RefreshCw, ScanFace } from
 import { api, localDate, post, put } from "../lib/api";
 import { t } from "../lib/i18n";
 import { useYearly } from "../stores/yearly";
+import ChildAvatar from "../components/ChildAvatar.vue";
 import MediaViewer from "../components/MediaViewer.vue";
 import MotionDialog from "../components/MotionDialog.vue";
 import type { ReviewFace, ReviewQueue } from "../lib/memory-review";
@@ -15,9 +16,9 @@ const scope = ref<Scope>("pending");
 const before = ref<number | null>(null);
 const history = ref<(number | null)[]>([]);
 const activeId = ref<number>();
-const choices = ref<Record<number, string>>({});
+const choices = ref<Record<number, number>>({});
 const batchIds = ref<number[]>([]);
-const batchPerson = ref("");
+const batchPerson = ref<number>();
 const batching = ref(false);
 const previewing = ref<ReviewFace>();
 const workspace = ref<HTMLElement>();
@@ -35,11 +36,11 @@ const items = computed(() => queue.value?.items ?? []);
 const activeIndex = computed(() => items.value.findIndex(face => face.id === activeId.value));
 const current = computed(() => items.value[activeIndex.value]);
 const people = computed(() => yearly.children.filter(person => person.profile_type !== "pet"));
-const choice = computed({
-  get: () => current.value ? (batching.value ? batchPerson.value : choices.value[current.value.id] ?? storedChoice(current.value)) : "",
+const choice = computed<number | undefined>({
+  get: () => current.value ? (batching.value ? batchPerson.value : choices.value[current.value.id] ?? current.value.child_id ?? undefined) : undefined,
   set: value => {
     if (batching.value) batchPerson.value = value;
-    else if (current.value) choices.value[current.value.id] = value;
+    else if (current.value && value !== undefined) choices.value[current.value.id] = value;
   },
 });
 const similar = computed(() => {
@@ -48,14 +49,10 @@ const similar = computed(() => {
 });
 const locked = computed(() => loading.value || saving.value || scanning.value);
 const canConfirm = computed(() => {
-  if (locked.value || !current.value) return false;
-  if (batching.value) return !!choice.value && !!batchIds.value.length;
-  return choice.value !== storedChoice(current.value) || !!current.value.auto_assigned;
+  if (locked.value || !current.value || choice.value === undefined) return false;
+  if (batching.value) return !!batchIds.value.length;
+  return choice.value !== current.value.child_id || !!current.value.auto_assigned;
 });
-
-function storedChoice(face: ReviewFace) {
-  return face.ignored ? "ignore" : String(face.child_id ?? "");
-}
 
 async function load(targetBefore = before.value, targetScope = scope.value) {
   loading.value = true;
@@ -66,7 +63,7 @@ async function load(targetBefore = before.value, targetScope = scope.value) {
     const data = await api<ReviewQueue>(`/faces/review?${params}`);
     const samePage = targetBefore === before.value && targetScope === scope.value;
     const priorChoices = Object.fromEntries(items.value
-      .filter(face => choices.value[face.id] !== undefined && choices.value[face.id] !== storedChoice(face))
+      .filter(face => choices.value[face.id] !== undefined && choices.value[face.id] !== face.child_id)
       .map(face => [face.id, choices.value[face.id]]));
     choices.value = samePage ? priorChoices : {};
     queue.value = data;
@@ -121,13 +118,17 @@ function startBatch() {
   batching.value = true;
 }
 
-async function save(ignore = false) {
+function choosePerson(id: number) {
+  choice.value = id;
+  if (!batching.value) void save();
+}
+
+async function save(action: "confirm" | "ignore" | "reopen" = "confirm") {
   const face = current.value;
-  if (!face || !queue.value || locked.value || (ignore ? face.ignored || batching.value : !canConfirm.value)) return;
-  const selected = ignore ? "ignore" : choice.value;
-  const childId = selected && selected !== "ignore" ? Number(selected) : null;
+  if (!face || !queue.value || locked.value || (action === "confirm" && !canConfirm.value)) return;
+  const childId = action === "confirm" ? choice.value ?? null : null;
   const ids = batching.value ? [...batchIds.value] : [face.id];
-  const ignored = selected === "ignore";
+  const ignored = action === "ignore";
   const wasPending = !face.child_id && !face.ignored;
   const pending = !childId && !ignored;
   saving.value = true;
@@ -208,7 +209,7 @@ function shortcut(event: KeyboardEvent) {
     const candidate = current.value.candidates[Number(event.key) - 1];
     if (candidate) {
       event.preventDefault();
-      choice.value = String(candidate.child_id);
+      choice.value = candidate.child_id;
     }
   } else if (event.key.toLowerCase() === "c" && canConfirm.value && !event.repeat) {
     event.preventDefault();
@@ -275,7 +276,7 @@ void load();
           <header class="stage-heading">
             <div>
               <h2>{{ t("人脸 {n}", { n: activeIndex + 1 }) }} <small>/ {{ items.length }}</small></h2>
-              <p>{{ t(current.ignored ? "已忽略" : current.auto_assigned ? "自动关联" : current.child_id ? "已确认" : "待确认") }}</p>
+              <p>{{ t(saving ? "正在保存…" : current.ignored ? "已忽略" : current.auto_assigned ? "自动关联" : current.child_id ? "已确认" : "待确认") }}</p>
             </div>
             <div class="item-navigation">
               <button type="button" class="button" :aria-label="t('上一张人脸')" aria-keyshortcuts="ArrowLeft" :disabled="locked || activeIndex === 0" @click="selectFace(items[activeIndex - 1].id)"><ArrowLeft :size="18" aria-hidden="true" /></button>
@@ -294,13 +295,17 @@ void load();
               </div>
             </div>
             <section class="candidate-panel" :aria-label="t('候选人物')">
-              <h3>{{ t("候选人物") }}</h3>
+              <h3>{{ t(!batching && current.candidates.length ? "点候选确认人物" : "候选人物") }}</h3>
               <div v-if="current.candidates.length" class="candidate-grid">
                 <button v-for="(candidate, index) in current.candidates" :key="candidate.child_id" type="button" class="candidate-choice"
-                  :aria-pressed="choice === String(candidate.child_id)" :aria-keyshortcuts="String(index + 1)" :disabled="locked" @click="choice = String(candidate.child_id)">
+                  :class="{ chosen: choice === candidate.child_id }"
+                  :aria-label="t(batching ? '选择 {name}' : '确认为 {name}', { name: candidate.name })"
+                  :aria-describedby="`review-similarity-${candidate.child_id}`"
+                  :aria-pressed="batching ? choice === candidate.child_id : undefined"
+                  :disabled="locked || (!batching && current.child_id === candidate.child_id && !current.auto_assigned)" @click="choosePerson(candidate.child_id)">
                   <img :src="candidate.reference_thumbnail" :alt="t('{name} 的参考样本', { name: candidate.name })" />
                   <span><strong>{{ candidate.name }}</strong><kbd>{{ index + 1 }}</kbd></span>
-                  <small>{{ t("相似度 {score}", { score: candidate.similarity.toFixed(2) }) }}</small>
+                  <small :id="`review-similarity-${candidate.child_id}`">{{ t("相似度 {score}", { score: candidate.similarity.toFixed(2) }) }}</small>
                 </button>
               </div>
               <p v-else-if="!current.child_id && !current.ignored">{{ t("没有足够相似的已确认样本，请手动选择。") }}</p>
@@ -308,20 +313,15 @@ void load();
             </section>
           </div>
 
-          <section v-if="similar.length > 1" class="batch-panel">
+          <section v-if="batching" class="batch-panel">
             <div class="batch-heading">
-              <button v-if="!batching" type="button" class="button" :disabled="locked" @click="startBatch">
-                <Layers :size="16" aria-hidden="true" />{{ t("核对 {n} 张相似人脸", { n: similar.length }) }}
-              </button>
-              <template v-else>
-                <h3>{{ t("本组选中 {n} / {total} 张", { n: batchIds.length, total: similar.length }) }}</h3>
-                <div>
-                  <button type="button" class="button" :disabled="locked" @click="batchIds = similar.map(face => face.id)">{{ t("选择本组") }}</button>
-                  <button type="button" class="button" :disabled="locked" @click="batching = false">{{ t("取消多选") }}</button>
-                </div>
-              </template>
+              <h3>{{ t("本组选中 {n} / {total} 张", { n: batchIds.length, total: similar.length }) }}</h3>
+              <div>
+                <button type="button" class="button" :disabled="locked" @click="batchIds = similar.map(face => face.id)">{{ t("选择本组") }}</button>
+                <button type="button" class="button" :disabled="locked" @click="batching = false">{{ t("取消多选") }}</button>
+              </div>
             </div>
-            <div v-if="batching" class="similar-faces">
+            <div class="similar-faces">
               <div v-for="face in similar" :key="face.id" class="similar-face">
                 <button type="button" class="similar-preview" :aria-label="t('查看人脸 {n} 的来源影像', { n: items.indexOf(face) + 1 })"
                   @click="previewing = face"><img :src="face.thumbnail" alt="" /></button>
@@ -330,23 +330,35 @@ void load();
             </div>
           </section>
 
-          <div class="review-actions">
-            <label class="person-field">
-              <span>{{ t("关联人物") }}</span>
-              <select v-model="choice" :disabled="locked">
-                <option value="">{{ t(!batching && (current.child_id || current.ignored) ? "恢复为待确认" : "选择人物") }}</option>
-                <option v-for="person in people" :key="person.id" :value="String(person.id)">{{ person.name }}</option>
-                <option v-if="!batching && current.ignored" value="ignore">{{ t("已忽略") }}</option>
-              </select>
-            </label>
-            <div class="review-buttons">
-              <button v-if="!batching" type="button" class="button" :disabled="locked || current.ignored" @click="save(true)">{{ t("忽略这张脸") }}</button>
-              <button type="button" class="button primary" aria-keyshortcuts="C" :disabled="!canConfirm" @click="save()">
-                <Check :size="17" aria-hidden="true" />
-                {{ saving ? t("正在保存…") : batching ? t("确认所选 {n} 张", { n: batchIds.length }) : choice ? t("确认人物") : (current.child_id || current.ignored) ? t("恢复为待确认") : t("确认人物") }}
+          <section class="review-actions" aria-labelledby="face-people-heading">
+            <h3 id="face-people-heading">{{ t(batching ? "为所选人脸选择人物" : "点姓名确认人物") }}</h3>
+            <div v-if="people.length" class="child-picker person-choices">
+              <button v-for="person in people" :key="person.id" type="button" class="child-pill"
+                :class="{ selected: choice === person.id }"
+                :aria-label="t(batching ? '选择 {name}' : '确认为 {name}', { name: person.name })"
+                :aria-pressed="batching ? choice === person.id : undefined"
+                :disabled="locked || (!batching && current.child_id === person.id && !current.auto_assigned)"
+                @click="choosePerson(person.id)">
+                <ChildAvatar :child="person" aria-hidden="true" />
+                <span class="person-name">{{ person.name }}</span>
+                <Check v-if="choice === person.id" :size="16" aria-hidden="true" />
               </button>
             </div>
-          </div>
+            <p v-else-if="!loading && !current.candidates.length" class="muted">{{ t("还没有人物档案。") }}</p>
+            <div class="review-buttons">
+              <button v-if="batching" type="button" class="button primary" aria-keyshortcuts="C" :disabled="!canConfirm" @click="save()">
+                <Check :size="17" aria-hidden="true" />
+                {{ t("确认所选 {n} 张", { n: batchIds.length }) }}
+              </button>
+              <template v-else>
+                <button v-if="similar.length > 1" type="button" class="button" :disabled="locked" @click="startBatch">
+                  <Layers :size="16" aria-hidden="true" />{{ t("核对 {n} 张相似人脸", { n: similar.length }) }}
+                </button>
+                <button v-if="current.child_id || current.ignored" type="button" class="button" :disabled="locked" @click="save('reopen')">{{ t("恢复为待确认") }}</button>
+                <button v-if="!current.ignored" type="button" class="button" :disabled="locked" @click="save('ignore')">{{ t("忽略这张脸") }}</button>
+              </template>
+            </div>
+          </section>
           <p id="face-review-shortcuts" class="shortcuts">
             <span><kbd>←</kbd> <kbd>→</kbd> {{ t("切换人脸") }}</span>
             <span><kbd>1–3</kbd> {{ t("选择候选") }}</span>
@@ -408,7 +420,7 @@ void load();
 .candidate-panel p { margin: 0; color: var(--muted); line-height: 1.55; }
 .candidate-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .candidate-choice { display: grid; min-width: 0; gap: 5px; padding: 5px; text-align: start; color: var(--text); border: 1px solid var(--line); border-radius: 10px; background: var(--surface-soft); cursor: pointer; }
-.candidate-choice[aria-pressed="true"] { border-color: var(--sage); box-shadow: inset 0 0 0 1px var(--sage); background: var(--sage-light); }
+.candidate-choice.chosen { border-color: var(--sage); box-shadow: inset 0 0 0 1px var(--sage); background: var(--sage-light); }
 .candidate-choice img { width: 100%; min-width: 0; max-height: 158px; aspect-ratio: 1; object-fit: cover; border-radius: 6px; }
 .candidate-choice > span { display: flex; align-items: baseline; justify-content: space-between; gap: 3px; overflow-wrap: anywhere; }
 .candidate-choice strong { min-width: 0; font-size: 13px; }
@@ -419,10 +431,12 @@ void load();
 .similar-face:has(input:checked) .similar-preview { border-color: var(--sage); box-shadow: inset 0 0 0 1px var(--sage); }
 .similar-face label { display: flex; flex-direction: row; align-items: center; justify-content: center; gap: 4px; min-height: 44px; margin: 0; font-size: 12px; cursor: pointer; }
 .similar-face input { margin: 0; flex-shrink: 0; }
-.review-actions { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 10px; padding-top: 12px; border-top: 1px solid var(--line); }
-.person-field { display: grid; gap: 5px; flex: 1 1 170px; min-width: 0; margin: 0; font-size: 13px; }
-.person-field select { width: 100%; min-height: 44px; }
-.review-buttons { justify-content: end; }
+.review-actions { display: grid; gap: 10px; padding-top: 12px; border-top: 1px solid var(--line); }
+.review-actions h3 { margin: 0; font-size: 14px; font-weight: var(--weight-heading); }
+.person-choices .child-pill { min-height: 44px; max-width: 100%; text-align: start; }
+.person-choices .child-pill:hover:not(:disabled) { background: var(--sage-light); border-color: var(--sage); }
+.person-name { white-space: normal; overflow-wrap: anywhere; }
+.person-choices :deep(.child-avatar), .person-choices svg { flex-shrink: 0; }
 .shortcuts { margin: 0; gap: 12px; font-size: 12px; color: var(--muted); }
 kbd { border: 1px solid var(--line); border-radius: 4px; padding: 0 3px; font-size: 11px; color: var(--muted); background: var(--surface); white-space: nowrap; }
 .review-notice, .review-message, .face-workbench .notice { margin: 0; }
@@ -440,7 +454,6 @@ kbd { border: 1px solid var(--line); border-radius: 4px; padding: 0 3px; font-si
 @media (max-width: 560px) {
   .face-comparison { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .current-face { grid-template-columns: minmax(0, 120px) minmax(0, 1fr); align-items: center; }
-  .review-buttons { flex: 1 1 100%; }
   .review-buttons .button { flex: 1 1 auto; }
   .shortcuts { display: none; }
 }
