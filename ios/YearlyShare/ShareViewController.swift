@@ -109,7 +109,7 @@ struct ShareUploadView: View {
                     if let session {
                         Section {
                             NativeProfilePickerLink(title: "关联人物与宠物", session: session, profiles: profiles,
-                                selection: $children, emptyLabel: "仅家庭时光", emptySymbol: "house")
+                                selection: $children, emptyLabel: "暂不关联", emptySymbol: "house")
                         }
                         .disabled(queue.running || loading)
                     }

@@ -38,7 +38,7 @@ struct NativeUploadView: View {
 
     private var chosenNames: String {
         let names = profiles.filter { children.contains($0.id) }.map(\.displayName)
-        return names.isEmpty ? "仅家庭时光" : names.joined(separator: "、")
+        return names.isEmpty ? "暂不关联" : names.joined(separator: "、")
     }
     private var batchNameError: String? {
         batchName.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.count > 255
@@ -472,7 +472,7 @@ struct NativeUploadView: View {
                         selection: Binding(get: { children }, set: {
                             selectPeople($0)
                             UISelectionFeedbackGenerator().selectionChanged()
-                        }), emptyLabel: "仅家庭时光", emptySymbol: "house")
+                        }), emptyLabel: "暂不关联", emptySymbol: "house")
                 }
                 .listRowBackground(NativeTheme.surface)
             }
