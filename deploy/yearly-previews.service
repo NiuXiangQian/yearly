@@ -11,6 +11,9 @@ WorkingDirectory=/opt/yearly
 EnvironmentFile=/opt/yearly/.env.production
 Environment=APP_ENV=production
 Environment=PYTHONPATH=/opt/yearly/backend
+Environment=MEDIA_TRANSFER_DIRECTORY=/var/lib/yearly-media
+StateDirectory=yearly-media
+StateDirectoryMode=0700
 ExecStart=/opt/yearly/.venv/bin/python -m app.cli generate-previews --watch
 Restart=on-failure
 RestartSec=10

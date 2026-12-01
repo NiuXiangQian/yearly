@@ -16,6 +16,7 @@ from .backup import hash_file
 from .db import SessionLocal, engine, now
 from .models import Media, MediaFile, VideoPreview, DisplayPreview
 from .config import settings
+from .media_transfer import discard_upload, restore_staged_video
 
 log = logging.getLogger(__name__)
 register_heif_opener()
@@ -117,12 +118,11 @@ def generate_one(db, storage):
     try:
         with tempfile.TemporaryDirectory(prefix="yearly-preview-") as directory:
             source, output = Path(directory) / "source", Path(directory) / "preview.mp4"
-            storage.bucket.get_object_to_file(file.oss_object_key, str(source))
-            if (
-                source.stat().st_size != file.file_size
-                or hash_file(source) != file.sha256
-            ):
-                raise ValueError("原件完整性校验失败")
+            staged = restore_staged_video(file, source) and hash_file(source) == file.sha256
+            if not staged:
+                storage.bucket.get_object_to_file(file.oss_object_key, str(source))
+                if source.stat().st_size != file.file_size or hash_file(source) != file.sha256:
+                    raise ValueError("原件完整性校验失败")
             transcode(source, output)
             key = f"previews/video-v1/{file.sha256}.mp4"
             storage.bucket.put_object_from_file(
@@ -149,6 +149,8 @@ def generate_one(db, storage):
         preview.error = type(exc).__name__
         log.error("Video preview failed: file=%s type=%s", file.id, type(exc).__name__)
     db.commit()
+    if preview.status == "ready":
+        discard_upload(file)
     return True
 
 

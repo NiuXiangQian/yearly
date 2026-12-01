@@ -334,6 +334,20 @@ struct LoginCaptcha: Decodable {
     func restoreOriginal(mediaID: Int, fileID: Int) async throws {
         _ = try await send("/media/\(mediaID)/files/\(fileID)/restore", method: "POST", body: Data("{}".utf8))
     }
+    func previewResource(mediaID: Int, fileID: Int, purpose: String, inTrash: Bool = false) async throws -> NativeMediaResource {
+        let viaServer = MediaTransferRoute.preference(MediaTransferRoute.previewKey) == .server
+        var path = "/media/\(mediaID)/files/\(fileID)/url?purpose=\(purpose)"
+        if inTrash { path += "&status=deleted" }
+        if viaServer { path += "&via=server" }
+        let resource: NativeMediaResource = try await get(path)
+        if viaServer, let raw = resource.url {
+            guard let url = AppConfiguration.httpsURL(raw), site.contains(url),
+                  url.path == site.basePath + "api/cached-preview" else {
+                throw UploadFailure(message: "家庭站点未返回服务器预览地址。")
+            }
+        }
+        return resource
+    }
     func updateProfile(id: Int, json: [String: Any]) async throws -> UploadProfile {
         guard canEdit else { throw NativeAPIError(status: 403, message: "此账号为只读账号。") }
         let (data, _) = try await send("/children/\(id)", method: "PUT", body: JSONSerialization.data(withJSONObject: json))

@@ -11,6 +11,9 @@ WorkingDirectory=/opt/yearly
 EnvironmentFile=/opt/yearly/.env.production
 Environment=APP_ENV=production
 Environment=PYTHONPATH=/opt/yearly/backend
+Environment=MEDIA_TRANSFER_DIRECTORY=/var/lib/yearly-media
+StateDirectory=yearly-media
+StateDirectoryMode=0700
 ExecStart=/opt/yearly/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1 --proxy-headers --forwarded-allow-ips=127.0.0.1 --no-access-log
 Restart=on-failure
 RestartSec=5

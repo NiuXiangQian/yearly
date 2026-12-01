@@ -2,11 +2,6 @@ import SwiftUI
 import AVFoundation
 import UniformTypeIdentifiers
 
-private func nativePreviewPath(mediaID: Int, fileID: Int, purpose: String, inTrash: Bool) -> String {
-    let path = "/media/\(mediaID)/files/\(fileID)/url?purpose=\(purpose)"
-    return inTrash ? path + "&status=deleted" : path
-}
-
 struct NativeMediaImage: View {
     private struct LoadedImage {
         let source: String
@@ -109,8 +104,7 @@ struct NativeMediaImage: View {
         }
 
         do {
-            let path = nativePreviewPath(mediaID: mediaID, fileID: fileID, purpose: requestedPurpose, inTrash: inTrash)
-            let resource: NativeMediaResource = try await session.get(path)
+            let resource = try await session.previewResource(mediaID: mediaID, fileID: fileID, purpose: requestedPurpose, inTrash: inTrash)
             guard let raw = resource.url, let url = AppConfiguration.httpsURL(raw) else {
                 throw UploadFailure(message: "预览正在准备。")
             }
@@ -1603,13 +1597,12 @@ struct NativeMediaDetail: View {
         playback = Playback(mediaID: target.id)
         playbackTask = Task {
             do {
-                let path = nativePreviewPath(mediaID: target.id, fileID: file.id, purpose: "preview", inTrash: inTrash)
-                var resource: NativeMediaResource = try await session.get(path)
+                var resource = try await session.previewResource(mediaID: target.id, fileID: file.id, purpose: "preview", inTrash: inTrash)
                 while live && resource.url == nil && ["pending", "processing"].contains(resource.status) {
                     try Task.checkCancellation()
                     playbackMessage = "动态预览正在准备…"
                     try await Task.sleep(nanoseconds: 15_000_000_000)
-                    resource = try await session.get(path)
+                    resource = try await session.previewResource(mediaID: target.id, fileID: file.id, purpose: "preview", inTrash: inTrash)
                 }
                 try Task.checkCancellation()
                 guard let raw = resource.url, let url = AppConfiguration.httpsURL(raw) else {

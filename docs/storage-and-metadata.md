@@ -12,7 +12,12 @@
 
 原件使用 `originals/YYYY/MM/UUID.ext`，兼容预览使用 `previews/YYYY/MM/UUID.ext`，不使用用户路径，不重用对象 Key。合并请求附带 `x-oss-forbid-overwrite=true`。分片 ETag 只作为 OSS 完成分片的标识，不作为整个文件 MD5。浏览器先计算整文件 CRC64，服务端比较 OSS 整对象 `x-oss-hash-crc64ecma`。SHA-256 为浏览器计算值，记录于数据库及对象元数据。HEAD 的 SHA-256 元数据是上传时的声明，不能单独证明对象字节 SHA-256。CLI 完整备份会逐字节分块重算 SHA-256，作为独立审计。
 
-上传 API 不接收二进制原件，不修改 EXIF 或原件字节。默认列表、头像和日记封面通过 OSS 图片处理加载最长边 480px、质量 70 的 WebP；详情加载最长边 1600px、质量 80 的 WebP，HEIC / HEIF 也由 OSS 转换。视频列表仅加载 OSS 截帧封面，完全不预加载视频原件。私有签名有效期 300 秒，前端在有效期内复用预览 URL。`/media/{mid}/files/{fid}/url` 默认 `purpose=preview`；只有显式 `purpose=original` 或 `download=true` 才返回原件。回收站指定 `status=deleted`，仅可预览账号可见的已删除影像和缩略图。
+默认由客户端将二进制原件直传 OSS，上传流程保留 EXIF 与原件字节。默认列表、头像和日记封面通过 OSS 图片处理加载最长边 480px、质量 70 的 WebP；详情加载最长边 1600px、质量 80 的 WebP，HEIC / HEIF 也由 OSS 转换。视频列表仅加载 OSS 截帧封面，完全不预加载视频原件。私有签名有效期 300 秒，前端在有效期内复用预览 URL。`/media/{mid}/files/{fid}/url` 默认 `purpose=preview`；只有显式 `purpose=original` 或 `download=true` 才返回原件。回收站指定 `status=deleted`，仅可预览账号可见的已删除影像和缩略图。
+
+原生 iOS 的「账号 → 媒体传输」提供两个独立选项，默认直连 OSS。
+
+- 「上传设置 → 上传到服务器」向现有分片签名接口传 `via=server`。客户端通过短期签名的 `PUT /api/upload-parts/{tid}/{number}` 上传分片。服务器将分片写入临时文件并送入同一个 OSS 分片任务，客户端可在两种路径间续传。视频预览进程校验并复用已收到的完整分片，压缩 MP4 发布后清理分片。
+- 「预览设置 → 从服务器加载」向媒体地址接口传 `via=server`。首个请求从 OSS 拉取缩略图或预览，同时写入服务器磁盘并向 App 流式传输。短期签名的预览链接支持 `HEAD` 和单个 HTTP `Range`。缓存完成后，服务器直接读取本地副本。查看或下载原件仍使用原有的 OSS 链路。
 
 视频由独立 `generate-previews` 工作进程生成 H.264 / AAC MP4，最长边不超过 1280px、短边不超过 720px，最高 30fps，CRF 28、码率上限 2.2 Mbps、faststart。HLG / PQ 输入通过 FFmpeg tone mapping 转为 SDR。按 SHA-256 去重，每个唯一视频只需读取一次原件，生成 `previews/video-v1/{sha256}.mp4`，完成后播放只读取该副本。工作进程下载到临时目录，检查大小和实际 SHA-256，再转码上传；结束清理临时文件。缓存状态保存在 MySQL `video_preview`，不计入原件清单和备份，丢失后可重新生成。MySQL 命名锁确保同一个库只有一个生成进程，异常退出的 processing 任务下次启动重试；failed 任务通过 `generate-previews --retry-failed` 重试。新增已完成上传和历史视频都由工作进程自动发现。
 
