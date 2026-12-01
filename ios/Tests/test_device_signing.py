@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import plistlib
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -66,6 +67,21 @@ class DeviceSigningTests(unittest.TestCase):
         with patch.object(signing.subprocess, 'run', side_effect=decode_profile):
             with self.assertRaises(signing.SigningError):
                 signing.select_profiles(self.settings, {FINGERPRINT}, sources)
+
+    def test_device_build_accepts_profiles_covering_only_the_requested_phone(self):
+        sources = [profile(target, 3, {'DEVICE-A'}) for target in signing.TARGETS]
+        with (patch.object(sys, 'argv', ['device-signing.py', 'device', 'device-a']),
+              patch.object(signing.Settings, 'load', return_value=self.settings),
+              patch.object(signing, 'installed_identities', return_value={FINGERPRINT}),
+              patch.object(signing, 'shared_profiles', return_value=sources),
+              patch.object(signing.subprocess, 'run', side_effect=decode_profile),
+              patch.object(signing, 'validate_certificate'),
+              patch.object(signing, 'build_device') as build,
+              redirect_stdout(io.StringIO())):
+            self.assertEqual(signing.main(), 0)
+        build.assert_called_once()
+        self.assertEqual(build.call_args.args[1].devices, frozenset({'DEVICE-A'}))
+        self.assertEqual(set(build.call_args.args[2]), set(signing.TARGETS))
 
     def test_oss_profiles_are_read_as_one_complete_object(self):
         packet = io.BytesIO()

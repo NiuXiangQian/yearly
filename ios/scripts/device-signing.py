@@ -1,5 +1,5 @@
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import fcntl
 import fnmatch
@@ -312,6 +312,8 @@ def main():
     try:
         destination = args.destination if args.command == 'device' else os.environ.get('YEARLY_DEVICE_ID')
         settings = Settings.load(destination)
+        if destination and args.command in ('device', 'check'):
+            settings = replace(settings, devices=frozenset({destination.upper()}))
         if args.command == 'fetch-key':
             data = oss_read(settings, 'identity.p12')
             with tempfile.NamedTemporaryFile(dir=args.destination.parent) as file:
