@@ -11,6 +11,8 @@ Set **Allow sharing** during normal content editing. When creating a link, choos
 - Administrators can set a **named batch** to **Administrators only** in the iOS batch settings. This hides the whole batch from family members and existing share links, including media added later. Making the batch visible again restores access subject to each item's, folder's, and day's settings.
 - A named batch also has an independent **Allow link sharing** setting. Turning it off hides the batch from public links. Signed-in family members retain access under their existing permissions. Dedicated batch links become unavailable when no shareable media remains and resume if access is restored before expiry.
 
+In timeline filters, select **Access → Sharing disabled** to find media you can view that is blocked from share links. Administrators can also select **Visible to administrators only** to find media hidden from family members. Both filters include restrictions inherited from a batch, folder, or archive day. The photo map uses the same access filter.
+
 Sharing is allowed by default. These persistent settings apply to **all existing and new links**. A file is hidden if its parent folder or day disallows sharing, even when the file itself allows it. Enabling this option does not publish a link. Disabled content is visible only to administrators. Regular editors and viewers cannot see it in the signed-in management interface, timeline, search, folders, or diaries, even when they uploaded it themselves. Folder and day restrictions apply to their contents. Direct detail, preview, download, and edit requests enforce the same restrictions. Administrators retain access and can allow sharing again.
 
 Click **Share timeline**:

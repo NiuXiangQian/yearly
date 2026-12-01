@@ -201,7 +201,7 @@ fun TimelineScreen(model: AppModel, navigate: (Destination) -> Unit, listState: 
             collapsedMonths = collapsedMonths - memory.day.take(7)
             expandedDays = expandedDays + (memory.day to true)
             railDay = memory.day
-            model.applyFilter(model.filter.copy(search = "", byUpload = false, start = memory.day, end = memory.day, anchor = ""))
+            model.applyFilter(model.filter.copy(search = "", restriction = null, byUpload = false, start = memory.day, end = memory.day, anchor = ""))
         }) { memory ->
             aiSearching = false
             navigate(Destination("media", memory))
@@ -348,6 +348,7 @@ fun TimelineScreen(model: AppModel, navigate: (Destination) -> Unit, listState: 
                 model.filter.people.isNotEmpty() ||
                 model.filter.uploader != null ||
                 model.filter.type.isNotBlank() ||
+                model.filter.restriction != null ||
                 model.filter.start.isNotBlank()
         ) {
             Text(
@@ -361,6 +362,7 @@ fun TimelineScreen(model: AppModel, navigate: (Destination) -> Unit, listState: 
                             ?.text("username")
                             .orEmpty(),
                         typeLabel(model.filter.type),
+                        model.filter.restriction?.label.orEmpty(),
                         listOf(model.filter.start, model.filter.end)
                             .filter(String::isNotBlank)
                             .joinToString(" 至 "),
@@ -783,7 +785,7 @@ fun TimelineScreen(model: AppModel, navigate: (Destination) -> Unit, listState: 
             }
         }
     }
-    if (filtering) FilterSheet(model) { filtering = false }
+    if (filtering) FilterSheet(model, account.admin) { filtering = false }
     if (locating)
         MotionBottomSheet(onDismissRequest = { locating = false }) { dismissSheet ->
             Column(
@@ -842,7 +844,7 @@ fun TimelineScreen(model: AppModel, navigate: (Destination) -> Unit, listState: 
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun FilterSheet(model: AppModel, close: () -> Unit) {
+fun FilterSheet(model: AppModel, isAdmin: Boolean, close: () -> Unit) {
     var filter by remember { mutableStateOf(model.filter.copy(anchor = "")) }
     var error by remember { mutableStateOf("") }
     MotionBottomSheet(onDismissRequest = close) { dismissSheet ->
@@ -854,6 +856,11 @@ fun FilterSheet(model: AppModel, close: () -> Unit) {
                         0 -> {
                             Field("关键词", filter.search) { filter = filter.copy(search = it) }
                             Choice("影像类型", filter.type, listOf("" to "全部", "photo" to "照片", "video" to "视频", "live_photo" to "动态照片")) { filter = filter.copy(type = it) }
+                            val restrictions = MediaRestriction.entries.filter { isAdmin || it != MediaRestriction.ADMIN_ONLY }
+                            Choice("权限范围", filter.restriction?.parameter.orEmpty(),
+                                listOf("" to "不限") + restrictions.map { it.parameter to it.label }) { value ->
+                                filter = filter.copy(restriction = restrictions.find { it.parameter == value })
+                            }
                             Choice("上传人", filter.uploader?.toString().orEmpty(), listOf("" to "全部上传人") + model.uploaders.map { it.getInt("id").toString() to it.text("username") }) { filter = filter.copy(uploader = it.toIntOrNull()) }
                         }
                         1 -> PeoplePicker(model.profiles, filter.people) { filter = filter.copy(people = it) }

@@ -15,7 +15,7 @@ from .map_geography import administrative_place, geographic_bounds, wrap_longitu
 from .models import Media, MediaChild, MediaFile
 from .security import current_user
 from .services import filter_children, media_data, timeline_time
-from .visibility import visible_query
+from .visibility import MediaRestriction, visible_media_query
 
 router = APIRouter(prefix="/api/media/map")
 MapLevel = Literal["country", "region", "local"]
@@ -60,6 +60,7 @@ class MapFilters(BaseModel):
     owner_id: int | None = Field(default=None, ge=1)
     child_id: list[int] = Field(default_factory=list, max_length=100)
     media_type: MediaType | None = None
+    restriction: MediaRestriction | None = None
     start: date | None = None
     end: date | None = None
     south: float | None = Field(default=None, ge=-90, le=90)
@@ -87,8 +88,8 @@ class MapFilters(BaseModel):
             return MapWindow(south=self.south, west=self.west, north=self.north, east=self.east)
 
     def media(self, statement, user):
-        statement = visible_query(
-            statement.where(Media.purpose == "memory", Media.status == "active"), Media, user,
+        statement = visible_media_query(
+            statement.where(Media.purpose == "memory", Media.status == "active"), user, self.restriction,
         )
         statement = filter_children(statement, MediaChild, Media, self.child_id, "any")
         if self.owner_id is not None:

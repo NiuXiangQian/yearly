@@ -26,9 +26,15 @@ class YearlyApplication : Application() {
     }
 }
 
+enum class MediaRestriction(val parameter: String, val label: String) {
+    SHARING_BLOCKED("sharing_blocked", "禁止分享"),
+    ADMIN_ONLY("admin_only", "仅管理员可见"),
+}
+
 data class TimelineFilter(
     val search: String = "",
     val type: String = "",
+    val restriction: MediaRestriction? = null,
     val people: Set<Int> = emptySet(),
     val uploader: Int? = null,
     val start: String = "",
@@ -49,6 +55,7 @@ data class TimelineFilter(
             )
         if (search.isNotBlank()) values += "q" to search.trim().take(200)
         if (type.isNotBlank()) values += "media_type" to type
+        restriction?.let { values += "restriction" to it.parameter }
         uploader?.let { values += "owner_id" to it.toString() }
         people.sorted().forEach { values += "child_id" to it.toString() }
         fun boundary(value: String, following: Boolean): String {

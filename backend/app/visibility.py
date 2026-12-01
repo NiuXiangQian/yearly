@@ -1,7 +1,12 @@
 """Visibility in the family site and in public share links."""
+from typing import Literal
+
 from fastapi import HTTPException
 from sqlalchemy import and_, func, or_, select
 from .models import Event, Media, TimelineDay, TimelineFolder
+
+
+MediaRestriction = Literal["sharing_blocked", "admin_only"]
 
 
 def family_visibility(model):
@@ -18,9 +23,20 @@ def family_visibility(model):
     return and_(*conditions)
 
 
+def media_link_sharing():
+    return and_(Media.link_share_allowed.is_(True), Media.batch_share_allowed)
+
+
 def sharing_visibility(model):
     visibility = family_visibility(model)
-    return and_(visibility, Media.link_share_allowed.is_(True), Media.batch_share_allowed) if model is Media else visibility
+    return and_(visibility, media_link_sharing()) if model is Media else visibility
+
+
+def visible_media_folder():
+    folders = select(TimelineFolder.id).where(
+        TimelineFolder.status == "active", family_visibility(TimelineFolder)
+    ).correlate(None)
+    return or_(Media.folder_id.is_(None), Media.folder_id.in_(folders))
 
 
 def visible_query(query, model, user):
@@ -28,11 +44,19 @@ def visible_query(query, model, user):
         return query
     query = query.where(family_visibility(model))
     if model is Media:
-        folders = select(TimelineFolder.id).where(
-            TimelineFolder.status == "active", family_visibility(TimelineFolder)
-        ).correlate(None)
-        query = query.where(or_(Media.folder_id.is_(None), Media.folder_id.in_(folders)))
+        query = query.where(visible_media_folder())
     return query
+
+
+def visible_media_query(query, user, restriction: MediaRestriction | None):
+    if restriction is None:
+        return visible_query(query, Media, user)
+    if user.role == "admin":
+        allowed = sharing_visibility(Media) if restriction == "sharing_blocked" else family_visibility(Media)
+        return query.where(~and_(allowed, visible_media_folder()))
+    if restriction == "admin_only":
+        return query.where(False)
+    return visible_query(query.where(~media_link_sharing()), Media, user)
 
 
 def visible_row(db, model, row_id, user):

@@ -77,7 +77,7 @@ from .services import (
 from .age import milestones
 from .media_map import router as media_map_router
 from .media_batches import router as media_batches_router
-from .visibility import visible_query, visible_row
+from .visibility import MediaRestriction, visible_media_query, visible_query, visible_row
 from .accounts import require_editable
 from .storage import get_storage, get_transfer_storage, preview_resource
 from .media_transfer import CACHED_PREVIEW_PATH, verify_transfer
@@ -1096,6 +1096,7 @@ def timeline(
     end: datetime | None = None,
     q: str = Query(default="", max_length=200),
     media_type: Literal["photo", "video", "live_photo"] | None = None,
+    restriction: MediaRestriction | None = None,
     status: Literal["active", "deleted"] = "active",
     page: int = Query(default=1, ge=1, le=1000000),
     page_size: int = Query(default=40, ge=1, le=100),
@@ -1114,6 +1115,8 @@ def timeline(
     from sqlalchemy import literal, union_all
 
     upload_order = date_basis == "upload"
+    # Permission filters list individual media, including matches inside folders.
+    group_folders = group_folders and restriction is None
     if anchor_media_id is not None and (date_basis != "timeline" or group_folders):
         raise HTTPException(422, "只能在归档时间线定位影像")
     if anchor_day is not None and anchor_media_id is not None:
@@ -1163,7 +1166,7 @@ def timeline(
         child_id,
         match,
     )
-    media_query = visible_query(media_query, Media, user)
+    media_query = visible_media_query(media_query, user, restriction)
     event_query = visible_query(event_query, Event, user)
     if owner_id is not None:
         media_query = media_query.where(Media.owner_id == owner_id)
@@ -1193,7 +1196,7 @@ def timeline(
     if media_type:
         media_query = media_query.where(Media.media_type == media_type)
         event_query = event_query.where(literal(False))
-    queries = [media_query] if upload_order else [media_query, event_query]
+    queries = [media_query, event_query]
     if group_folders and status == "active" and date_basis == "timeline":
         # Reuse the already-filtered media query so folders respect child, search and type filters.
         matching = select(Media.folder_id).where(
@@ -1231,7 +1234,7 @@ def timeline(
             event_query,
             folder_query,
         ]
-    mixed = (media_query if upload_order else union_all(*queries)).subquery()
+    mixed = (media_query if upload_order or restriction else union_all(*queries)).subquery()
     total = db.scalar(select(func.count()).select_from(mixed))
     ordering = timeline_ordering(mixed, order)
     sort_clauses = []

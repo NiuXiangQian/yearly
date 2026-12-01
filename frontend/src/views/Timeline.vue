@@ -133,8 +133,10 @@ const items = ref<any[]>([]),
   eventOpen = ref(false),
   eventId = ref<number | null>(null),
   eventDate = ref("");
+const mediaRestrictionLabels = { sharing_blocked: "禁止分享", admin_only: "仅管理员可见" } as const;
 const q = ref(""),
   type = ref(""),
+  restriction = ref<keyof typeof mediaRestrictionLabels | "">(""),
   uploader = ref(""),
   uploaders = ref<{id:number;username:string;nickname?:string}[]>([]),
   uploadersError = ref(""),
@@ -178,7 +180,7 @@ const dateValue = computed({
 });
 const filterCount = computed(() =>
   Number(yearly.selected.length > 0) + Number(Boolean(dateValue.value) || view.value === "age") +
-    Number(Boolean(type.value)) + Number(Boolean(uploader.value)),
+    Number(Boolean(type.value)) + Number(Boolean(uploader.value)) + Number(Boolean(restriction.value)),
 );
 function dateString(date: Date) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
@@ -264,6 +266,7 @@ const filterSummary = computed(() => [
     .map((profile) => profile.nickname || profile.name),
   uploaders.value.filter((person) => String(person.id) === uploader.value).map(accountName).join(""),
   type.value && ({ photo: t("照片"), video: t("视频"), live_photo: "Live Photo" }[type.value]),
+  restriction.value && t(mediaRestrictionLabels[restriction.value]),
   view.value === "age" ? t(stages.value[stage.value]?.label || "全部年龄") : dateValue.value,
 ].filter(Boolean));
 
@@ -272,6 +275,7 @@ function clearFilters() {
   yearly.selected = [];
   uploader.value = "";
   type.value = "";
+  restriction.value = "";
   match.value = "any";
   view.value = "calendar";
   stage.value = -1;
@@ -355,6 +359,7 @@ async function load(reset = true, preserveLoaded = false, locate?: { id: number;
     yearly.selected.forEach((id) => params.append("child_id", String(id)));
     if (uploader.value) params.set("owner_id", uploader.value);
     if (type.value) params.set("media_type", type.value);
+    if (restriction.value) params.set("restriction", restriction.value);
     if (view.value === "age") params.set("date_basis", "capture");
     Object.entries(range()).forEach(([k, v]) => params.set(k, v!));
     const loaded: any[] = [];
@@ -400,6 +405,7 @@ watch(
     month,
     day,
     type,
+    restriction,
     uploader,
     match,
     view,
@@ -421,6 +427,7 @@ async function locateSearchResult(item: { id: number; timeline_day: string; fold
   aiSearchOpen.value = false;
   locatingSearchResult.value = true;
   q.value = "";
+  restriction.value = "";
   clearTimeout(searchTimer);
   selection.value = false;
   selected.value = [];
@@ -924,6 +931,14 @@ function saveStages() {
               <option value="photo">{{ t("照片") }}</option>
               <option value="video">{{ t("视频") }}</option>
               <option value="live_photo">Live Photo</option>
+            </select>
+          </label>
+          <label>
+            {{ t("权限范围") }}
+            <select v-model="restriction">
+              <option value="">{{ t("不限") }}</option>
+              <option value="sharing_blocked">{{ t(mediaRestrictionLabels.sharing_blocked) }}</option>
+              <option v-if="yearly.isAdmin" value="admin_only">{{ t(mediaRestrictionLabels.admin_only) }}</option>
             </select>
           </label>
         </div>

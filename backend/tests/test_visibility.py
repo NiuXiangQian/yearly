@@ -88,6 +88,33 @@ def test_non_admin_lists_counts_dates_and_folder_previews(context, content, role
     assert len(seen) == len(set(seen)) == len(content.visible) + 1
 
 
+def test_timeline_restrictions_include_inherited_permissions_and_only_matching_media(context, content):
+    client = context.client
+    link_blocked = content.visible[-1]  # Undated media can have a sharing restriction.
+    assert client.put(f"/api/media/{link_blocked}", json={"link_share_allowed": False}).status_code == 200
+    batch_blocked = upload(context, batch_name="禁止链接")["media_id"]
+    batch_hidden = upload(context, batch_name="家庭私藏")["media_id"]
+    for name, settings in [("禁止链接", {"share_allowed": False}), ("家庭私藏", {"hidden": True})]:
+        assert client.patch("/api/media-batches/settings", params={"name": name}, json=settings).status_code == 200
+
+    hidden = {*content.private, batch_hidden}
+    blocked = {link_blocked, batch_blocked}
+    for role in ("admin", "member", "viewer"):
+        act(context, role)
+        private = hidden if role == "admin" else set()
+        for restriction, expected in [("sharing_blocked", blocked | private), ("admin_only", private)]:
+            params = {"restriction": restriction, "group_folders": True, "include_dates": True, "page_size": 2}
+            page = client.get("/api/timeline", params=params).json()
+            assert page["total"] == len(expected)
+            assert ("2024-04-01" in page["dates"]) == (role == "admin")
+            seen = list(page["items"])
+            while page["next_cursor"]:
+                page = client.get("/api/timeline", params={**params, "cursor": page["next_cursor"]}).json()
+                seen.extend(page["items"])
+            assert sorted((m["kind"], m["id"]) for m in seen) == sorted(("media", mid) for mid in expected)
+    assert client.get("/api/timeline", params={"restriction": "other"}).status_code == 422
+
+
 @pytest.mark.parametrize("role", ["member", "viewer"])
 def test_non_admin_direct_metadata_previews_originals_and_history(context, content, role):
     act(context, role)

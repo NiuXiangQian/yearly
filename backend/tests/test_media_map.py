@@ -44,8 +44,13 @@ def test_map_filters_permission_and_matching_clusters(context):
     admin = client.get("/api/media/map")
     assert admin.status_code == 200, admin.text
     assert admin.json()["located_total"] == 8
+    hidden = client.get("/api/media/map", params={"restriction": "admin_only"}).json()
+    assert hidden["located_total"] == 3 and hidden["unlocated_total"] == 0
+    items = client.get("/api/media/map/items", params={"restriction": "sharing_blocked"}).json()
+    assert {item["title"] for item in items["items"]} == {"隐藏照片", "隐藏日期", "隐藏文件夹"}
 
     client.cookies.set("yearly_session", "viewer")
+    assert client.get("/api/media/map", params={"restriction": "admin_only"}).json()["groups"] == []
     overview = client.get("/api/media/map")
     assert overview.status_code == 200, overview.text
     data = overview.json()

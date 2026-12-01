@@ -181,6 +181,18 @@ struct NativeTimelineScale {
     }
 }
 
+enum NativeMediaRestriction: String, CaseIterable {
+    case sharingBlocked = "sharing_blocked"
+    case adminOnly = "admin_only"
+
+    var label: String {
+        switch self {
+        case .sharingBlocked: "禁止分享"
+        case .adminOnly: "仅管理员可见"
+        }
+    }
+}
+
 @MainActor final class NativeTimelineStore: ObservableObject {
     private enum Page { case first, older, newer }
     @Published var items: [NativeTimelineItem] = [] { didSet { groupedCache = nil } }
@@ -193,6 +205,7 @@ struct NativeTimelineScale {
     @Published private(set) var uploadersLoading = false
     @Published var selected: Set<Int> = []
     @Published var mediaType = ""
+    @Published var restriction: NativeMediaRestriction?
     @Published var ascending = false
     @Published private(set) var byUpload = false { didSet { groupedCache = nil } }
     @Published var useDateRange = false
@@ -236,11 +249,11 @@ struct NativeTimelineScale {
     }
     private var filterKey: String {
         if showingUploads { return "uploads|\(uploadedMediaIDs)" }
-        return "\(uploaderID ?? 0)|\(selected.sorted())|\(mediaType)|\(ascending)|\(byUpload)|\(anchorMediaID ?? 0)|\(useDateRange)|\(NativeDay.string(startDate))|\(NativeDay.string(endDate))"
+        return "\(uploaderID ?? 0)|\(selected.sorted())|\(mediaType)|\(restriction?.rawValue ?? "")|\(ascending)|\(byUpload)|\(anchorMediaID ?? 0)|\(useDateRange)|\(NativeDay.string(startDate))|\(NativeDay.string(endDate))"
     }
     var queryKey: String { filterKey + "|" + (anchorDay ?? "") }
-    var hasFilters: Bool { uploaderID != nil || !selected.isEmpty || !mediaType.isEmpty || useDateRange }
-    func resetFilters() { uploaderID = nil; selected = []; mediaType = ""; useDateRange = false }
+    var hasFilters: Bool { uploaderID != nil || !selected.isEmpty || !mediaType.isEmpty || restriction != nil || useDateRange }
+    func resetFilters() { uploaderID = nil; selected = []; mediaType = ""; restriction = nil; useDateRange = false }
 
     @Published var loading = false
     @Published var error = ""
@@ -357,6 +370,7 @@ struct NativeTimelineScale {
         if let anchorDay { params.append(URLQueryItem(name: "anchor_day", value: anchorDay)) }
         if ["photo", "video", "live_photo"].contains(mediaType) { params.append(URLQueryItem(name: "media_type", value: mediaType)) }
         if let uploaderID { params.append(URLQueryItem(name: "owner_id", value: String(uploaderID))) }
+        if let restriction { params.append(URLQueryItem(name: "restriction", value: restriction.rawValue)) }
         params += selected.sorted().map { URLQueryItem(name: "child_id", value: String($0)) }
         return params
     }

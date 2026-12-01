@@ -4,14 +4,16 @@ struct NativeTimelineFilterSelection: Equatable {
     var uploaderID: Int?
     var selected: Set<Int>
     var mediaType: String
+    var restriction: NativeMediaRestriction?
     var useDateRange: Bool
     var start: Date
     var end: Date
 
-    @MainActor init(store: NativeTimelineStore) {
+    @MainActor init(store: NativeTimelineStore, restriction: NativeMediaRestriction? = nil) {
         uploaderID = store.uploaderID
         selected = store.selected
         mediaType = store.mediaType
+        self.restriction = restriction
         useDateRange = store.useDateRange
         start = store.startDate
         end = store.endDate
@@ -21,6 +23,7 @@ struct NativeTimelineFilterSelection: Equatable {
         uploaderID = nil
         selected = []
         mediaType = ""
+        restriction = nil
         useDateRange = false
     }
 }
@@ -31,6 +34,7 @@ struct NativeTimelineFilters: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var filters: NativeTimelineFilterSelection
     private let dateTitle: String
+    private let showsRestriction: Bool
     private let onApply: (NativeTimelineFilterSelection) -> Void
     @State private var uploaderSearch = ""
     @FocusState private var uploaderSearchFocused: Bool
@@ -38,21 +42,23 @@ struct NativeTimelineFilters: View {
     private var historyKey: NativeInputHistory.Key { .account(.uploaderSearch, scope: store.session.cacheScope) }
 
     init(store: NativeTimelineStore) {
-        self.init(store: store, filters: NativeTimelineFilterSelection(store: store),
-                  dateTitle: store.usesUploadOrder ? "上传日期" : "归档日期") { filters in
+        self.init(store: store, filters: NativeTimelineFilterSelection(store: store, restriction: store.restriction),
+                  dateTitle: store.usesUploadOrder ? "上传日期" : "归档日期", showsRestriction: true) { filters in
             store.uploaderID = filters.uploaderID
             store.selected = filters.selected
             store.mediaType = filters.mediaType
+            store.restriction = filters.restriction
             store.useDateRange = filters.useDateRange
             store.startDate = filters.start
             store.endDate = filters.end
         }
     }
 
-    init(store: NativeTimelineStore, filters: NativeTimelineFilterSelection, dateTitle: String,
+    init(store: NativeTimelineStore, filters: NativeTimelineFilterSelection, dateTitle: String, showsRestriction: Bool = false,
          onApply: @escaping (NativeTimelineFilterSelection) -> Void) {
         self.store = store
         self.dateTitle = dateTitle
+        self.showsRestriction = showsRestriction
         self.onApply = onApply
         _filters = State(initialValue: filters)
     }
@@ -65,6 +71,15 @@ struct NativeTimelineFilters: View {
                         mediaPicker.pickerStyle(.menu)
                     } else {
                         mediaPicker.pickerStyle(.segmented).frame(minHeight: 44)
+                    }
+                    if showsRestriction {
+                        Picker("权限范围", selection: $filters.restriction) {
+                            Text("不限").tag(nil as NativeMediaRestriction?)
+                            ForEach(NativeMediaRestriction.allCases.filter { $0 != .adminOnly || store.session.isAdmin }, id: \.self) { restriction in
+                                Text(restriction.label).tag(Optional(restriction))
+                            }
+                        }
+                        .pickerStyle(.menu)
                     }
                     DisclosureGroup {
                         NativeFilterOption(title: "全部上传人", selected: filters.uploaderID == nil) { filters.uploaderID = nil }

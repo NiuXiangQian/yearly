@@ -396,6 +396,7 @@ private final class SessionHTTP: URLProtocol {
         await timeline.load(more: true)
         precondition(SessionHTTP.requests.count == previousRequestCount, "changed filters must not reuse a previous cursor")
         timeline.mediaType = "live_photo"
+        timeline.restriction = .sharingBlocked
         timeline.ascending = true
         timeline.useDateRange = true
         timeline.startDate = NativeDay.date("2026-11-08")!
@@ -404,6 +405,7 @@ private final class SessionHTTP: URLProtocol {
         let filters = URLComponents(url: SessionHTTP.requests.last!.url!, resolvingAgainstBaseURL: false)!.queryItems!
         precondition(!filters.contains { $0.name == "q" }, "timeline no longer sends keyword search")
         precondition(filters.first { $0.name == "media_type" }?.value == "live_photo")
+        precondition(filters.first { $0.name == "restriction" }?.value == "sharing_blocked")
         precondition(filters.first { $0.name == "order" }?.value == "asc")
         precondition(filters.first { $0.name == "start" }?.value == "2026-11-08T00:00:00")
         precondition(filters.first { $0.name == "end" }?.value == "2026-11-10T00:00:00")

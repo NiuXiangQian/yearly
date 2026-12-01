@@ -6,6 +6,7 @@ import { api, post, notify } from "../api";
 import * as reorder from "../reorder";
 const family = vi.hoisted(() => ({
   canEdit: true,
+  isAdmin: false,
   selected: [],
   children: [],
   stats: { media: 2, events: 0, children: 0 },
@@ -79,6 +80,7 @@ async function mount() {
 }
 beforeEach(() => {
   family.canEdit = true;
+  family.isAdmin = false;
   vi.stubGlobal(
     "IntersectionObserver",
     class {
@@ -118,6 +120,31 @@ afterEach(() => {
   vi.clearAllMocks();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+it.each([false, true])("filters timeline media by permissions for admin=%s without a search term", async isAdmin => {
+  family.isAdmin = isAdmin;
+  await mount();
+  button("筛选").click();
+  await nextTick();
+  const select = Array.from(host.querySelectorAll("select")).find(
+    field => field.closest("label")?.textContent?.includes("权限范围"),
+  )!;
+  expect(Array.from(select.options, option => option.value)).toEqual(
+    isAdmin ? ["", "sharing_blocked", "admin_only"] : ["", "sharing_blocked"],
+  );
+  select.value = isAdmin ? "admin_only" : "sharing_blocked";
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+  await nextTick();
+  const lastTimeline = () => {
+    const timelineCalls = vi.mocked(api).mock.calls.filter(([path]) => path.startsWith("/timeline?"));
+    const [path] = timelineCalls.at(-1)!;
+    return new URLSearchParams(path.split("?")[1]);
+  };
+  expect(lastTimeline().get("restriction")).toBe(select.value);
+  expect(lastTimeline().get("q")).toBe("");
+  button("清除筛选").click();
+  await nextTick();
+  expect(lastTimeline().has("restriction")).toBe(false);
 });
 it("opens a search result's archive day, loads its later page and opens its folder", async () => {
   await mount();

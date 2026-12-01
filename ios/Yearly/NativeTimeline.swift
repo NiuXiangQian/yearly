@@ -714,7 +714,7 @@ struct NativeTimelineView: View {
 
     private var filterCount: Int {
         (store.uploaderID == nil ? 0 : 1) + (store.selected.isEmpty ? 0 : 1)
-            + (store.mediaType.isEmpty ? 0 : 1) + (store.useDateRange ? 1 : 0)
+            + (store.mediaType.isEmpty ? 0 : 1) + (store.restriction == nil ? 0 : 1) + (store.useDateRange ? 1 : 0)
     }
     private var typeLabel: String {
         ["photo": "照片", "live_photo": "实况", "video": "视频"][store.mediaType] ?? "类型"
@@ -724,6 +724,7 @@ struct NativeTimelineView: View {
         if let uploader = store.uploaderID { labels.append(store.uploaders.first { $0.id == uploader }?.displayName ?? "上传人 #\(uploader)") }
         labels += store.profiles.filter { store.selected.contains($0.id) }.map(\.label)
         if !store.mediaType.isEmpty { labels.append(typeLabel) }
+        if let restriction = store.restriction { labels.append(restriction.label) }
         if store.useDateRange { labels.append(NativeDay.string(store.startDate) + " 至 " + NativeDay.string(store.endDate)) }
         return labels.joined(separator: " · ")
     }

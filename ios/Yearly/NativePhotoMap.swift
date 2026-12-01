@@ -338,6 +338,7 @@ struct NativePhotoMap: View {
         draft.uploaderID = timeline.uploaderID
         draft.selected = timeline.selected
         draft.mediaType = timeline.mediaType
+        draft.restriction = timeline.restriction
         if !timeline.usesUploadOrder {
             draft.useDateRange = timeline.useDateRange
             draft.startDate = timeline.startDate
@@ -352,6 +353,7 @@ struct NativePhotoMap: View {
         var query = filters.selected.sorted().map { URLQueryItem(name: "child_id", value: String($0)) }
         if let owner = filters.uploaderID { query.append(URLQueryItem(name: "owner_id", value: String(owner))) }
         if !filters.mediaType.isEmpty { query.append(URLQueryItem(name: "media_type", value: filters.mediaType)) }
+        if let restriction = filters.restriction { query.append(URLQueryItem(name: "restriction", value: restriction.rawValue)) }
         if filters.useDateRange {
             query.append(URLQueryItem(name: "start", value: NativeDay.string(filters.startDate)))
             query.append(URLQueryItem(name: "end", value: NativeDay.following(filters.endDate)))
