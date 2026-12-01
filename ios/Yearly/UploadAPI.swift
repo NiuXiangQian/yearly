@@ -59,18 +59,6 @@ struct NativeMediaFile: Decodable, Identifiable {
 
 struct NativeMediaResource: Decodable { let url: String?; let status: String; let message: String? }
 
-enum MediaTransferRoute: String, CaseIterable {
-    case oss, server
-
-    static let defaultRoute: Self = .server
-    static let uploadKey = "yearlyUploadRoute"
-    static let previewKey = "yearlyPreviewRoute"
-
-    static func preference(_ key: String) -> Self {
-        UserDefaults.standard.string(forKey: key).flatMap(Self.init(rawValue:)) ?? defaultRoute
-    }
-}
-
 struct UploadProfile: Decodable, Identifiable {
     let id: Int
     let name: String
@@ -212,17 +200,17 @@ final class UploadRedirectPolicy: NSObject, URLSessionTaskDelegate {
             throw UploadFailure(message: "当前站点尚不支持上传权限。站点更新后可重试，原件和权限设置已保留。")
         }
     }
-    func status(_ task: RemoteUpload) async throws -> RemoteStatus {
-        let receipt = backgroundTransport == nil ? "" : "?include_staged=true"
+    func status(_ task: RemoteUpload, route: MediaTransferRoute) async throws -> RemoteStatus {
+        let receipt = route == .server && backgroundTransport != nil ? "?include_staged=true" : ""
         return try JSONDecoder().decode(RemoteStatus.self, from: await request("/uploads/\(task.id)\(receipt)"))
     }
-    func sign(_ task: RemoteUpload, number: Int) async throws -> URL {
+    func sign(_ task: RemoteUpload, number: Int, route: MediaTransferRoute) async throws -> URL {
         struct Signed: Decodable { let url: String }
-        let route = MediaTransferRoute.preference(MediaTransferRoute.uploadKey)
         let path = "/uploads/\(task.id)/sign?number=\(number)&via=\(route.rawValue)"
         let signed = try JSONDecoder().decode(Signed.self, from: await request(path, body: Data("{}".utf8)))
         guard let url = AppConfiguration.httpsURL(signed.url) else { throw UploadFailure(message: "服务端返回了不安全的上传地址。") }
         if route == .server && !isServerPart(url) { throw UploadFailure(message: "家庭站点未返回服务器上传地址。") }
+        if route == .oss && isServerPart(url) { throw UploadFailure(message: "家庭站点未返回 OSS 直传地址。") }
         return url
     }
     private func isServerPart(_ url: URL) -> Bool {

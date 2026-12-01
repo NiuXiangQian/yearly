@@ -335,7 +335,7 @@ struct LoginCaptcha: Decodable {
         _ = try await send("/media/\(mediaID)/files/\(fileID)/restore", method: "POST", body: Data("{}".utf8))
     }
     func previewResource(mediaID: Int, fileID: Int, purpose: String, inTrash: Bool = false) async throws -> NativeMediaResource {
-        let route = MediaTransferRoute.preference(MediaTransferRoute.previewKey)
+        let route = MediaTransferRoute.previewPreference
         var path = "/media/\(mediaID)/files/\(fileID)/url?purpose=\(purpose)"
         if inTrash { path += "&status=deleted" }
         path += "&via=\(route.rawValue)"

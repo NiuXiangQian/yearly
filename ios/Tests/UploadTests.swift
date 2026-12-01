@@ -16,15 +16,17 @@ import UniformTypeIdentifiers
     var discardBytes = false
     var knownParts: [RemotePart]?
     var stagedParts: [RemotePart]?
+    var signedRoutes: [MediaTransferRoute] = []
     var createUpload: ((Data, UUID) throws -> UploadCreation)?
     func create(body: Data, key: UUID, withPermissions: Bool) async throws -> UploadCreation {
         guard let createUpload else { fatalError("unexpected upload creation") }
         return try createUpload(body, key)
     }
-    func status(_ task: RemoteUpload) async throws -> RemoteStatus {
+    func status(_ task: RemoteUpload, route: MediaTransferRoute) async throws -> RemoteStatus {
         RemoteStatus(status: completed ? "complete" : "uploading", parts: knownParts ?? remoteParts.sorted { $0.key < $1.key }.map { RemotePart(number: $0.key, size: Int64($0.value.count)) }, staged_parts: stagedParts)
     }
-    func sign(_ task: RemoteUpload, number: Int) async throws -> URL {
+    func sign(_ task: RemoteUpload, number: Int, route: MediaTransferRoute) async throws -> URL {
+        signedRoutes.append(route)
         signed.append(number)
         return URL(string: "https://oss.invalid/part?number=\(number)&generation=\(signed.count)")!
     }
@@ -61,6 +63,11 @@ import UniformTypeIdentifiers
                               task: RemoteUpload(id: UUID().uuidString, media_id: 1, sha256: hash.sha256, file_size: hash.size, file_role: role, part_size: partSize, status: "pending"))
     }
     @MainActor static func main() async throws {
+        for (mediaType, route) in [("video", MediaTransferRoute.oss), ("photo", .server), ("live_photo", .server)] {
+            let item = UploadItem(assetIdentifier: "synthetic", site: "https://yearly.invalid/", ownerID: 1,
+                                  name: "synthetic", mediaType: mediaType)
+            expect(item.uploadRoute == route, "upload route follows the media item \(mediaType)")
+        }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("Yearly-synthetic-\(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -172,6 +179,12 @@ import UniformTypeIdentifiers
         try await MultipartUploader.upload(multipart, file: multi, service: staged) { bytes, _ in checkpoints.append(bytes) }
         expect(staged.signed == [3] && checkpoints.first == Int64(2 * FileIntegrity.blockSize),
                "resume counts a part in both lists once and does not resend the server's staged bytes")
+        let direct = MockUploadService()
+        direct.knownParts = [firstPart]
+        direct.stagedParts = staged.stagedParts
+        try await MultipartUploader.upload(multipart, file: multi, service: direct, route: .oss) { _, _ in }
+        expect(direct.signed == [2, 3] && direct.signedRoutes == [.oss, .oss],
+               "direct video resume skips only parts already received by OSS")
         let parallel = MockUploadService()
         var activeParts = Set<Int>(), peak = 0, confirmed: Int64 = 0, pendingBytes: Int64 = 0
         events.removeAll()

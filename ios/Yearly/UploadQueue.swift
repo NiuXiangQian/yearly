@@ -839,14 +839,14 @@ import Photos
             try persist()
         }
         if !items[index].duplicate {
+            let route = items[index].uploadRoute
             let lastPendingResource = items[index].resources.lastIndex { !$0.complete }
             for r in items[index].resources.indices {
                 try Task.checkCancellation()
                 let resource = items[index].resources[r]
                 if resource.complete { continue }
-                let throughServer = MediaTransferRoute.preference(MediaTransferRoute.uploadKey) == .server
-                try await MultipartUploader.upload(resource, file: store.file(resource, itemID: id), service: service,
-                                                   concurrentParts: throughServer ? 2 : 1, progress: reportProgress, activity: { stages in
+                try await MultipartUploader.upload(resource, file: store.file(resource, itemID: id), service: service, route: route,
+                                                   concurrentParts: route == .server ? 2 : 1, progress: reportProgress, activity: { stages in
                     reportActivity(stages)
                     if r == lastPendingResource, stages.contains(.verifyingFile), self.workers[id]?.verifyingFinalResource == false {
                         self.workers[id]?.verifyingFinalResource = true

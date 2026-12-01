@@ -106,16 +106,11 @@ private final class MockHTTP: URLProtocol {
         for header in ["Cookie", "Origin", "Authorization", "X-CSRF-Token", "Idempotency-Key"] {
             precondition(put.value(forHTTPHeaderField: header) == nil)
         }
-        let routeKey = MediaTransferRoute.uploadKey
-        let savedRoute = UserDefaults.standard.object(forKey: routeKey)
-        defer { UserDefaults.standard.set(savedRoute, forKey: routeKey) }
         let task = RemoteUpload(id: "test-task", media_id: 42, sha256: "hash", file_size: Int64(payload.count),
                                 file_role: "original", part_size: 1024, status: "uploading")
-        UserDefaults.standard.set(MediaTransferRoute.oss.rawValue, forKey: routeKey)
-        let directURL = try await api.sign(task, number: 1)
+        let directURL = try await api.sign(task, number: 1, route: .oss)
         precondition(directURL.host == "oss.invalid" && MockHTTP.captured().last?.url?.query == "number=1&via=oss")
-        UserDefaults.standard.removeObject(forKey: routeKey)
-        let serverURL = try await api.sign(task, number: 1)
+        let serverURL = try await api.sign(task, number: 1, route: .server)
         precondition(serverURL.host == "yearly.invalid")
         try await api.put(payload, to: serverURL, progress: report)
         let serverPut = MockHTTP.captured().last!

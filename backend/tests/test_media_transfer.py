@@ -183,6 +183,33 @@ def test_staged_receipt_releases_phone_before_oss_and_survives_relay_failure(con
         assert (upload_directory(db.get(MediaFile, task["file_id"])) / "1.part").read_bytes() == data
 
 
+def test_direct_video_can_complete_while_an_older_server_copy_is_staged(context, monkeypatch):
+    monkeypatch.setattr(settings(), "media_transfer_directory", context.tmp_path)
+    app.dependency_overrides[get_transfer_storage] = lambda: context.storage
+    first = b"a" * (1024 * 1024)
+    second = b"last part of the video"
+    monkeypatch.setattr(settings(), "upload_part_size", len(first))
+    task = context.client.post("/api/uploads", json={
+        "media_type": "video", "files": [file_payload(first + second, "clip.mp4")],
+    }).json()["tasks"][0]
+    endpoint = f"/api/uploads/{task['id']}"
+    url = context.client.post(endpoint + "/sign?number=1", json={}).json()["url"]
+    assert TestClient(app).put(url, content=first, headers={"X-Yearly-Part-Receipt": "staged"}).status_code == 202
+
+    with context.db() as db:
+        upload_id = db.get(UploadTask, task["id"]).oss_upload_id
+    direct_parts = context.storage.uploads[upload_id]["parts"]
+    direct_parts[1] = first
+    assert context.client.post(endpoint + "/complete", json={}).status_code == 409
+    direct_parts[2] = second
+    assert context.client.post(endpoint + "/complete", json={}).status_code == 200
+    assert list(context.storage.objects.values()) == [first + second]
+    retained = relay_directory(task["id"]) / "1.part"
+    assert retained.read_bytes() == first
+    relay_part(retained, context.db, lambda: context.storage)
+    assert not retained.exists()
+
+
 class Source(BytesIO):
     @property
     def content_length(self):

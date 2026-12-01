@@ -411,7 +411,7 @@ async def receive_part(
         directory = upload_directory(file) if keep else settings().media_transfer_directory / "incoming"
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     if shutil.disk_usage(directory).free < expected + DISK_RESERVE:
-        raise HTTPException(507, "服务器上传空间不足，请在上传设置中选择直传 OSS")
+        raise HTTPException(507, "服务器上传空间不足，请稍后重试")
 
     # Keep the phone's uplink independent of the OSS connection and its timeouts.
     # Only a complete, size-checked part can be forwarded or retained for previews.
@@ -459,11 +459,12 @@ def complete_upload(
     try:
         info = storage.head(file)
     except oss2.exceptions.NoSuchKey:
-        if staged_parts(tid):
-            raise HTTPException(503, "服务器已接收分片，正在转存到 OSS", headers={"Retry-After": "15"})
         parts = storage.parts(file, task.oss_upload_id)
         count = math.ceil(file.file_size / task.part_size)
         if [p.part_number for p in parts] != list(range(1, count + 1)):
+            missing = set(range(1, count + 1)).difference(p.part_number for p in parts)
+            if missing and missing.issubset(p["number"] for p in staged_parts(tid)):
+                raise HTTPException(503, "服务器已接收分片，正在转存到 OSS", headers={"Retry-After": "15"})
             raise HTTPException(409, "分片不完整")
         for p in parts:
             expected = min(

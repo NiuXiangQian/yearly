@@ -6,6 +6,15 @@ struct UploadFailure: LocalizedError {
     let message: String
     var errorDescription: String? { message }
 }
+
+enum MediaTransferRoute: String, CaseIterable {
+    case oss, server
+
+    static let previewKey = "yearlyPreviewRoute"
+    static var previewPreference: Self {
+        UserDefaults.standard.string(forKey: previewKey).flatMap(Self.init(rawValue:)) ?? .server
+    }
+}
 struct UploadHTTPError: LocalizedError {
     let status: Int
     let isOSS: Bool
@@ -15,7 +24,7 @@ struct UploadHTTPError: LocalizedError {
     var errorDescription: String? {
         if isOSS { return "OSS 上传失败（\(status)），已保留分片，可重试。" }
         if isServerPart {
-            if status == 507 { return "服务器上传空间不足，可在上传设置中切换为直传 OSS 后继续。" }
+            if status == 507 { return "服务器上传空间不足，原件和已确认分片已保留。服务器释放空间后可重试。" }
             if status != 410 { return "服务器分片上传失败（\(status)），已完成分片可继续使用。" }
         }
         switch status {
@@ -150,6 +159,7 @@ struct UploadItem: Codable, Identifiable {
     var hasDuplicateResult: Bool { phase == .skipped || (phase == .failed && duplicateSource != nil) }
     var hasVisibleDuplicateRecord: Bool { hasDuplicateResult && duplicateRecordCleared != true }
     var archivedMediaID: Int? { phase == .complete || phase == .skipped ? mediaID : nil }
+    var uploadRoute: MediaTransferRoute { mediaType == "video" ? .oss : .server }
     var size: Int64 { resources.reduce(0) { $0 + $1.size } }
     static func commonBatchName(in items: [UploadItem]) -> String? {
         guard let name = items.first?.batchName, !name.isEmpty,
@@ -384,8 +394,8 @@ enum PhotoResourcePolicy {
 
 @MainActor protocol UploadService {
     func create(body: Data, key: UUID, withPermissions: Bool) async throws -> UploadCreation
-    func status(_ task: RemoteUpload) async throws -> RemoteStatus
-    func sign(_ task: RemoteUpload, number: Int) async throws -> URL
+    func status(_ task: RemoteUpload, route: MediaTransferRoute) async throws -> RemoteStatus
+    func sign(_ task: RemoteUpload, number: Int, route: MediaTransferRoute) async throws -> URL
     func put(_ data: Data, to url: URL, progress: @escaping @MainActor (Int64?) -> Void) async throws
     func complete(_ task: RemoteUpload) async throws
 }
@@ -456,7 +466,7 @@ enum UploadActivity: String, CaseIterable {
         }
         throw UploadFailure(message: "重试次数已用完。")
     }
-    static func upload(_ resource: UploadResource, file: URL, service: UploadService,
+    static func upload(_ resource: UploadResource, file: URL, service: UploadService, route: MediaTransferRoute = .server,
                        concurrentParts: Int = 1, progress: @escaping @MainActor (Int64, Int64) -> Void = { _, _ in },
                        activity: @escaping @MainActor (Set<UploadActivity>) -> Void = { _ in },
                        checkpoint: (Int64, Bool) throws -> Void) async throws {
@@ -467,7 +477,7 @@ enum UploadActivity: String, CaseIterable {
         }
         let status = try await retry(onRetry: { activity([.retrying]) }) {
             activity([.checkingParts])
-            return try await service.status(task)
+            return try await service.status(task, route: route)
         }
         if status.status == "complete" { try checkpoint(resource.size, true); return }
         guard ["pending", "uploading"].contains(status.status) else { throw UploadFailure(message: "任务当前不可续传。") }
@@ -475,7 +485,8 @@ enum UploadActivity: String, CaseIterable {
         let count = Int((resource.size + size - 1) / size)
         guard count <= 10000 else { throw UploadFailure(message: "分片数超出协议限制。") }
         var uploaded = Set<Int>(), completed: Int64 = 0
-        for parts in [status.parts, status.staged_parts ?? []] {
+        let staged = route == .server ? status.staged_parts ?? [] : []
+        for parts in [status.parts, staged] {
             var numbers = Set<Int>()
             for part in parts {
                 guard (1...count).contains(part.number), numbers.insert(part.number).inserted,
@@ -502,7 +513,7 @@ enum UploadActivity: String, CaseIterable {
             let data = try await Task.detached(priority: .utility) { try FileIntegrity.block(file, offset: offset, count: length) }.value
             try await retry(onRetry: { updatePart(number, .retrying) }) {
                 updatePart(number, .requestingPartURL)
-                let url = try await service.sign(task, number: number)
+                let url = try await service.sign(task, number: number, route: route)
                 updatePart(number, .transferring)
                 try await service.put(data, to: url) { bytes in
                     let previous = inFlight[number] ?? 0

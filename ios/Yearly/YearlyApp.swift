@@ -363,8 +363,7 @@ struct NativeAppShell: View {
     @StateObject private var session: NativeSession
     @StateObject private var timeline: NativeTimelineStore
     @Binding var appearance: NativeAppearance
-    @AppStorage(MediaTransferRoute.uploadKey) private var uploadRoute: MediaTransferRoute = .defaultRoute
-    @AppStorage(MediaTransferRoute.previewKey) private var previewRoute: MediaTransferRoute = .defaultRoute
+    @AppStorage(MediaTransferRoute.previewKey) private var previewRoute: MediaTransferRoute = .server
     let queue: UploadQueue
     let editSite: () -> Void
     @State private var tab = 0
@@ -407,20 +406,24 @@ struct NativeAppShell: View {
         .accessibilityIdentifier("settings-appearance")
     }
 
-    private func transferSettings(title: String, symbol: String, selection: Binding<MediaTransferRoute>,
-                                  oss: String, server: String, footer: String, identifier: String) -> some View {
-        let value = selection.wrappedValue == .oss ? oss : server
+    private var previewSettings: some View {
+        let title = "预览设置"
+        let symbol = "play.rectangle"
+        let oss = "从 OSS 加载"
+        let server = "从服务器加载"
+        let value = previewRoute == .oss ? oss : server
         return NavigationLink {
             Form {
                 Section {
-                    Picker(title, selection: selection) {
+                    Picker(title, selection: $previewRoute) {
                         Text(oss).tag(MediaTransferRoute.oss)
                         Text(server).tag(MediaTransferRoute.server)
                     }
                     .pickerStyle(.inline)
                     .labelsHidden()
                 } footer: {
-                    Text(footer).foregroundStyle(NativeTheme.secondaryText)
+                    Text("从服务器加载时，首次预览会边传输边缓存。缓存保留期间，再次查看会复用服务器上的文件。")
+                        .foregroundStyle(NativeTheme.secondaryText)
                 }
             }
             .scrollContentBackground(.hidden)
@@ -439,7 +442,7 @@ struct NativeAppShell: View {
         }
         .accessibilityLabel(title)
         .accessibilityValue(value)
-        .accessibilityIdentifier(identifier)
+        .accessibilityIdentifier("settings-preview-route")
     }
 
     var body: some View {
@@ -534,16 +537,7 @@ struct NativeAppShell: View {
                                         }.buttonStyle(.plain)
                                     }
                                 }
-                                Section("媒体传输") {
-                                    transferSettings(title: "上传设置", symbol: "arrow.up.circle", selection: $uploadRoute,
-                                                     oss: "直传 OSS", server: "上传到服务器",
-                                                     footer: "服务器会将原件存入 OSS，并优先用收到的视频生成预览。切换方式后，已完成的分片会保留。",
-                                                     identifier: "settings-upload-route")
-                                    transferSettings(title: "预览设置", symbol: "play.rectangle", selection: $previewRoute,
-                                                     oss: "从 OSS 加载", server: "从服务器加载",
-                                                     footer: "从服务器加载时，首次预览会边传输边缓存。缓存保留期间，再次查看会复用服务器上的文件。",
-                                                     identifier: "settings-preview-route")
-                                }
+                                Section { previewSettings }
                                 Section {
                                     appearanceSettings
                                     NavigationLink { NativePasswordView(session: session) } label: {
