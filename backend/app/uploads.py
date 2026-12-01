@@ -21,6 +21,7 @@ from .models import MediaChild
 from .storage import get_storage, get_transfer_storage, verify_object
 from .config import settings
 from .media_transfer import DISK_RESERVE, transfer_url, upload_directory, verify_transfer
+from .upload_relay import persist_part, relay_directory, staged_parts
 from .visibility import visible_query
 
 router = APIRouter(prefix="/api/uploads", tags=["uploads"])
@@ -325,18 +326,23 @@ def list_uploads(db=Depends(get_db), user=Depends(editor)):
 
 @router.get("/{tid}")
 def upload_status(
-    tid: str, db=Depends(get_db), user=Depends(editor), storage=Depends(get_storage)
+    tid: str, include_staged: bool = False, db=Depends(get_db), user=Depends(editor), storage=Depends(get_storage)
 ):
     task, file = owned_task(db, tid, user)
+    # Read the spool before OSS so a part being promoted is visible in at least one list.
+    staged = staged_parts(tid) if include_staged and task.status == "uploading" else []
     parts = (
         storage.parts(file, task.oss_upload_id)
         if task.oss_upload_id and task.status == "uploading"
         else []
     )
-    return {
+    result = {
         **task_data(task, file),
         "parts": [{"number": p.part_number, "size": p.size} for p in parts],
     }
+    if include_staged:
+        result["staged_parts"] = staged
+    return result
 
 
 @router.post("/{tid}/sign")
@@ -391,14 +397,18 @@ def authorized_part(
 
 @parts_router.put("/{tid}/{number}", status_code=204)
 async def receive_part(
-    number: int, request: Request, part=Depends(authorized_part), storage=Depends(get_transfer_storage),
+    tid: str, number: int, request: Request, part=Depends(authorized_part), storage=Depends(get_transfer_storage),
 ):
     file, upload_id, expected = part
     length = request.headers.get("content-length")
     if length is not None and (not length.isdigit() or int(length) != expected):
         raise HTTPException(422, "分片大小不正确")
+    staged = request.headers.get("x-yearly-part-receipt") == "staged"
     keep = file.mime_type.startswith("video/")
-    directory = upload_directory(file) if keep else settings().media_transfer_directory / "incoming"
+    if staged:
+        directory = relay_directory(tid)
+    else:
+        directory = upload_directory(file) if keep else settings().media_transfer_directory / "incoming"
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     if shutil.disk_usage(directory).free < expected + DISK_RESERVE:
         raise HTTPException(507, "服务器上传空间不足，请在上传设置中选择直传 OSS")
@@ -417,6 +427,9 @@ async def receive_part(
                     await run_in_threadpool(target.write, chunk)
             if received != expected:
                 raise HTTPException(422, "分片大小不正确")
+            if staged:
+                await run_in_threadpool(persist_part, target, temporary, number)
+                return Response(status_code=202)
             await run_in_threadpool(target.seek, 0)
             await run_in_threadpool(storage.upload_part, file, upload_id, number, target.file)
             if keep:
@@ -446,6 +459,8 @@ def complete_upload(
     try:
         info = storage.head(file)
     except oss2.exceptions.NoSuchKey:
+        if staged_parts(tid):
+            raise HTTPException(503, "服务器已接收分片，正在转存到 OSS", headers={"Retry-After": "15"})
         parts = storage.parts(file, task.oss_upload_id)
         count = math.ceil(file.file_size / task.part_size)
         if [p.part_number for p in parts] != list(range(1, count + 1)):

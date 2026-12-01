@@ -75,6 +75,7 @@ def clean_transfer_directory():
         ("uploads", "*", 7),
         ("previews", "*.partial", 1),
         ("incoming", "*", 1),
+        ("upload-relay", "[0-9a-f]*", 7),
     ):
         cutoff = time.time() - days * 86400
         for path in (root / name).glob(pattern):

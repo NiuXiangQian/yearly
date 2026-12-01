@@ -699,7 +699,11 @@ import Photos
                 let attempt = (items[index].retry?.attempt ?? 0) + 1
                 items[index].retry = UploadRetry(attempt: attempt, notBefore: Date().addingTimeInterval(retryDelay(attempt)))
                 items[index].phase = .queued
-                items[index].message = "网络或服务器暂时不可用，将自动重试并核对已传分片。"
+                if let server = error as? UploadHTTPError, server.status == 503, server.retryAfter != nil {
+                    items[index].message = server.localizedDescription
+                } else {
+                    items[index].message = "网络或服务器暂时不可用，将自动重试并核对已传分片。"
+                }
             } else {
                 items[index].phase = .failed
                 items[index].retry = nil

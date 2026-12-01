@@ -5,6 +5,7 @@ import secrets
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta
 from typing import Literal
+import anyio
 import oss2
 from fastapi import FastAPI, Depends, HTTPException, Request, Response, Query
 from fastapi.encoders import jsonable_encoder
@@ -17,6 +18,7 @@ from sqlalchemy.exc import IntegrityError
 from argon2.exceptions import VerificationError
 from .config import settings
 from .db import get_db, now, SessionLocal
+from .upload_relay import relay_uploads
 from .models import (
     User,
     UserSession,
@@ -111,7 +113,12 @@ async def lifespan(app):
         not cfg.cookie_secure or not cfg.allowed_origin.startswith("https://")
     ):
         raise RuntimeError("生产环境需要 HTTPS 和 Secure Cookie")
-    yield
+    async with anyio.create_task_group() as tasks:
+        tasks.start_soon(relay_uploads)
+        try:
+            yield
+        finally:
+            tasks.cancel_scope.cancel()
 
 
 app = FastAPI(

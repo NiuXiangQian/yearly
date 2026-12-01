@@ -15,13 +15,14 @@ import UniformTypeIdentifiers
     var expectedSize: Int64 = 0
     var discardBytes = false
     var knownParts: [RemotePart]?
+    var stagedParts: [RemotePart]?
     var createUpload: ((Data, UUID) throws -> UploadCreation)?
     func create(body: Data, key: UUID, withPermissions: Bool) async throws -> UploadCreation {
         guard let createUpload else { fatalError("unexpected upload creation") }
         return try createUpload(body, key)
     }
     func status(_ task: RemoteUpload) async throws -> RemoteStatus {
-        RemoteStatus(status: completed ? "complete" : "uploading", parts: knownParts ?? remoteParts.sorted { $0.key < $1.key }.map { RemotePart(number: $0.key, size: Int64($0.value.count)) })
+        RemoteStatus(status: completed ? "complete" : "uploading", parts: knownParts ?? remoteParts.sorted { $0.key < $1.key }.map { RemotePart(number: $0.key, size: Int64($0.value.count)) }, staged_parts: stagedParts)
     }
     func sign(_ task: RemoteUpload, number: Int) async throws -> URL {
         signed.append(number)
@@ -163,6 +164,14 @@ import UniformTypeIdentifiers
         expect(resumed.signed == [2, 2, 2, 3], "skip existing part and refresh expired signatures")
         expect(resumed.largestBlock == FileIntegrity.blockSize, "bounded multipart memory")
         expect(resumed.remoteParts.sorted { $0.key < $1.key }.reduce(Data()) { $0 + $1.value } == data, "resumed bytes exact")
+        let staged = MockUploadService()
+        let firstPart = RemotePart(number: 1, size: Int64(FileIntegrity.blockSize))
+        staged.knownParts = [firstPart]
+        staged.stagedParts = [firstPart, RemotePart(number: 2, size: Int64(FileIntegrity.blockSize))]
+        var checkpoints: [Int64] = []
+        try await MultipartUploader.upload(multipart, file: multi, service: staged) { bytes, _ in checkpoints.append(bytes) }
+        expect(staged.signed == [3] && checkpoints.first == Int64(2 * FileIntegrity.blockSize),
+               "resume counts a part in both lists once and does not resend the server's staged bytes")
         let parallel = MockUploadService()
         var activeParts = Set<Int>(), peak = 0, confirmed: Int64 = 0, pendingBytes: Int64 = 0
         events.removeAll()

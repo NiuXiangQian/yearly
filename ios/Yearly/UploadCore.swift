@@ -11,6 +11,7 @@ struct UploadHTTPError: LocalizedError {
     let isOSS: Bool
     var detail: String? = nil
     var isServerPart = false
+    var retryAfter: TimeInterval?
     var errorDescription: String? {
         if isOSS { return "OSS 上传失败（\(status)），已保留分片，可重试。" }
         if isServerPart {
@@ -21,6 +22,7 @@ struct UploadHTTPError: LocalizedError {
         case 401: return "登录已失效，请在 App 重新登录后继续。"
         case 403: return "没有上传权限、登录账号已变化或安全校验失败，请重新登录。"
         case 400, 422: return detail ?? "上传信息不符合要求，请检查后重试。"
+        case 503: return detail ?? "家庭站点暂时不可用，请稍后重试。"
         case 409: return detail ?? "服务端状态或完整性校验冲突（409），未标记成功。请核查后重试。"
         case 410: return "上传任务已超过服务端 7 天有效期，请删除任务缓存后重新选择原件。"
         default: return "家庭站点请求失败（\(status)），请稍后重试。"
@@ -82,7 +84,11 @@ struct RemoteUpload: Codable, Equatable {
     var status: String
 }
 struct RemotePart: Codable { let number: Int; let size: Int64 }
-struct RemoteStatus: Decodable { let status: String; let parts: [RemotePart] }
+struct RemoteStatus: Decodable {
+    let status: String
+    let parts: [RemotePart]
+    var staged_parts: [RemotePart]?
+}
 struct UploadCreation: Decodable {
     let media_id: Int
     let tasks: [RemoteUpload]
@@ -444,7 +450,8 @@ enum UploadActivity: String, CaseIterable {
                 let retryable = UploadRetry.isTransient(error) || refreshSignature
                 guard retryable && attempt < 2 else { throw error }
                 onRetry()
-                try await sleep(UInt64(1 << attempt) * 1_000_000_000)
+                let delay = max(Double(1 << attempt), min(60, partError?.retryAfter ?? 0))
+                try await sleep(UInt64(delay * 1_000_000_000))
             }
         }
         throw UploadFailure(message: "重试次数已用完。")
@@ -468,12 +475,16 @@ enum UploadActivity: String, CaseIterable {
         let count = Int((resource.size + size - 1) / size)
         guard count <= 10000 else { throw UploadFailure(message: "分片数超出协议限制。") }
         var uploaded = Set<Int>(), completed: Int64 = 0
-        for part in status.parts {
-            guard (1...count).contains(part.number), uploaded.insert(part.number).inserted,
-                  part.size == min(size, resource.size - Int64(part.number - 1) * size) else {
-                throw UploadFailure(message: "服务端分片大小或序号异常，未继续上传。")
+        for parts in [status.parts, status.staged_parts ?? []] {
+            var numbers = Set<Int>()
+            for part in parts {
+                guard (1...count).contains(part.number), numbers.insert(part.number).inserted,
+                      part.size == min(size, resource.size - Int64(part.number - 1) * size) else {
+                    throw UploadFailure(message: "服务端分片大小或序号异常，未继续上传。")
+                }
+                // The part can be visible on both sides while the server relays it.
+                if uploaded.insert(part.number).inserted { completed += part.size }
             }
-            completed += part.size
         }
         try checkpoint(completed, false)
         var inFlight: [Int: Int64] = [:]

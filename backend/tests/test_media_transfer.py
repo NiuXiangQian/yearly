@@ -1,4 +1,5 @@
 from io import BytesIO
+import os
 from threading import Event
 from unittest.mock import Mock
 
@@ -14,6 +15,7 @@ from app.models import MediaFile, UploadTask, VideoPreview
 from app.preview_cache import PreviewCache, CHUNK
 from app.previews import generate_one
 from app.storage import get_transfer_storage
+from app.upload_relay import relay_directory, relay_next, relay_part
 from conftest import file_payload, upload
 
 
@@ -138,6 +140,47 @@ def test_upload_can_resume_through_other_route(context, monkeypatch):
     assert client.post(path + "/complete", json={}).status_code == 200
     assert list(context.storage.objects.values()) == [first + second]
     assert context.storage.initiations == 1
+
+
+def test_staged_receipt_releases_phone_before_oss_and_survives_relay_failure(context, monkeypatch):
+    monkeypatch.setattr(settings(), "media_transfer_directory", context.tmp_path)
+    app.dependency_overrides[get_transfer_storage] = lambda: context.storage
+    data = b"background-video-original"
+    task = context.client.post("/api/uploads", json={
+        "media_type": "video", "files": [file_payload(data, "clip.mp4")],
+    }).json()["tasks"][0]
+    endpoint = f"/api/uploads/{task['id']}"
+    url = context.client.post(endpoint + "/sign?number=1", json={}).json()["url"]
+    visitor = TestClient(app)
+    headers = {"X-Yearly-Part-Receipt": "staged"}
+
+    assert visitor.put(url, content=data[:-1], headers=headers).status_code == 422
+    assert visitor.put(url, content=data, headers=headers).status_code == 202
+    assert visitor.put(url, content=data, headers=headers).status_code == 202
+    assert visitor.put(url, content=b"x" * len(data), headers=headers).status_code == 422
+    assert context.client.get(endpoint).json()["parts"] == []
+    receipt = context.client.get(endpoint, params={"include_staged": True}).json()
+    assert receipt["staged_parts"] == [{"number": 1, "size": len(data)}]
+    waiting = context.client.post(endpoint + "/complete", json={})
+    assert waiting.status_code == 503 and waiting.headers["Retry-After"] == "15"
+    assert context.storage.completions == 0
+
+    path = relay_directory(task["id"]) / "1.part"
+    monkeypatch.setattr("app.upload_relay.relay_part", lambda part: relay_part(part, context.db, lambda: context.storage))
+    with monkeypatch.context() as failure:
+        failure.setattr(context.storage, "upload_part", Mock(side_effect=oss2.exceptions.RequestError(OSError("synthetic disconnect"))))
+        assert relay_next()
+        assert not relay_next()
+    assert path.read_bytes() == data
+    os.utime(path)
+    assert relay_next()
+    assert not path.exists()
+    receipt = context.client.get(endpoint, params={"include_staged": True}).json()
+    assert receipt["parts"] == [{"number": 1, "size": len(data)}] and receipt["staged_parts"] == []
+    assert context.client.post(endpoint + "/complete", json={}).status_code == 200
+    assert list(context.storage.objects.values()) == [data]
+    with context.db() as db:
+        assert (upload_directory(db.get(MediaFile, task["file_id"])) / "1.part").read_bytes() == data
 
 
 class Source(BytesIO):

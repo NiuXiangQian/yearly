@@ -262,6 +262,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         let puts = BackgroundHTTP.captured().filter { $0.httpMethod == "PUT" }
         precondition(puts.count > 2)
         for put in puts {
+            precondition(put.value(forHTTPHeaderField: "X-Yearly-Part-Receipt") == "staged")
             for header in ["Cookie", "Origin", "X-CSRF-Token", "Authorization", "Idempotency-Key"] {
                 precondition(put.value(forHTTPHeaderField: header) == nil)
             }

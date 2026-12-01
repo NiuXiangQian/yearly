@@ -178,9 +178,11 @@ final class UploadRedirectPolicy: NSObject, URLSessionTaskDelegate {
         if let key { request.setValue(key.uuidString.lowercased(), forHTTPHeaderField: "Idempotency-Key") }
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let failure = response as? HTTPURLResponse
+            let status = failure?.statusCode ?? 0
             if status == 401 { unauthorized?(cookie) }
-            throw UploadHTTPError(status: status, isOSS: false, detail: nativeResponseDetail(data))
+            let retryAfter = failure?.value(forHTTPHeaderField: "Retry-After").flatMap(Int.init).map(Double.init)
+            throw UploadHTTPError(status: status, isOSS: false, detail: nativeResponseDetail(data), retryAfter: retryAfter)
         }
         return data
     }
@@ -211,7 +213,8 @@ final class UploadRedirectPolicy: NSObject, URLSessionTaskDelegate {
         }
     }
     func status(_ task: RemoteUpload) async throws -> RemoteStatus {
-        try JSONDecoder().decode(RemoteStatus.self, from: await request("/uploads/\(task.id)"))
+        let receipt = backgroundTransport == nil ? "" : "?include_staged=true"
+        return try JSONDecoder().decode(RemoteStatus.self, from: await request("/uploads/\(task.id)\(receipt)"))
     }
     func sign(_ task: RemoteUpload, number: Int) async throws -> URL {
         struct Signed: Decodable { let url: String }
@@ -230,7 +233,10 @@ final class UploadRedirectPolicy: NSObject, URLSessionTaskDelegate {
         let viaServer = isServerPart(url)
         var request = URLRequest(url: url)
         request.httpMethod = "PUT"
-        if viaServer { request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type") }
+        if viaServer {
+            request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+            if backgroundTransport != nil { request.setValue("staged", forHTTPHeaderField: "X-Yearly-Part-Receipt") }
+        }
         // Signed PUTs carry no session credentials.
         let stagedFile = try await backgroundTransport?.stage(data)
         var handedOff: BackgroundUploadTransport.Transfer?

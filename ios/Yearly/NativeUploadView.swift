@@ -209,7 +209,7 @@ struct NativeUploadView: View {
             }
             if let fraction = progress.fraction, let percent {
                 ProgressView(value: fraction).accessibilityLabel("上传进度")
-                Text("已上传 \(progressLabel(progress)) · \(percent)").monospacedDigit()
+                Text("已发送 \(progressLabel(progress)) · \(percent)").monospacedDigit()
                     .font(.caption).foregroundStyle(NativeTheme.secondaryText)
                 if sending > 0 {
                     let activity = queue.uploadActivity(for: active)
@@ -702,7 +702,7 @@ struct NativeUploadView: View {
             }
             if !item.warning.isEmpty { Text(item.warning).font(.caption).foregroundStyle(.orange) }
             if let progress {
-                Text(item.phase == .preparing ? "已读取 \(progressLabel(progress))" : "已上传 \(progressLabel(progress))")
+                Text(item.phase == .preparing ? "已读取 \(progressLabel(progress))" : "已发送 \(progressLabel(progress))")
                     .font(.caption)
             }
             if !item.message.isEmpty && item.phase != .uploading {
