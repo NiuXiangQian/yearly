@@ -175,37 +175,9 @@ struct NativeUploadView: View {
             let fraction = progress.fraction ?? 0
             let title = paused ? "上传已暂停" : "上传进度"
             let percent = fraction.formatted(.percent.precision(.fractionLength(0...1)))
-            let header = dynamicTypeSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
-                : AnyLayout(HStackLayout(spacing: 12))
             VStack(alignment: .leading, spacing: 6) {
-                header {
-                    Text(hasProgress ? "\(title) · \(percent)" : title)
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    if canPause || canResume {
-                        Button {
-                            if canPause { queue.pauseUploads() }
-                            else {
-                                IOSUploadNotifications.requestPermission()
-                                queue.resumePausedUploads()
-                            }
-                        } label: {
-                            Label(canPause ? "暂停上传" : "继续上传", systemImage: canPause ? "pause.fill" : "play.fill")
-                        }
-                        .buttonStyle(NativeActionStyle(compact: true))
-                        .disabled(!session.canEdit)
-                        .accessibilityHint(canPause ? "暂停正在上传和排队的文件" : "继续所有已暂停的上传任务")
-                        .accessibilityIdentifier(canPause ? "upload-pause-queue" : "upload-resume-queue")
-                    }
-                    if !cancellableUploads.isEmpty {
-                        Button("取消上传") { restoreSelection(cancellableUploads) }
-                            .buttonStyle(NativeActionStyle(kind: .quiet, compact: true))
-                            .disabled(!session.canEdit)
-                            .accessibilityHint("将正在上传、排队和暂停的文件退回待上传")
-                            .accessibilityIdentifier("upload-cancel-queue")
-                    }
-                }
+                Text(hasProgress ? "\(title) · \(percent)" : title)
+                    .font(.subheadline.weight(.semibold))
                 if hasProgress {
                     ProgressView(value: fraction)
                         .accessibilityLabel("上传进度")
@@ -231,9 +203,41 @@ struct NativeUploadView: View {
                     .font(.caption)
                     .foregroundStyle(NativeTheme.secondaryText)
                 }
+                uploadActionLayout {
+                    if canPause || canResume {
+                        Button {
+                            if canPause { queue.pauseUploads() }
+                            else {
+                                IOSUploadNotifications.requestPermission()
+                                queue.resumePausedUploads()
+                            }
+                        } label: {
+                            Label(canPause ? "暂停上传" : "继续上传", systemImage: canPause ? "pause.fill" : "play.fill")
+                        }
+                        .buttonStyle(UploadTaskActionStyle(emphasized: true))
+                        .disabled(!session.canEdit)
+                        .accessibilityHint(canPause ? "暂停正在上传和排队的文件" : "继续所有已暂停的上传任务")
+                        .accessibilityIdentifier(canPause ? "upload-pause-queue" : "upload-resume-queue")
+                    }
+                    if !cancellableUploads.isEmpty {
+                        Button { restoreSelection(cancellableUploads) } label: {
+                            Label("取消上传", systemImage: "arrow.uturn.backward")
+                        }
+                        .buttonStyle(UploadTaskActionStyle())
+                        .disabled(!session.canEdit)
+                        .accessibilityHint("将正在上传、排队和暂停的文件退回待上传")
+                        .accessibilityIdentifier("upload-cancel-queue")
+                    }
+                }
             }
             .padding(.vertical, 6)
         }
+    }
+
+    private var uploadActionLayout: AnyLayout {
+        dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(spacing: 8))
     }
     @ViewBuilder private var completionBanner: some View {
         if let result = batchResult {
@@ -608,35 +612,43 @@ struct NativeUploadView: View {
                 Text(item.message).font(.caption).foregroundStyle(item.phase == .failed ? NativeTheme.inputError : NativeTheme.secondaryText)
             }
             if item.canRestoreSelection {
-                HStack {
-                    Button("恢复选择") { restoreSelection([item.id]) }
-                        .disabled(!session.canEdit)
-                    Spacer(minLength: 8)
-                    Button("删除缓存", role: .destructive) { deletingCache = item }
+                uploadActionLayout {
+                    Button { restoreSelection([item.id]) } label: {
+                        Label("恢复选择", systemImage: "arrow.uturn.backward")
+                    }
+                    .buttonStyle(UploadTaskActionStyle(emphasized: true))
+                    .disabled(!session.canEdit)
+                    Button(role: .destructive) { deletingCache = item } label: {
+                        Label("删除缓存", systemImage: "trash")
+                    }
+                    .buttonStyle(UploadTaskActionStyle())
                 }
-                .buttonStyle(NativeActionStyle(compact: true))
             } else if !item.isTerminal {
                 if item.phase == .ready && item.requestStarted {
                     Text("再次上传时沿用原归档设置和已传分片。")
                         .font(.caption).foregroundStyle(NativeTheme.secondaryText)
                 }
-                HStack {
+                uploadActionLayout {
                     if [.paused, .failed].contains(item.phase) {
                         Button(item.phase == .failed ? "重试" : "继续") {
                             IOSUploadNotifications.requestPermission()
                             queue.resume(item.id)
-                        }.disabled(!session.canEdit)
+                        }
+                        .buttonStyle(UploadTaskActionStyle(emphasized: true))
+                        .disabled(!session.canEdit)
                     } else if item.phase != .ready {
                         Button("暂停") { queue.pause(item.id) }
+                            .buttonStyle(UploadTaskActionStyle(emphasized: true))
                     }
-                    Spacer(minLength: 8)
-                    Button(item.confirmed ? "取消上传" : "取消任务") {
+                    Button {
                         if item.confirmed { restoreSelection([item.id]) }
                         else { queue.cancelSelection(item.id) }
+                    } label: {
+                        Label(item.confirmed ? "取消上传" : "取消任务", systemImage: item.confirmed ? "arrow.uturn.backward" : "xmark")
                     }
+                    .buttonStyle(UploadTaskActionStyle())
                     .disabled(!session.canEdit)
                 }
-                .buttonStyle(NativeActionStyle(compact: true))
             }
         }
         .padding(.vertical, 8)
@@ -844,6 +856,25 @@ struct NativeUploadView: View {
               var controller = scene.windows.first(where: \.isKeyWindow)?.rootViewController else { return }
         while let presented = controller.presentedViewController { controller = presented }
         PHPhotoLibrary.shared().presentLimitedLibraryPicker(from: controller)
+    }
+}
+
+private struct UploadTaskActionStyle: ButtonStyle {
+    var emphasized = false
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        let tint = configuration.role == .destructive ? NativeTheme.inputError :
+            (emphasized ? NativeTheme.accent : NativeTheme.secondaryText)
+        configuration.label
+            .font(.subheadline.weight(emphasized ? .semibold : .medium))
+            .foregroundStyle(tint)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(emphasized ? NativeTheme.accent.opacity(0.09) : .clear, in: RoundedRectangle(cornerRadius: 8))
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+            .opacity(!enabled ? 0.4 : configuration.isPressed ? 0.65 : 1)
     }
 }
 
