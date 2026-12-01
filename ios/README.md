@@ -197,7 +197,7 @@ OSS 路径包含 Team ID、主 Bundle ID 和证书 SHA-1。共用签名配置缺
 | 去重与关联 | 本机确认时跳过已有相同原件任务；服务端按原件角色、SHA-256、大小和媒体类型匹配，未完成重复返回 409，已完成重复返回空任务并合并人物关联。两者均不重复传 OSS；App 将重复项单独计为“重复已跳过”，保留旧日期和位置 |
 | 清理 | 成功状态先原子写盘，再删除缓存；任一资源失败保留已完成状态，重试跳过成功资源 |
 
-**分片配置以真实响应为准：**旧文档写 4 MiB，但当前 `backend/app/config.py` 和 `.env.*.example` 默认 `UPLOAD_PART_SIZE=16777216`（16 MiB）。客户端按任务返回的 `part_size` 处理，支持 4 MiB 等配置，不改变现有服务端设置。哈希读取固定 4 MiB；测试同时验证 4 MiB 和 16 MiB 上传。顺序资源提取、顺序逻辑媒体上传、每次一个分片，最大原件缓冲由分片大小约束。
+**分片配置以真实响应为准：**旧文档写 4 MiB，但当前 `backend/app/config.py` 和 `.env.*.example` 默认 `UPLOAD_PART_SIZE=16777216`（16 MiB）。客户端按任务返回的 `part_size` 处理，支持 4 MiB 等配置，不改变现有服务端设置。哈希读取固定 4 MiB；测试同时验证 4 MiB 和 16 MiB 上传。顺序提取资源、逐项上传影像。经服务器上传时最多同时发送两个分片，直传 OSS 时每次发送一个。续传以 OSS 已确认的分片为准。
 
 PhotoKit 的 `writeData` 能直接导出文件，但不返回可取消的 request ID；为满足中途取消和低磁盘空间硬限，本队列使用同一资源管理器的可取消 `requestData` 字节流，保持同一资源原始字节。旧 WebView 与单张导入桥接源码已删除。[Apple 原始/完整尺寸资源类型说明](https://developer.apple.com/documentation/photos/phassetresourcetype)、[编辑后 paired video](https://developer.apple.com/documentation/photos/phassetresourcetype/fullsizepairedvideo)。
 

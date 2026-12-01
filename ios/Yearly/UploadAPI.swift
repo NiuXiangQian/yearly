@@ -127,17 +127,13 @@ final class UploadRedirectPolicy: NSObject, URLSessionTaskDelegate {
     private let backgroundTransport: BackgroundUploadTransport?
     var onBackgroundWake: (@MainActor () -> Void)?
     private var usesBackgroundSession = false
-    private var changeTransferRoute: ((Bool) -> Void)?
+    private var routeChanges: [UUID: (Bool) -> Void] = [:]
 
     func setBackground(_ background: Bool) {
         guard backgroundTransport != nil, background != usesBackgroundSession else { return }
         usesBackgroundSession = background
-        changeTransferRoute?(background)
+        for change in routeChanges.values { change(background) }
     }
-
-    // Cumulative bytes for the current PUT attempt. nil discards that attempt's progress.
-    var onPartProgress: ((Int64?) -> Void)?
-    private var activePart: UUID?
 
     // Injectable boundaries let tests prove credential isolation without a real account or network.
     init(site: SiteOrigin, ownerID: Int? = nil, cookieProvider: @escaping () async -> [HTTPCookie], session: URLSession? = nil, backgroundTransport: BackgroundUploadTransport? = nil, unauthorized: ((String) -> Void)? = nil) {
@@ -229,7 +225,7 @@ final class UploadRedirectPolicy: NSObject, URLSessionTaskDelegate {
     private func isServerPart(_ url: URL) -> Bool {
         site.contains(url) && url.path.hasPrefix(site.basePath + "api/upload-parts/")
     }
-    func put(_ data: Data, to url: URL) async throws {
+    func put(_ data: Data, to url: URL, progress report: @escaping @MainActor (Int64?) -> Void) async throws {
         guard AppConfiguration.httpsURL(url.absoluteString) != nil else { throw UploadFailure(message: "无效上传地址。") }
         let viaServer = isServerPart(url)
         var request = URLRequest(url: url)
@@ -241,44 +237,44 @@ final class UploadRedirectPolicy: NSObject, URLSessionTaskDelegate {
         let part = UUID()
         let partSize = Int64(data.count)
         let wake = onBackgroundWake
+        var generation = 0
         var lastProgress: ContinuousClock.Instant?
-        activePart = part
         defer {
-            activePart = nil
-            changeTransferRoute = nil
+            routeChanges[part] = nil
             handedOff?.cancel()
             if let stagedFile { try? FileManager.default.removeItem(at: stagedFile) }
         }
 
-        func progress(fromBackground: Bool) -> @Sendable (Int64) -> Void {
+        func progress(fromBackground: Bool, generation attemptGeneration: Int) -> @Sendable (Int64) -> Void {
             { [weak self] bytes in
                 Task { @MainActor in
                     let now = ContinuousClock.now
-                    guard let self, self.activePart == part, self.usesBackgroundSession == fromBackground,
+                    guard let self, self.routeChanges[part] != nil, generation == attemptGeneration, self.usesBackgroundSession == fromBackground,
                           lastProgress.map({ $0.duration(to: now) >= .milliseconds(250) }) ?? true else { return }
                     lastProgress = now
-                    self.onPartProgress?(min(bytes, partSize))
+                    report(min(bytes, partSize))
                 }
             }
         }
 
-        let backgroundProgress = progress(fromBackground: true)
-        let foregroundProgress = progress(fromBackground: false)
         while true {
             try Task.checkCancellation()
+            generation += 1
+            let foregroundProgress = progress(fromBackground: false, generation: generation)
+            let backgroundProgress = progress(fromBackground: true, generation: usesBackgroundSession ? generation : generation + 1)
             lastProgress = nil
-            onPartProgress?(0)
+            report(0)
             let attempt: Task<URLResponse, Error>
             if usesBackgroundSession, let backgroundTransport, let stagedFile {
                 let transfer = handedOff ?? backgroundTransport.schedule(request, file: stagedFile,
                                                                         progress: backgroundProgress, wake: wake)
                 handedOff = nil
                 attempt = Task { try await transfer.response() }
-                changeTransferRoute = { _ in attempt.cancel() }
+                routeChanges[part] = { _ in attempt.cancel() }
             } else {
                 let delegate = UploadRedirectPolicy(progress: foregroundProgress)
                 attempt = Task { try await session.upload(for: request, from: data, delegate: delegate).1 }
-                changeTransferRoute = { [backgroundTransport] background in
+                routeChanges[part] = { [backgroundTransport] background in
                     if background, let backgroundTransport, let stagedFile {
                         // Submit the file to iOS while the scene is still deactivating.
                         handedOff = backgroundTransport.schedule(request, file: stagedFile,
@@ -294,18 +290,18 @@ final class UploadRedirectPolicy: NSObject, URLSessionTaskDelegate {
                 let response = try await withTaskCancellationHandler { try await attempt.value } onCancel: { attempt.cancel() }
                 try Task.checkCancellation()
                 if attempt.isCancelled {
-                    onPartProgress?(nil)
+                    report(nil)
                     continue
                 }
                 guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
                     throw UploadHTTPError(status: (response as? HTTPURLResponse)?.statusCode ?? 0,
                                           isOSS: !viaServer, isServerPart: viaServer)
                 }
-                onPartProgress?(partSize)
+                report(partSize)
                 return
             } catch {
                 try Task.checkCancellation()
-                onPartProgress?(nil)
+                report(nil)
                 // A scene transition restarts the same PUT with identical bytes and part number.
                 if attempt.isCancelled { continue }
                 throw error

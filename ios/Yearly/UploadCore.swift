@@ -353,7 +353,7 @@ enum PhotoResourcePolicy {
     func create(body: Data, key: UUID, withPermissions: Bool) async throws -> UploadCreation
     func status(_ task: RemoteUpload) async throws -> RemoteStatus
     func sign(_ task: RemoteUpload, number: Int) async throws -> URL
-    func put(_ data: Data, to url: URL) async throws
+    func put(_ data: Data, to url: URL, progress: @escaping @MainActor (Int64?) -> Void) async throws
     func complete(_ task: RemoteUpload) async throws
 }
 
@@ -411,6 +411,7 @@ enum PhotoResourcePolicy {
         throw UploadFailure(message: "重试次数已用完。")
     }
     static func upload(_ resource: UploadResource, file: URL, service: UploadService,
+                       concurrentParts: Int = 1, progress: @escaping @MainActor (Int64, Int64) -> Void = { _, _ in },
                        checkpoint: (Int64, Bool) throws -> Void) async throws {
         guard let task = resource.task,
               task.sha256 == resource.sha256, task.file_size == resource.size, task.file_role == resource.role,
@@ -432,18 +433,41 @@ enum PhotoResourcePolicy {
             completed += part.size
         }
         try checkpoint(completed, false)
-        for number in 1...count where !uploaded.contains(number) {
+        var inFlight: [Int: Int64] = [:]
+        @MainActor func sendPart(_ number: Int) async throws -> (Int, Int64) {
             try Task.checkCancellation()
             let offset = Int64(number - 1) * size
             let length = Int(min(size, resource.size - offset))
             let data = try await Task.detached(priority: .utility) { try FileIntegrity.block(file, offset: offset, count: length) }.value
             try await retry {
-                // Every attempt obtains a fresh URL; a lost PUT response safely replaces the same part.
                 let url = try await service.sign(task, number: number)
-                try await service.put(data, to: url)
+                try await service.put(data, to: url) { bytes in
+                    let previous = inFlight[number] ?? 0
+                    if let bytes, bytes > 0 && bytes < previous { return }
+                    inFlight[number] = bytes
+                    progress(inFlight.values.reduce(0, +), max(0, (bytes ?? 0) - previous))
+                }
             }
-            completed += Int64(length)
-            try checkpoint(completed, false)
+            return (number, Int64(length))
+        }
+
+        let pending = (1...count).filter { !uploaded.contains($0) }
+        try await withThrowingTaskGroup(of: (Int, Int64).self) { group in
+            var numbers = pending.makeIterator()
+            for _ in 0..<concurrentParts {
+                guard let number = numbers.next() else { break }
+                group.addTask { try await sendPart(number) }
+            }
+            while let (number, length) = try await group.next() {
+                try Task.checkCancellation()
+                inFlight[number] = nil
+                completed += length
+                try checkpoint(completed, false)
+                progress(inFlight.values.reduce(0, +), 0)
+                if let next = numbers.next() {
+                    group.addTask { try await sendPart(next) }
+                }
+            }
         }
         try Task.checkCancellation()
         try await retry { try await service.complete(task) }

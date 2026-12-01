@@ -675,17 +675,10 @@ import Photos
         activeService = service
         service.setBackground(preparingForBackground && !hasContinuedExecution)
         service.onBackgroundWake = { [weak self] in self?.beginBackgroundExecution() }
-        service.onPartProgress = { [weak self] bytes in
+        let reportProgress: @MainActor (Int64, Int64) -> Void = { [weak self] inFlight, sent in
             guard let self, self.activeIDs[.upload] == id, self.items[index].phase == .uploading else { return }
-            guard let bytes else {
-                self.uploadSpeed = UploadSpeed()
-                self.transfer = nil
-                return
-            }
-            let previous = self.transfer?.inFlightBytes ?? 0
-            guard bytes >= previous else { return }
-            self.uploadSpeed.record(bytes - previous)
-            self.transfer = Transfer(itemID: id, inFlightBytes: bytes)
+            self.uploadSpeed.record(sent)
+            self.transfer = Transfer(itemID: id, inFlightBytes: inFlight)
         }
         items[index].phase = .uploading
         items[index].message = "正在核对原件与上传任务…"
@@ -743,7 +736,9 @@ import Photos
                 let resource = items[index].resources[r]
                 if resource.complete { continue }
                 items[index].message = items[index].mediaType == "live_photo" ? "正在上传实况原件" : "正在上传原件"
-                try await MultipartUploader.upload(resource, file: store.file(resource, itemID: id), service: service) { bytes, complete in
+                let throughServer = MediaTransferRoute.preference(MediaTransferRoute.uploadKey) == .server
+                try await MultipartUploader.upload(resource, file: store.file(resource, itemID: id), service: service,
+                                                   concurrentParts: throughServer ? 2 : 1, progress: reportProgress) { bytes, complete in
                     self.items[index].resources[r].uploadedBytes = bytes
                     self.items[index].resources[r].complete = complete
                     self.transfer = nil

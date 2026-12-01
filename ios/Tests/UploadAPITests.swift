@@ -95,11 +95,11 @@ private final class MockHTTP: URLProtocol {
         catch let error as UploadHTTPError { precondition(error.status == 422 && error.localizedDescription == "批次名称最多允许 255 个字符。") }
         MockHTTP.invalidUpload = false
         var progress: [Int64?] = []
-        api.onPartProgress = { bytes in
+        let report: @MainActor (Int64?) -> Void = { bytes in
             if let bytes { precondition(bytes >= 0 && bytes <= payload.count) }
             progress.append(bytes)
         }
-        try await api.put(payload, to: URL(string: "https://oss.invalid/part")!)
+        try await api.put(payload, to: URL(string: "https://oss.invalid/part")!, progress: report)
         precondition(progress.first == 0 && progress.last == Int64(payload.count))
         let put = MockHTTP.captured().last!
         precondition(put.httpMethod == "PUT")
@@ -117,7 +117,7 @@ private final class MockHTTP: URLProtocol {
         UserDefaults.standard.removeObject(forKey: routeKey)
         let serverURL = try await api.sign(task, number: 1)
         precondition(serverURL.host == "yearly.invalid")
-        try await api.put(payload, to: serverURL)
+        try await api.put(payload, to: serverURL, progress: report)
         let serverPut = MockHTTP.captured().last!
         precondition(serverPut.value(forHTTPHeaderField: "Content-Type") == "application/octet-stream")
         for header in ["Cookie", "Origin", "Authorization", "X-CSRF-Token"] {
@@ -125,7 +125,7 @@ private final class MockHTTP: URLProtocol {
         }
         progress.removeAll()
         do {
-            try await api.put(payload, to: URL(string: "https://oss.invalid/expired-part")!)
+            try await api.put(payload, to: URL(string: "https://oss.invalid/expired-part")!, progress: report)
             fatalError("Expired PUT must fail")
         } catch let error as UploadHTTPError {
             precondition(error.status == 403 && progress.first == 0 && progress.last == .some(nil),

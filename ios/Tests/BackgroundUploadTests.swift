@@ -20,7 +20,13 @@ private final class BackgroundHTTP: URLProtocol {
     override func startLoading() {
         Self.lock.lock()
         Self.requests.append(request)
-        let waiting = request.url!.absoluteString.contains(Self.hold ?? "never-match")
+        let waiting: Bool
+        if Self.hold == "later part signatures", request.url!.path.hasSuffix("/sign") {
+            let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems
+            waiting = query?.first(where: { $0.name == "number" })?.value != "1"
+        } else {
+            waiting = request.url!.absoluteString.contains(Self.hold ?? "never-match")
+        }
         if waiting { Self.held.append(self) }
         Self.lock.unlock()
         if !waiting { respond() }
@@ -197,7 +203,9 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         var updates: [UploadQueue.BackgroundUpdate] = []
         let first = try queue("live", live: true, count: 2, execution: lease, updates: { updates.append($0) })
         first.retryInterrupted()
-        try await wait("first file-backed transfer") { BackgroundHTTP.waiting() }
+        try await wait("two PUTs start before either response arrives") {
+            BackgroundHTTP.captured().filter { $0.httpMethod == "PUT" }.count == 2
+        }
         precondition(!transport.hasPendingTransfers, "foreground upload must start without waiting for the daemon")
         first.prepareForBackground()
         precondition(transport.hasPendingTransfers, "the daemon PUT must be submitted before entering the background")
@@ -205,7 +213,8 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         first.enteredBackground()
         try await wait("hand off the active foreground part to the daemon") { transport.hasPendingTransfers }
         let staged = try FileManager.default.contentsOfDirectory(at: root.appendingPathComponent("parts"), includingPropertiesForKeys: nil)
-        precondition(staged.count == 1 && (try! Data(contentsOf: staged[0])) == Data("synt".utf8))
+        let stagedBodies = try staged.map { try Data(contentsOf: $0) }
+        precondition(stagedBodies.count == 2 && Set(stagedBodies) == Set(["synt", "heti"].map { Data($0.utf8) }))
         first.enteredBackground()
         first.enteredBackground() // Duplicate lifecycle delivery must preserve the running work.
         precondition(first.items[0].phase == .uploading && lease.begins == 1)
@@ -226,6 +235,17 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         }
         let remainingParts = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("parts").path)
         precondition(remainingParts.isEmpty)
+
+        BackgroundHTTP.reset(hold: "-original/1")
+        let pipelined = try queue("delayed-first-confirmation", phases: [.queued])
+        try await wait("later parts are confirmed while the first PUT awaits acknowledgement") {
+            pipelined.items[0].uploadedBytes == pipelined.items[0].size - 4 && BackgroundHTTP.waiting()
+        }
+        precondition(!BackgroundHTTP.captured().contains { $0.url!.path.hasSuffix("/complete") })
+        BackgroundHTTP.release()
+        try await wait("all acknowledged parts complete once") { !pipelined.running }
+        precondition(pipelined.items[0].phase == .complete)
+        precondition(BackgroundHTTP.captured().filter { $0.url!.path.hasSuffix("/complete") }.count == 1)
 
         BackgroundHTTP.reset(hold: "/upload-parts/")
         let foreground = try queue("return-to-foreground")
@@ -276,12 +296,12 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         precondition(cancelled.items[0].phase == .cancelled && !cancelled.running)
         precondition(!BackgroundHTTP.captured().contains { $0.url!.path.hasSuffix("/complete") })
 
-        BackgroundHTTP.reset(hold: "/sign?number=2")
+        BackgroundHTTP.reset(hold: "later part signatures")
         let reversible = try queue("reversible-cancellation", phases: [.ready])
         let selectionID = reversible.items[0].id
         let restricted = UploadPermissions(linkSharingAllowed: false, adminsOnly: true)
         reversible.confirm(ids: [selectionID], childIDs: [4], batchName: "First batch", archiveDate: "2026-11-29", permissions: restricted)
-        try await wait("the first part is uploaded before withdrawing the task") { BackgroundHTTP.waiting() }
+        try await wait("the first part is uploaded before withdrawing the task") { BackgroundHTTP.waiting() && reversible.items[0].uploadedBytes == 4 }
         reversible.restoreSelection([selectionID])
         precondition(reversible.items[0].phase == .ready && !reversible.items[0].confirmed)
         reversible.cancelSelection(selectionID)
@@ -341,11 +361,11 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         let createKeys = BackgroundHTTP.captured().filter { $0.url!.path == "/yearly/api/uploads" }.map { $0.value(forHTTPHeaderField: "Idempotency-Key") }
         precondition(createKeys.count == 2 && createKeys.allSatisfy { $0 == saved[0].id.uuidString.lowercased() })
 
-        BackgroundHTTP.reset(hold: "/sign?number=2")
+        BackgroundHTTP.reset(hold: "later part signatures")
         let signingLease = ExecutionLease()
         let signing = try queue("expire-during-sign", execution: signingLease, phases: [.queued])
         signing.setContinuedExecution(true)
-        try await wait("request for the second part signature") { BackgroundHTTP.waiting() }
+        try await wait("request for the second part signature") { BackgroundHTTP.waiting() && signing.items[0].uploadedBytes == 4 }
         signing.enteredBackground()
         let signingIDs = signing.activeConfirmedUploadIDs
         precondition(signing.items[0].uploadedBytes == 4 && signing.expireContinuedExecution(for: signingIDs) == .saved)
@@ -445,9 +465,10 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         try await wait("daemon retries finish and the queue is saved") { !unavailable.running }
         precondition(unavailable.items.map(\.phase) == [.queued, .paused])
         precondition(unavailableUpdates == [.started(1), .waiting(1)])
-        let attempts = BackgroundHTTP.captured().filter { $0.httpMethod == "PUT" }.count
+        let attempts = Dictionary(grouping: BackgroundHTTP.captured().filter { $0.httpMethod == "PUT" }, by: { $0.url!.lastPathComponent })
         unavailable.resumeDeferredWork()
-        precondition(attempts == 3 && !unavailable.running, "A completion wake cannot loop on daemon errors")
+        precondition(Set(attempts.keys) == ["1", "2"] && attempts.values.map(\.count).max() == 3)
+        precondition(!unavailable.running, "A completion wake cannot loop on daemon errors")
         BackgroundHTTP.putError = nil
         unavailable.enteredForeground()
         try await wait("foreground resumes the saved item") { !unavailable.running }
@@ -509,7 +530,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         try await wait("preparation completes independently") { !concurrent.running }
         precondition(concurrent.items.map(\.phase) == [.complete, .ready, .paused, .complete, .complete])
 
-        BackgroundHTTP.reset(hold: "/sign?number=2")
+        BackgroundHTTP.reset(hold: "later part signatures")
         let waitingOriginal = UploadItem(assetIdentifier: "waiting-original", site: site.url.absoluteString, ownerID: 1,
                                          name: "waiting-original", mediaType: "photo", phase: .selected)
         let pauseGate = PreparationGate()
@@ -523,7 +544,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
             return prepared
         })
         try await wait("preparation and the second part signature before pausing uploads") {
-            pausedUploads.preparation?.bytesRead == 4 && BackgroundHTTP.waiting()
+            pausedUploads.preparation?.bytesRead == 4 && BackgroundHTTP.waiting() && pausedUploads.items[1].uploadedBytes == 4
         }
         precondition(pausedUploads.items[1].uploadedBytes == 4)
         let firstUploadID = pausedUploads.items[1].id

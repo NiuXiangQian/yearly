@@ -11,7 +11,7 @@ import UniformTypeIdentifiers
     var completionError: Error?
     var putErrors: [Error] = []
     var largestBlock = 0
-    var currentPart = 0
+    var beforeAcknowledging: ((Int, @MainActor (Int64?) -> Void) async throws -> Void)?
     var expectedSize: Int64 = 0
     var discardBytes = false
     var knownParts: [RemotePart]?
@@ -24,14 +24,17 @@ import UniformTypeIdentifiers
         RemoteStatus(status: completed ? "complete" : "uploading", parts: knownParts ?? remoteParts.sorted { $0.key < $1.key }.map { RemotePart(number: $0.key, size: Int64($0.value.count)) })
     }
     func sign(_ task: RemoteUpload, number: Int) async throws -> URL {
-        signed.append(number); currentPart = number
+        signed.append(number)
         return URL(string: "https://oss.invalid/part?number=\(number)&generation=\(signed.count)")!
     }
-    func put(_ data: Data, to url: URL) async throws {
+    func put(_ data: Data, to url: URL, progress: @escaping @MainActor (Int64?) -> Void) async throws {
         putCount += 1
         largestBlock = max(largestBlock, data.count)
         if !putErrors.isEmpty { throw putErrors.removeFirst() }
-        if !discardBytes { remoteParts[currentPart] = data }
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems!
+        let number = Int(query.first { $0.name == "number" }!.value!)!
+        try await beforeAcknowledging?(number, progress)
+        if !discardBytes { remoteParts[number] = data }
         expectedSize += Int64(data.count)
     }
     func complete(_ task: RemoteUpload) async throws {
@@ -157,6 +160,27 @@ import UniformTypeIdentifiers
         expect(resumed.signed == [2, 2, 2, 3], "skip existing part and refresh expired signatures")
         expect(resumed.largestBlock == FileIntegrity.blockSize, "bounded multipart memory")
         expect(resumed.remoteParts.sorted { $0.key < $1.key }.reduce(Data()) { $0 + $1.value } == data, "resumed bytes exact")
+        let parallel = MockUploadService()
+        var activeParts = Set<Int>(), peak = 0, confirmed: Int64 = 0, pendingBytes: Int64 = 0
+        parallel.beforeAcknowledging = { number, report in
+            activeParts.insert(number)
+            peak = max(peak, activeParts.count)
+            defer { activeParts.remove(number) }
+            report(3)
+            if number == 1 {
+                // Keep the first PUT outstanding until the other lane has uploaded the rest.
+                for _ in 0..<500 where parallel.remoteParts[3] == nil {
+                    try await Task.sleep(nanoseconds: 2_000_000)
+                }
+                expect(parallel.remoteParts[3] != nil && !parallel.completed, "later part acknowledged before first")
+            }
+        }
+        try await MultipartUploader.upload(multipart, file: multi, service: parallel, concurrentParts: 2, progress: { bytes, _ in
+            pendingBytes = bytes
+            expect(confirmed + bytes <= multipart.size, "confirmed and in-flight bytes cannot overlap")
+        }) { bytes, _ in confirmed = bytes }
+        expect(peak == 2 && pendingBytes == 0 && confirmed == multipart.size, "bounded parallel progress")
+        expect(parallel.completed && parallel.remoteParts.count == 3, "all parts verified before completion")
         let configured = MockUploadService()
         try await MultipartUploader.upload(resource(multi, partSize: 16 * 1024 * 1024), file: multi, service: configured) { _, _ in }
         expect(configured.signed == [1] && configured.largestBlock == data.count, "honor server 16 MiB part size instead of hardcoding 4 MiB")
