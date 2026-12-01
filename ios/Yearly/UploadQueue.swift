@@ -194,9 +194,13 @@ import Photos
     }
 
     func uploadStatus(for item: UploadItem) -> String {
-        guard let stages = uploadActivities[item.id] else { return item.phase.label }
-        if stages.contains(.transferring) { return UploadActivity.transferring.rawValue }
-        return UploadActivity.allCases.first(where: stages.contains)?.rawValue ?? item.phase.label
+        uploadActivity(for: [item])?.rawValue ?? item.phase.label
+    }
+
+    func uploadActivity(for items: [UploadItem]) -> UploadActivity? {
+        let stages = Set(items.flatMap { uploadActivities[$0.id] ?? [] })
+        if stages.contains(.transferring) { return .transferring }
+        return UploadActivity.allCases.first(where: stages.contains)
     }
 
     func bytesSent(_ item: UploadItem) -> Int64 {

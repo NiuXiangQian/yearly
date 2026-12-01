@@ -63,7 +63,7 @@ def test_server_part_uses_existing_task_and_video_worker(context, monkeypatch):
         assert not directory.exists()
 
 
-def test_server_relays_before_request_finishes_and_retries_bad_bodies(context, monkeypatch):
+def test_server_stages_complete_part_before_oss_and_retries_failures(context, monkeypatch):
     monkeypatch.setattr(settings(), "media_transfer_directory", context.tmp_path)
     app.dependency_overrides[get_transfer_storage] = lambda: context.storage
     data = b"first-second"
@@ -73,34 +73,39 @@ def test_server_relays_before_request_finishes_and_retries_bad_bodies(context, m
     url = context.client.post(f"/api/uploads/{task['id']}/sign?number=1", json={}).json()["url"]
 
     async def exercise():
-        first_read = anyio.Event()
+        forwarded = 0
+
         def forward(file, uid, number, source):
+            nonlocal forwarded
+            forwarded += 1
             body = oss2.utils.make_crc_adapter(source)
             assert body.len == len(data)
-            first = body.read(5)
-            anyio.from_thread.run_sync(first_read.set)
-            rest = body.read()
-            assert first + rest == data
-            context.storage.uploads[uid]["parts"][number] = first + rest
+            payload = body.read(5) + body.read()
+            assert payload == data
+            if forwarded == 1:
+                raise oss2.exceptions.RequestError(OSError("synthetic OSS disconnect"))
+            context.storage.uploads[uid]["parts"][number] = payload
 
         monkeypatch.setattr(context.storage, "upload_part", forward)
 
         async def send(*pieces):
+            started = forwarded
             yield b"fi"
             yield b"rst"
-            with anyio.fail_after(3):
-                await first_read.wait()
             for piece in pieces:
                 yield piece
+                assert forwarded == started
 
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app)) as client:
             for pieces in [(b"-",), (b"-second", b"extra")]:
                 response = await client.put(url, content=send(*pieces))
                 assert response.status_code == 422
-                assert not list(context.tmp_path.rglob("*.part"))
                 assert not any(p.is_file() for p in context.tmp_path.rglob("*"))
-                first_read = anyio.Event()
+            assert forwarded == 0
+            assert (await client.put(url, content=send(b"-se", b"cond"))).status_code == 502
+            assert not any(p.is_file() for p in context.tmp_path.rglob("*"))
             assert (await client.put(url, content=send(b"-se", b"cond"))).status_code == 204
+            assert forwarded == 2
 
     anyio.run(exercise)
     assert next(context.tmp_path.rglob("1.part")).read_bytes() == data

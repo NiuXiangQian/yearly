@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 import oss2
 from fastapi import APIRouter, Depends, HTTPException, Query, Header, Request, Response
 from sqlalchemy import select
+from starlette.concurrency import run_in_threadpool
 from .db import get_db, now
 from .models import Media, MediaFile, MediaMetadata, UploadTask, User
 from .schemas import UploadIn
@@ -19,7 +20,7 @@ from .services import pin_manual_people, require_row, set_children, apply_time, 
 from .models import MediaChild
 from .storage import get_storage, get_transfer_storage, verify_object
 from .config import settings
-from .media_transfer import DISK_RESERVE, UploadPartStream, transfer_url, upload_directory, verify_transfer
+from .media_transfer import DISK_RESERVE, transfer_url, upload_directory, verify_transfer
 from .visibility import visible_query
 
 router = APIRouter(prefix="/api/uploads", tags=["uploads"])
@@ -389,29 +390,39 @@ def authorized_part(
 
 
 @parts_router.put("/{tid}/{number}", status_code=204)
-def receive_part(
+async def receive_part(
     number: int, request: Request, part=Depends(authorized_part), storage=Depends(get_transfer_storage),
 ):
     file, upload_id, expected = part
     length = request.headers.get("content-length")
     if length is not None and (not length.isdigit() or int(length) != expected):
         raise HTTPException(422, "分片大小不正确")
-    chunks = request.stream()
-    if file.mime_type.startswith("video/"):
-        directory = upload_directory(file)
-        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if shutil.disk_usage(directory).free < expected + DISK_RESERVE:
-            raise HTTPException(507, "服务器上传空间不足，请在上传设置中选择直传 OSS")
-        with NamedTemporaryFile(dir=directory, delete=False) as target:
-            temporary = Path(target.name)
-            try:
-                storage.upload_part(file, upload_id, number, UploadPartStream(chunks, expected, target))
-                target.flush()
+    keep = file.mime_type.startswith("video/")
+    directory = upload_directory(file) if keep else settings().media_transfer_directory / "incoming"
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if shutil.disk_usage(directory).free < expected + DISK_RESERVE:
+        raise HTTPException(507, "服务器上传空间不足，请在上传设置中选择直传 OSS")
+
+    # Keep the phone's uplink independent of the OSS connection and its timeouts.
+    # Only a complete, size-checked part can be forwarded or retained for previews.
+    with NamedTemporaryFile(dir=directory, delete=False) as target:
+        temporary = Path(target.name)
+        received = 0
+        try:
+            async for chunk in request.stream():
+                received += len(chunk)
+                if received > expected:
+                    raise HTTPException(422, "分片大小不正确")
+                if chunk:
+                    await run_in_threadpool(target.write, chunk)
+            if received != expected:
+                raise HTTPException(422, "分片大小不正确")
+            await run_in_threadpool(target.seek, 0)
+            await run_in_threadpool(storage.upload_part, file, upload_id, number, target.file)
+            if keep:
                 temporary.replace(directory / f"{number}.part")
-            finally:
-                temporary.unlink(missing_ok=True)
-    else:
-        storage.upload_part(file, upload_id, number, UploadPartStream(chunks, expected))
+        finally:
+            temporary.unlink(missing_ok=True)
     return Response(status_code=204)
 
 

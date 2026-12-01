@@ -210,13 +210,20 @@ struct NativeUploadView: View {
                 ProgressView(value: fraction).accessibilityLabel("上传进度")
                 Text("已上传 \(progressLabel(progress)) · \(percent)").monospacedDigit()
                     .font(.caption).foregroundStyle(NativeTheme.secondaryText)
-                if sending > 0 && activeProgress.processed != activeProgress.total {
-                    TimelineView(.periodic(from: .now, by: 1)) { _ in
-                        if let rate = queue.uploadRate, let seconds = activeProgress.remainingTime(bytesPerSecond: rate) {
-                            Text("\(bytesLabel(Int64(rate)))/秒 · 预计剩余 \(ByteProgress.remainingTimeLabel(seconds))")
-                                .monospacedDigit()
+                if sending > 0 {
+                    let activity = queue.uploadActivity(for: active)
+                    Group {
+                        if activity == .transferring {
+                            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                                if let rate = queue.uploadRate, let seconds = activeProgress.remainingTime(bytesPerSecond: rate) {
+                                    Text("\(bytesLabel(Int64(rate)))/秒 · 预计剩余 \(ByteProgress.remainingTimeLabel(seconds))")
+                                        .monospacedDigit()
+                                } else {
+                                    Text(UploadActivity.transferring.rawValue)
+                                }
+                            }
                         } else {
-                            Text("估算剩余时间…")
+                            Text(activity?.rawValue ?? "正在启动上传任务")
                         }
                     }
                     .font(.caption)
