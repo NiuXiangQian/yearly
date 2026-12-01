@@ -57,7 +57,9 @@ struct NativeUploadView: View {
     private var items: [UploadItem] { queue.items(for: session) }
     private var ready: [UploadItem] { readyItems.filter { !excluded.contains($0.id) } }
     private var pending: [UploadItem] { items.filter { !$0.isTerminal } }
-    private var finished: [UploadItem] { items.filter(\.isTerminal) }
+    private var finished: [UploadItem] {
+        items.filter { $0.isTerminal && ($0.phase != .skipped || $0.hasVisibleDuplicateRecord) }
+    }
     private var preparing: [UploadItem] { pending.filter { $0.phase == .selected || $0.phase == .preparing } }
     private var readyItems: [UploadItem] { pending.filter { $0.phase == .ready } }
     private var uploadingTasks: [UploadItem] { pending.filter { $0.phase == .uploading } }
@@ -343,7 +345,7 @@ struct NativeUploadView: View {
     }
 
     @ViewBuilder private var duplicateButton: some View {
-        let count = items.lazy.filter(\.hasDuplicateResult).count
+        let count = items.lazy.filter(\.hasVisibleDuplicateRecord).count
         if count > 0 {
             Button { showingDuplicate = true } label: {
                 HStack(spacing: 8) {
@@ -821,11 +823,13 @@ private struct UploadDuplicateList: View {
     let onLocate: (NativeTimelineItem) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var previewItem: UploadItem?
+    @State private var confirmingClear = false
+    @State private var clearFailed = false
 
     var body: some View {
         let items = queue.items(for: session)
         let byID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
-        let duplicates = items.reversed().filter(\.hasDuplicateResult)
+        let duplicates = items.reversed().filter(\.hasVisibleDuplicateRecord)
         return NavigationStack {
             List(duplicates) { item in
                 UploadDuplicateRow(item: item, original: item.originalTask(in: byID), queue: queue, session: session,
@@ -838,7 +842,32 @@ private struct UploadDuplicateList: View {
             .background(NativeTheme.background)
             .navigationTitle("重复文件")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+                if !duplicates.isEmpty {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("清除记录") { confirmingClear = true }
+                    }
+                }
+            }
+            .alert("清除 \(duplicates.count) 项重复记录？", isPresented: $confirmingClear) {
+                Button("取消", role: .cancel) { }
+                Button("清除记录", role: .destructive) {
+                    do {
+                        try queue.clearDuplicateRecords(for: session)
+                        dismiss()
+                    } catch {
+                        clearFailed = true
+                    }
+                }
+            } message: {
+                Text("仅清除本机显示的重复记录。原件、时间线和待处理任务都会保留。")
+            }
+            .alert("无法清除重复记录", isPresented: $clearFailed) {
+                Button("好", role: .cancel) { }
+            } message: {
+                Text("本机记录保存失败，请重试。")
+            }
             .fullScreenCover(item: $previewItem) { item in
                 let pages = duplicates.map { duplicate in
                     var preview = duplicate

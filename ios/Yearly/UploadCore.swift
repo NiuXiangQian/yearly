@@ -103,9 +103,11 @@ struct UploadItem: Codable, Identifiable {
     var mediaID: Int?
     var duplicate = false
     var duplicateSource: UploadDuplicateSource?
+    var duplicateRecordCleared: Bool?
 
     var isTerminal: Bool { phase == .complete || phase == .cancelled || phase == .skipped }
     var hasDuplicateResult: Bool { phase == .skipped || (phase == .failed && duplicateSource != nil) }
+    var hasVisibleDuplicateRecord: Bool { hasDuplicateResult && duplicateRecordCleared != true }
     var archivedMediaID: Int? { phase == .complete || phase == .skipped ? mediaID : nil }
     var size: Int64 { resources.reduce(0) { $0 + $1.size } }
     var uploadedBytes: Int64 {

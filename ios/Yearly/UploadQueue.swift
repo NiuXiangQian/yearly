@@ -134,6 +134,17 @@ import Photos
         return items.filter { $0.site == address && $0.ownerID == ownerID }
     }
 
+    func clearDuplicateRecords(for session: NativeSession) throws {
+        guard let store else { throw UploadFailure(message: "队列存储不可用。") }
+        let ids = Set(items(for: session).filter(\.hasVisibleDuplicateRecord).map(\.id))
+        var updated = items
+        for index in updated.indices where ids.contains(updated[index].id) {
+            updated[index].duplicateRecordCleared = true
+        }
+        try store.save(updated)
+        items = updated
+    }
+
     var activeConfirmedUploadIDs: Set<UUID> {
         confirmedUploadIDs {
             $0.phase == .queued || $0.phase == .uploading || pendingResumes.contains($0.id)
@@ -348,6 +359,7 @@ import Photos
         items[index].phase = item.resources.isEmpty ? .selected : item.confirmed ? .queued : .ready
         items[index].message = ""
         items[index].duplicateSource = nil
+        items[index].duplicateRecordCleared = nil
     }
     private func beginBatchIfNeeded() {
         if !items.contains(where: { uploadGroup.contains($0.id) && ($0.phase.canPause || $0.phase == .paused) }) {
