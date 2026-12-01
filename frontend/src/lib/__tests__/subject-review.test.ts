@@ -71,20 +71,20 @@ it("selects a suggestion with the keyboard and advances after an explicit confir
   expect(api).toHaveBeenCalledTimes(1);
 });
 
-it("shows non-candidate people as direct actions and keeps the active face on save failure", async () => {
+it("confirms a pet from the same profile row and keeps the crop on save failure", async () => {
   const host = await mount();
   const people = host.querySelector<HTMLElement>(".person-choices")!;
   expect(host.querySelector("select")).toBeNull();
-  expect(people.textContent).not.toContain("多多");
+  expect(people.textContent).toContain("多多");
   vi.mocked(put).mockRejectedValueOnce(new Error("模拟保存失败"));
-  button(people, "确认为 家人乙").click();
+  button(people, "确认为 多多").click();
   await vi.waitFor(() => expect(host.querySelector('[role="alert"]')?.textContent).toContain("模拟保存失败"));
   expect(host.querySelectorAll(".queue-face")).toHaveLength(3);
-  expect(people.querySelector(".selected")?.textContent).toContain("家人乙");
+  expect(people.querySelector(".selected")?.textContent).toContain("多多");
   vi.mocked(put).mockResolvedValueOnce({});
-  button(people, "确认为 家人乙").click();
+  button(people, "确认为 多多").click();
   await vi.waitFor(() => expect(host.querySelectorAll(".queue-face")).toHaveLength(2));
-  expect(put).toHaveBeenLastCalledWith("/faces/review/confirm-group", { child_id: 9, face_ids: [21] });
+  expect(put).toHaveBeenLastCalledWith("/faces/review/confirm-group", { child_id: 8, face_ids: [21] });
 });
 
 it("previews a source at its video timestamp and retains the chosen person", async () => {

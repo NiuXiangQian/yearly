@@ -21,7 +21,7 @@ from .video_faces import detect_video_faces, overlap, similarity, VIDEO_FACE_SIM
 from .config import settings
 from .models import Child, DisplayPreview, Media, MediaChild, MediaFace, MediaFaceIndex, MediaFile, VideoPreview, MediaInterview, OrganizationReview
 from .security import admin
-from .services import set_children, media_data
+from .services import sync_review_albums, media_data
 from .storage import get_storage
 from .visibility import visible_row
 
@@ -381,24 +381,11 @@ def auto_link(db, user, media_ids=None, *, pending_only=False):
             changes.setdefault(face.media_id, []).append(dict(face_id=face.id, previous_child_id=previous, child_id=face.child_id,
                 similarity=face.auto_match_score, reference_face_id=face.auto_reference_face_id))
     for mid, assigned in changes.items():
-        sync_face_people(db, db.get(MediaFaceIndex, mid))
+        sync_review_albums(db, mid)
         record_change(db, db.get(Media, mid), {"faces": {
             "before": [dict(face_id=c["face_id"], child_id=c["previous_child_id"]) for c in assigned], "after": assigned}})
     return dict(linked_faces=sum(c["child_id"] is not None for changeset in changes.values() for c in changeset),
         reset_faces=sum(c["child_id"] is None for changeset in changes.values() for c in changeset), media_count=len(changes))
-
-
-def sync_face_people(db, index):
-    mid = index.media_id
-    current = set(db.scalars(select(MediaChild.child_id).where(MediaChild.media_id == mid)))
-    linked = set(db.scalars(select(MediaFace.child_id).join(Child, Child.id == MediaFace.child_id)
-        .where(MediaFace.media_id == mid, MediaFace.ignored.is_(False), Child.status != "deleted",
-               Child.profile_type != "pet")))
-    managed = set(index.managed_child_ids)
-    index.managed_child_ids = sorted((managed & linked) | (linked - current))
-    desired = (current - managed) | linked
-    if desired != current:
-        set_children(db, mid, desired, MediaChild)
 
 
 def queue_reference_dependents(db, reference_ids):
@@ -423,7 +410,8 @@ def process_face_work(db, user):
         .order_by(MediaFaceIndex.media_id).limit(1).with_for_update())
     if source is None:
         return False
-    samples = list(db.scalars(select(MediaFace).where(MediaFace.media_id == source.media_id,
+    samples = list(db.scalars(select(MediaFace).join(Child, Child.id == MediaFace.child_id).where(
+        Child.profile_type != "pet", Child.status != "deleted", MediaFace.media_id == source.media_id,
         MediaFace.confirmed_by.is_not(None), MediaFace.child_id.is_not(None), MediaFace.ignored.is_(False))))
     samples = [sample for sample in samples if assess_crop(sample.thumbnail, sample.box)[0] is True]
     targets = list(db.scalars(select(MediaFace).join(Media, Media.id == MediaFace.media_id)
@@ -596,14 +584,15 @@ def apply_assignments(db, media, data, user):
     if any(a.face_id not in rows for a in data.assignments):
         raise HTTPException(422, "人脸不属于当前影像")
     ids = {cid for a in data.assignments for cid in (a.child_id, a.rejected_child_id) if cid is not None}
-    valid = set(db.scalars(select(Child.id).where(Child.id.in_(ids), Child.status != "deleted", Child.profile_type != "pet")))
-    if valid != ids:
-        raise HTTPException(422, "请选择有效的人物档案，宠物不支持人脸匹配")
+    profiles = dict(db.execute(select(Child.id, Child.profile_type).where(Child.id.in_(ids), Child.status != "deleted")).all())
+    if profiles.keys() != ids:
+        raise HTTPException(422, "请选择有效的人物或宠物档案")
     changes = []
     changed_references = []
     for assignment in data.assignments:
         face = rows[assignment.face_id]
-        if (assignment.child_id is not None and (assignment.child_id != face.child_id or face.confirmed_by is None)
+        person_reference = assignment.child_id is not None and profiles[assignment.child_id] != "pet"
+        if (person_reference and (assignment.child_id != face.child_id or face.confirmed_by is None)
                 and assess_crop(face.thumbnail, face.box)[0] is False):
             raise HTTPException(409, "这张人脸的图像质量不足，请选择更清晰的人脸")
         before = dict(child_id=face.child_id, ignored=face.ignored)
@@ -623,7 +612,7 @@ def apply_assignments(db, media, data, user):
         face.auto_match_score = face.auto_reference_face_id = None
         if old_reference != face.child_id:
             changed_references.append(face.id)
-            if face.child_id is not None:
+            if person_reference:
                 index.reference_cursor = 0
         # Released clients submit unchanged, unassigned faces alongside an edited one.
         # Explicit withdrawal or reopening an ignored face must survive the auto pass.
@@ -640,7 +629,7 @@ def apply_assignments(db, media, data, user):
         if before != after or assignment.rejected_child_id is not None:
             changes.append(dict(face_id=face.id, before=before, after=after,
                                 rejected_child_id=assignment.rejected_child_id))
-    sync_face_people(db, index)
+    sync_review_albums(db, mid)
     record_change(db, media, {"faces": {
         "before": [dict(face_id=c["face_id"], **c["before"]) for c in changes],
         "after": [dict(face_id=c["face_id"], **c["after"], rejected_child_id=c["rejected_child_id"]) for c in changes],
@@ -689,11 +678,11 @@ def clear_faces(mid: int, db=Depends(get_db), user=Depends(admin)):
     if index:
         reference_ids = list(db.scalars(select(MediaFace.id).where(MediaFace.media_id == mid)))
         queue_reference_dependents(db, reference_ids)
-        current = set(db.scalars(select(MediaChild.child_id).where(MediaChild.media_id == mid)))
-        set_children(db, mid, current - set(index.managed_child_ids), MediaChild)
         clear_identity_reviews(db, mid, "face")
         db.execute(delete(MediaFace).where(MediaFace.media_id == mid))
         db.delete(index)
+        db.flush()
+        sync_review_albums(db, mid, index.managed_child_ids)
         record_change(db, media, {"faces": {"before": "已分析", "after": "已清除"}})
         db.commit()
     return result(db, media)

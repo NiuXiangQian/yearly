@@ -21,6 +21,7 @@ const queue = ref<Queue>(), scope = ref("unfiled"), tab = ref("media");
 const selected = ref<number[]>([]), children = ref<number[]>([]), expanded = ref<string[]>([]);
 const before = ref<number | null>(null), history = ref<(number | null)[]>([]);
 const reviewing = ref(false);
+const showDogDetections = ref(false);
 const busy = ref(false), loading = ref(false), error = ref(""), notice = ref(""), undoToken = ref("");
 const previewing = ref<ReviewMedia>(), seconds = ref<number>(), completed = ref(0), stop = ref(false);
 let active = true, generation = 0;
@@ -87,16 +88,20 @@ void load();
 
 <template>
   <div class="curation-console">
-    <PageHeading :title="t(tab === 'faces' ? '人脸审核' : tab === 'pets' ? '宠物审核' : '相册整理')"
-      :description="tab === 'faces' ? undefined : tab === 'pets' ? t('识别审核目前支持狗狗。') : t('按影像整理，一次选择，批量归档。已有的人物与宠物关联会直接用于相册。')" />
+    <PageHeading :title="t(tab === 'faces' ? '人脸审核' : '相册整理')"
+      :description="tab === 'faces' ? undefined : t('按影像整理，一次选择，批量归档。已有的人物与宠物关联会直接用于相册。')" />
     <nav class="tabs" :aria-label="t('相册整理')">
       <button class="button" :class="{ pressed: tab === 'media' }" :aria-pressed="tab === 'media'" @click="tab = 'media'">{{ t("影像归档") }}</button>
       <button class="button" :class="{ pressed: tab === 'faces' }" :aria-pressed="tab === 'faces'" @click="tab = 'faces'">{{ t("人脸审核") }}</button>
-      <button class="button" :class="{ pressed: tab === 'pets' }" :aria-pressed="tab === 'pets'" @click="tab = 'pets'">{{ t("宠物审核") }}</button>
       <button class="button" :class="{ pressed: tab === 'tags' }" :aria-pressed="tab === 'tags'" @click="tab = 'tags'">{{ t("标签与处理记录") }}</button>
     </nav>
-    <FaceConsole v-if="tab === 'faces'" />
-    <PetReviewConsole v-else-if="tab === 'pets'" @choose="showPetSource" />
+    <template v-if="tab === 'faces'">
+      <FaceConsole />
+      <details @toggle="showDogDetections = ($event.currentTarget as HTMLDetailsElement).open">
+        <summary>{{ t("狗狗识别记录") }}</summary>
+        <PetReviewConsole v-if="showDogDetections" @choose="showPetSource" />
+      </details>
+    </template>
     <OrganizationReview v-else-if="tab === 'tags'" />
     <template v-else>
       <p v-if="queue" class="summary">{{ t("{n} 份影像尚未归档", { n: queue.unfiled_media }) }} · {{ t("当前筛选共 {n} 组", { n: queue.group_count }) }}</p>

@@ -17,7 +17,6 @@ const clearing = ref(false);
 watch(busy, value => emit("processing", value));
 let active = true;
 onBeforeUnmount(() => { active = false; emit("processing", false); });
-const people = computed(() => yearly.children.filter(p => p.profile_type !== "pet"));
 const changed = computed(() => state.value?.faces.some(f => choices.value[f.id] !== (f.ignored ? "ignore" : String(f.child_id ?? ""))));
 
 function apply(value: FaceState, sync = false) {
@@ -69,7 +68,7 @@ async function clear() {
       <span>{{ t("人脸匹配") }}</span><span class="muted">{{ t(open ? "收起" : "确认这里面有谁") }}</span>
     </button>
     <div v-if="open" class="face-content" :aria-busy="busy">
-      <p class="muted">{{ t("选择每张脸对应的人物。确认后会关联档案，并作为后续匹配的参考；候选不会自动保存。") }}</p>
+      <p class="muted">{{ t("选择裁图中的人物或宠物，保存后会关联到对应相册。") }}</p>
       <p v-if="busy" role="status">{{ t("正在处理人脸，请稍候…") }}</p>
       <p v-if="error" class="notice" role="alert">{{ error }} <button v-if="!state" type="button" class="button small" :disabled="busy" @click="load">{{ t("重新加载") }}</button></p>
       <template v-if="state">
@@ -86,7 +85,7 @@ async function clear() {
               <label :for="`face-${face.id}`">{{ t("人脸 {n}", { n: i + 1 }) }}<small v-if="face.frame_seconds != null"> · {{ t("视频 {seconds} 秒", { seconds: face.frame_seconds }) }}</small></label>
               <select :id="`face-${face.id}`" v-model="choices[face.id]" :disabled="busy">
                 <option value="">{{ t("待确认") }}</option>
-                <option v-for="person in people" :key="person.id" :value="String(person.id)">{{ person.name }}</option>
+                <option v-for="person in yearly.children" :key="person.id" :value="String(person.id)">{{ person.name }}</option>
                 <option value="ignore">{{ t("忽略这张脸") }}</option>
               </select>
               <p v-if="!face.child_id && !face.ignored && !face.candidates.length" class="muted">{{ t("没有足够相似的已确认样本，请手动选择。") }}</p>

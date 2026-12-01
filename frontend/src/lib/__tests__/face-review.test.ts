@@ -44,7 +44,7 @@ it("shows references without selecting automatically, and saves a reviewed ident
   const { host, updated } = await mount(state({ faces: [state().faces[0], second] }));
   const select = host.querySelector("select")!;
   expect(select.value).toBe("");
-  expect([...select.options].map(o => o.text)).not.toContain("小猫");
+  expect([...select.options].map(o => o.text)).toContain("小猫");
   expect(host.textContent).toContain("可能是 小宝");
   expect(host.textContent).toContain("相似度 0.67");
   button(host, "选择").click(); await nextTick();

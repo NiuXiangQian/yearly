@@ -502,7 +502,7 @@ def update_child(cid: int, data: ChildIn, db=Depends(get_db), user=Depends(edito
         raise HTTPException(404, "档案已删除")
     if data.avatar_media_id and data.avatar_media_id != child.avatar_media_id:
         require_avatar_image(db, data.avatar_media_id, user)
-    if data.profile_type == "pet":
+    if (data.profile_type == "pet") != (child.profile_type == "pet"):
         db.execute(update(MediaFace).where(MediaFace.child_id == cid).values(child_id=None, confirmed_by=None, auto_match_score=None, auto_reference_face_id=None))
     if data.profile_type != "pet" and child.profile_type == "pet":
         detach_pet_profile(db, cid)

@@ -142,19 +142,53 @@ def test_group_photo_confirms_people_individually_without_replacing_other_faces(
     assert set(corrected["child_ids"]) == {pet["id"], grandmother["id"], people[1]["id"], people[2]["id"]}
 
 
-def test_reject_wrong_media_unknown_people_pets_and_invalid_choices(context, detector):
+def test_reject_wrong_media_unknown_profiles_and_invalid_choices(context, detector):
     person = child(context)
     mid, other = image_media(context), image_media(context)
     fid = analyze(context, mid)["faces"][0]["id"]
     analyze(context, other)
-    pet = context.client.post("/api/children", json={"name": "小猫", "profile_type": "pet"}).json()
     assert confirm(context, other, fid, person["id"]).status_code == 422
     assert confirm(context, mid, fid, 999999).status_code == 422
-    assert confirm(context, mid, fid, pet["id"]).status_code == 422
     assert confirm(context, mid, fid, person["id"], True).status_code == 422
     response = context.client.put(f"/api/faces/media/{mid}/confirm", json={"assignments": [{"face_id": fid}, {"face_id": fid}]})
     assert response.status_code == 422
     assert context.client.get(f"/api/faces/media/{mid}").json()["child_ids"] == []
+
+
+def test_confirm_pet_in_face_queue_and_correct_album(context, detector):
+    person = child(context)["id"]
+    pet = context.client.post("/api/children", json={"name": "团子", "profile_type": "pet", "species": "狗"}).json()["id"]
+    mid = image_media(context, [person])
+    fid = analyze(context, mid)["faces"][0]["id"]
+    response = context.client.put("/api/faces/review/confirm-group", json={"child_id": pet, "face_ids": [fid]})
+    assert response.status_code == 200, response.text
+    assert set(context.client.get(f"/api/media/{mid}").json()["child_ids"]) == {person, pet}
+    assert context.client.get("/api/faces/review").json()["items"] == []
+    assert context.client.get("/api/faces/review?scope=all").json()["items"][0]["child_id"] == pet
+    updated = context.client.put(f"/api/children/{pet}", json={"name": "团子", "profile_type": "pet", "species": "狗"})
+    assert updated.status_code == 200
+    interview = context.client.get(f"/api/memory-interviews/{mid}").json()
+    assert interview["confirmed_pets"] == ["团子"] and interview["confirmed_people"] == []
+    next_face = analyze(context, image_media(context))
+    assert next_face["faces"][0]["candidates"] == [] and next_face["reference_people"] == 0
+    assert confirm(context, mid, fid, person).json()["child_ids"] == [person]
+
+
+@pytest.mark.parametrize("first_clear", ["pets", "faces"])
+def test_clearing_a_detection_preserves_the_other_pet_link(context, detector, first_clear):
+    from app.models import MediaPetIndex
+    pet = context.client.post("/api/children", json={"name": "团子", "profile_type": "pet", "species": "狗"}).json()["id"]
+    mid = image_media(context)
+    fid = analyze(context, mid)["faces"][0]["id"]
+    with context.db() as db:
+        db.add(MediaPetIndex(media_id=mid, model="fixture", source_sha256="a"*64,
+            detections=[{"child_id": pet, "ignored": False}]))
+        db.commit()
+    assert confirm(context, mid, fid, pet).json()["child_ids"] == [pet]
+    second_clear = "faces" if first_clear == "pets" else "pets"
+    for kind, expected in [(first_clear, [pet]), (second_clear, [])]:
+        assert context.client.delete(f"/api/{kind}/media/{mid}").status_code == 200
+        assert context.client.get(f"/api/media/{mid}").json()["child_ids"] == expected
 
 
 def test_match_threshold_distinct_people_and_fresh_source_visibility(context, detector):

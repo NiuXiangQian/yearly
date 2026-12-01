@@ -67,15 +67,16 @@ def source_context(db, media):
     index = db.get(MediaSearchIndex, media.id)
     faces = db.scalars(select(MediaFace).where(MediaFace.media_id == media.id)).all()
     people = {p.id: p for p in db.scalars(select(Child).where(Child.status != "deleted"))}
-    confirmed = sorted({f.child_id for f in faces if f.child_id in people and not f.ignored and f.confirmed_by})
+    confirmed = {f.child_id for f in faces if f.child_id in people and not f.ignored and f.confirmed_by}
     pet_index = db.get(MediaPetIndex, media.id)
-    pets = sorted({d["child_id"] for d in pet_index.detections if d["child_id"] in people
-        and people[d["child_id"]].profile_type == "pet" and d["confirmed_by"] and not d["ignored"]}) if pet_index else []
+    if pet_index:
+        confirmed.update(d["child_id"] for d in pet_index.detections if d["child_id"] in people
+                         and d["confirmed_by"] and not d["ignored"])
     return dict(description=index.description if index and index.status == "ready" else "",
         date=str(media.timeline_date or media.taken_at_local or ""), title=media.title, location=media.location_name,
         tags=media.tags, remark=media.remark,
-        confirmed_people=[people[cid].name for cid in confirmed],
-        confirmed_pets=[people[cid].name for cid in pets],
+        confirmed_people=[people[cid].name for cid in sorted(confirmed) if people[cid].profile_type != "pet"],
+        confirmed_pets=[people[cid].name for cid in sorted(confirmed) if people[cid].profile_type == "pet"],
         linked_profiles=[p.name for p in media.children if p.status != "deleted"],
         faces=[dict(id=f.id, child_id=f.child_id, ignored=f.ignored) for f in faces])
 

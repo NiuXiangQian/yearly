@@ -28,7 +28,7 @@ const scanning = ref(false);
 const stopScan = ref(false);
 const scanned = ref(0);
 const error = ref("");
-const notice = ref<{ text: string; params?: { n: number } }>();
+const notice = ref<{ text: string; params?: { n: number; name?: string } }>();
 let refreshTimer: number;
 let refreshing = false;
 
@@ -45,7 +45,6 @@ onBeforeUnmount(() => {
 const items = computed(() => queue.value?.items ?? []);
 const activeIndex = computed(() => items.value.findIndex(face => face.id === activeId.value));
 const current = computed(() => items.value[activeIndex.value]);
-const people = computed(() => yearly.children.filter(person => person.profile_type !== "pet"));
 const choice = computed<number | undefined>({
   get: () => current.value ? (batching.value ? batchPerson.value : choices.value[current.value.id] ?? current.value.child_id ?? undefined) : undefined,
   set: value => {
@@ -183,10 +182,11 @@ async function save(action: "confirm" | "ignore" | "reopen" = "confirm") {
     for (const id of ids) delete choices.value[id];
     batching.value = false;
     activeId.value = nextFace?.id ?? queue.value.items[0]?.id;
+    const pet = yearly.children.find(profile => profile.id === childId && profile.profile_type === "pet");
     notice.value = {
       text: ignored ? "已忽略这张脸。" : pending ? "已恢复为待确认。"
-        : result.matching_queued ? "已确认 {n} 张人脸，后台会继续整理相关影像。" : "已确认 {n} 张人脸。",
-      params: { n: ids.length },
+        : pet ? "已将 {n} 张裁图确认为「{name}」。" : result.matching_queued ? "已确认 {n} 张人脸，后台会继续整理相关影像。" : "已确认 {n} 张人脸。",
+      params: { n: ids.length, name: pet?.name ?? "" },
     };
     if (!items.value.length) {
       if (queue.value.next_cursor) await page(1);
@@ -349,7 +349,7 @@ void load();
                 </button>
               </div>
               <p v-else-if="!current.child_id && !current.ignored">{{ t("没有足够相似的已确认样本，请手动选择。") }}</p>
-              <p v-else>{{ t("可以更改人物，或将这张脸恢复为待确认。") }}</p>
+              <p v-else>{{ t("可以重新选择人物或宠物，也可以恢复为待确认。") }}</p>
             </section>
           </div>
 
@@ -371,9 +371,9 @@ void load();
           </section>
 
           <section :key="current.id" class="review-actions" aria-labelledby="face-people-heading">
-            <h3 id="face-people-heading">{{ t(batching ? "为所选人脸选择人物" : "点姓名确认人物") }}</h3>
-            <div v-if="people.length" class="child-picker person-choices">
-              <button v-for="person in people" :key="person.id" type="button" class="child-pill"
+            <h3 id="face-people-heading">{{ t(batching ? "为所选裁图选择人物或宠物" : "点头像确认人物或宠物") }}</h3>
+            <div v-if="yearly.children.length" class="child-picker person-choices">
+              <button v-for="person in yearly.children" :key="person.id" type="button" class="child-pill"
                 :class="{ selected: choice === person.id }"
                 :aria-label="t(batching ? '选择 {name}' : '确认为 {name}', { name: person.name })"
                 :aria-pressed="batching ? choice === person.id : undefined"
@@ -384,7 +384,7 @@ void load();
                 <Check v-if="choice === person.id" :size="16" aria-hidden="true" />
               </button>
             </div>
-            <p v-else-if="!loading && !current.candidates.length" class="muted">{{ t("还没有人物档案。") }}</p>
+            <p v-else-if="!loading && !current.candidates.length" class="muted">{{ t("还没有人物或宠物档案。") }}</p>
             <div class="review-buttons">
               <button v-if="batching" type="button" class="button primary" aria-keyshortcuts="C" :disabled="!canConfirm" @click="save()">
                 <Check :size="17" aria-hidden="true" />

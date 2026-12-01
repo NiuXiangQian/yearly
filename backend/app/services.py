@@ -1,7 +1,7 @@
 from datetime import timedelta
 from sqlalchemy import select, delete, or_, func, cast, DateTime
 from fastapi import HTTPException
-from .models import Child, Media, MediaChild, MediaFaceIndex, Event, EventMedia, EventChild, TimelineFolder
+from .models import Child, Media, MediaChild, MediaFace, MediaFaceIndex, MediaPetIndex, Event, EventMedia, EventChild, TimelineFolder
 from sqlalchemy.orm import object_session
 from .visibility import visible_query
 from .age import age_at
@@ -38,13 +38,36 @@ def set_children(db, parent_id, ids, relation):
     db.add_all([relation(**{key: parent_id, "child_id": cid}) for cid in ids])
 
 
+def sync_review_albums(db, mid, released=()):
+    """Keep an album link while any reviewed crop or manual album choice still claims it."""
+    current = set(db.scalars(select(MediaChild.child_id).where(MediaChild.media_id == mid)))
+    face_index = db.get(MediaFaceIndex, mid)
+    pet_index = db.get(MediaPetIndex, mid)
+    managed = set(released)
+    for index in (face_index, pet_index):
+        if index:
+            managed.update(index.managed_child_ids)
+    manual = current - managed
+    faces = set(db.scalars(select(MediaFace.child_id).join(Child, Child.id == MediaFace.child_id)
+        .where(MediaFace.media_id == mid, MediaFace.ignored.is_(False), Child.status != "deleted"))) if face_index else set()
+    pets = {d["child_id"] for d in pet_index.detections if d["child_id"] and not d["ignored"]} if pet_index else set()
+    if face_index:
+        face_index.managed_child_ids = sorted(faces - manual)
+    if pet_index:
+        pet_index.managed_child_ids = sorted(pets - manual)
+    desired = manual | faces | pets
+    if desired != current:
+        set_children(db, mid, desired, MediaChild)
+
+
 def pin_manual_people(db, media_id, child_ids):
-    """Keep explicitly added album links independent of face assignments."""
+    """Keep explicitly added album links independent of detection assignments."""
     if not child_ids:
         return
-    index = db.scalar(select(MediaFaceIndex).where(MediaFaceIndex.media_id == media_id).with_for_update())
-    if index is not None:
-        index.managed_child_ids = sorted(set(index.managed_child_ids) - set(child_ids))
+    for model in (MediaFaceIndex, MediaPetIndex):
+        index = db.scalar(select(model).where(model.media_id == media_id).with_for_update())
+        if index is not None:
+            index.managed_child_ids = sorted(set(index.managed_child_ids) - set(child_ids))
 
 
 def apply_time(media):

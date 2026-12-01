@@ -1,4 +1,11 @@
 {
+  "已将 {n} 张裁图确认为「{name}」。": "Confirmed {n} crops as {name}.",
+  "选择裁图中的人物或宠物，保存后会关联到对应相册。": "Choose the person or pet in the crop to link the media to their album.",
+  "可以重新选择人物或宠物，也可以恢复为待确认。": "Choose another person or pet, or return this crop to pending.",
+  "狗狗识别记录": "Dog detection records",
+  "还没有人物或宠物档案。": "No person or pet profiles yet.",
+  "为所选裁图选择人物或宠物": "Choose a person or pet for the selected crops",
+  "点头像确认人物或宠物": "Click a profile to confirm a person or pet",
   "更多时间线操作": "More timeline actions",
   "分享人物头像": "Shared profile avatars",
   "批次分享封面": "Batch share cover",

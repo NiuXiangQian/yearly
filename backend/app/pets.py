@@ -24,7 +24,6 @@ from .faces import active_media
 from .models import (
     Child,
     Media,
-    MediaChild,
     MediaFile,
     MediaSearchIndex,
     MediaPetIndex,
@@ -32,7 +31,7 @@ from .models import (
     VideoPreview,
 )
 from .security import admin
-from .services import media_data, set_children
+from .services import media_data, sync_review_albums
 from .storage import get_storage
 
 router = APIRouter(prefix="/api/pets", tags=["宠物确认"])
@@ -486,15 +485,7 @@ def apply_pet_assignment(db, media, data, user, automatic=False, match=None, sel
     record_identity(db, mid, "pet", str(data.index), dict(child_id=before["child_id"], ignored=before["ignored"]),
         dict(child_id=dog["child_id"], ignored=dog["ignored"]), automatic=automatic,
         evidence=dict(reason="按已保存习惯自动匹配宠物" if automatic else "管理员确认宠物", appearance=dog["appearance"], frame_seconds=dog.get("frame_seconds"), **(match or {})))
-    current = set(
-        db.scalars(select(MediaChild.child_id).where(MediaChild.media_id == mid))
-    )
-    confirmed = {
-        d["child_id"] for d in dogs if d["child_id"] is not None and not d["ignored"]
-    }
-    managed = set(row.managed_child_ids)
-    row.managed_child_ids = sorted((managed & confirmed) | (confirmed - current))
-    set_children(db, mid, (current - managed) | confirmed, MediaChild)
+    sync_review_albums(db, mid)
     record_change(
         db,
         media,
@@ -515,13 +506,11 @@ def clear(mid: int, db=Depends(get_db), user=Depends(admin)):
     media = active_media(db, mid, user)
     row = locked_pet_index(db, mid)
     if row:
-        current = set(
-            db.scalars(select(MediaChild.child_id).where(MediaChild.media_id == mid))
-        )
-        set_children(db, mid, current - set(row.managed_child_ids), MediaChild)
         record_change(db, media, {"pets": {"before": "已分析", "after": "已清除"}})
         clear_identity_reviews(db, mid, "pet")
         db.delete(row)
+        db.flush()
+        sync_review_albums(db, mid, row.managed_child_ids)
         db.commit()
     return dict(ok=True)
 
