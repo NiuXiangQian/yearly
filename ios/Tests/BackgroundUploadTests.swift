@@ -12,6 +12,7 @@ private final class BackgroundHTTP: URLProtocol {
     static var completed: Set<String> = []
     static var rejectPUT = false
     static var putError: URLError.Code?
+    static var putErrorPath: String?
     static var duplicateMediaID: Int?
     private let state = NSLock()
     private var stopped = false
@@ -42,7 +43,8 @@ private final class BackgroundHTTP: URLProtocol {
         Self.lock.lock()
         var body: [String: Any] = [:], status = 200
         let path = request.url!.path
-        if request.httpMethod == "PUT", let code = Self.putError {
+        if request.httpMethod == "PUT", let code = Self.putError,
+           Self.putErrorPath.map(path.hasSuffix) ?? true {
             Self.lock.unlock()
             client?.urlProtocol(self, didFailWithError: URLError(code))
             return
@@ -113,7 +115,7 @@ private final class BackgroundHTTP: URLProtocol {
     static func reset(hold: String? = nil) {
         lock.lock(); defer { lock.unlock() }
         self.hold = hold; held = []; requests = []; tasks = [:]; parts = [:]; completed = []; rejectPUT = false; putError = nil
-        duplicateMediaID = nil
+        duplicateMediaID = nil; putErrorPath = nil
     }
     static func waiting() -> Bool { lock.lock(); defer { lock.unlock() }; return !held.isEmpty }
     static func captured() -> [URLRequest] { lock.lock(); defer { lock.unlock() }; return requests }
@@ -181,6 +183,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
 
         func queue(_ name: String, live: Bool = false, count: Int = 1, execution: ExecutionLease? = nil,
                    extensionMode: Bool = false, phases: [UploadPhase] = [],
+                   retryDelay: @escaping (Int) -> TimeInterval = UploadRetry.delay,
                    preparations: [UploadItem] = [],
                    prepareOriginals: @escaping UploadQueue.PrepareOriginals = { _, _, _ in
                        preconditionFailure("Unexpected Photos request")
@@ -201,7 +204,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
             try store.save(preparations + items)
             let result = UploadQueue(store: store, backgroundExecution: extensionMode ? nil : (execution ?? ExecutionLease()),
                                      backgroundTransport: transport, reportBackgroundUpdate: updates,
-                                     prepareOriginals: prepareOriginals, serviceFactory: service)
+                                     retryDelay: retryDelay, prepareOriginals: prepareOriginals, serviceFactory: service)
             result.configure(session: session)
             return result
         }
@@ -563,20 +566,46 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         BackgroundHTTP.reset()
         BackgroundHTTP.putError = .unknown // A real background URLSession can return NSURLErrorDomain -1.
         var unavailableUpdates: [UploadQueue.BackgroundUpdate] = []
-        let unavailable = try queue("daemon-unavailable", count: 2, phases: [.queued, .paused],
+        let unavailable = try queue("daemon-unavailable", count: 2, phases: [.queued, .paused], retryDelay: { _ in 0.5 },
                                     updates: { unavailableUpdates.append($0) })
+        var scheduledRetry: Date?
+        unavailable.scheduleBackgroundRetry = { scheduledRetry = $0 }
         unavailable.enteredBackground()
-        try await wait("daemon retries finish and the queue is saved") { !unavailable.running }
+        try await wait("daemon retries finish and the queue is saved") { !unavailable.running && unavailable.items[0].retry != nil }
         precondition(unavailable.items.map(\.phase) == [.queued, .paused])
-        precondition(unavailableUpdates == [.started(1), .waiting(1)])
+        precondition(scheduledRetry == unavailable.items[0].retry?.notBefore)
+        precondition(unavailableUpdates == [.started(1)])
         let attempts = Dictionary(grouping: BackgroundHTTP.captured().filter { $0.httpMethod == "PUT" }, by: { $0.url!.lastPathComponent })
         unavailable.resumeDeferredWork()
         precondition(Set(attempts.keys) == ["1", "2"] && attempts.values.map(\.count).max() == 3)
         precondition(!unavailable.running, "A completion wake cannot loop on daemon errors")
         BackgroundHTTP.putError = nil
-        unavailable.enteredForeground()
-        try await wait("foreground resumes the saved item") { !unavailable.running }
+        try await wait("the saved item retries while still in the background") { unavailable.items[0].phase == .complete }
         precondition(unavailable.items.map(\.phase) == [.complete, .paused])
+        precondition(unavailable.items[0].retry == nil && scheduledRetry == nil)
+
+        BackgroundHTTP.reset()
+        var foregroundRetry: UploadQueue? = try queue("foreground-network-retry", count: 2, phases: [.queued, .queued], retryDelay: { _ in 0.7 })
+        let interruptedID = foregroundRetry!.items[0].id
+        BackgroundHTTP.putError = .networkConnectionLost
+        BackgroundHTTP.putErrorPath = "\(interruptedID.uuidString.lowercased())-original/1"
+        try await wait("only the interrupted file waits; the other file finishes") {
+            foregroundRetry?.items[0].retry != nil && foregroundRetry?.items[1].phase == .complete && foregroundRetry?.running == false
+        }
+        let retriedStore = try UploadStore(directory: root.appendingPathComponent("foreground-network-retry"))
+        let savedRetry = try retriedStore.load(resumeActiveWork: true)[0]
+        precondition(savedRetry.retry?.attempt == 1 && savedRetry.phase == .queued && savedRetry.uploadedBytes > 0)
+        foregroundRetry = nil
+        BackgroundHTTP.putError = nil
+        let reopenedRetry = UploadQueue(store: retriedStore, backgroundExecution: ExecutionLease(), backgroundTransport: transport,
+                                       serviceFactory: service)
+        reopenedRetry.configure(session: session)
+        try await wait("relaunch automatically reconciles completed parts and resumes") { reopenedRetry.items[0].phase == .complete }
+        let resumedPUTs = BackgroundHTTP.captured().filter { $0.httpMethod == "PUT" && $0.url!.path.contains(interruptedID.uuidString.lowercased()) }
+        precondition(resumedPUTs.filter { $0.url!.lastPathComponent == "1" }.count == 4)
+        let remainingPartCount = Int((savedRetry.size + 3) / 4) - 1
+        let otherPUTs = resumedPUTs.filter { $0.url!.lastPathComponent != "1" }
+        precondition(otherPUTs.count == remainingPartCount)
 
         BackgroundHTTP.reset(hold: "/upload-parts/")
         let preparations = [UploadPhase.preparing, .selected, .paused].enumerated().map { index, phase in

@@ -28,6 +28,27 @@ struct UploadHTTPError: LocalizedError {
     }
 }
 
+struct UploadRetry: Codable {
+    private static let delays: [TimeInterval] = [5, 15, 30, 60, 120]
+
+    var attempt: Int
+    var notBefore: Date
+
+    static func delay(after attempt: Int) -> TimeInterval {
+        delays[min(max(1, attempt), delays.count) - 1]
+    }
+
+    static func isTransient(_ error: Error) -> Bool {
+        if let http = error as? UploadHTTPError {
+            return [408, 429].contains(http.status) || ((500..<600).contains(http.status) && http.status != 507)
+        }
+        guard let network = error as? URLError else { return false }
+        return [.unknown, .cancelled, .timedOut, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed,
+                .networkConnectionLost, .notConnectedToInternet, .dataNotAllowed, .badServerResponse,
+                .backgroundSessionWasDisconnected].contains(network.code)
+    }
+}
+
 enum UploadPhase: String, Codable {
     case selected, preparing, ready, queued, uploading, paused, failed, complete, cancelled, skipped
     var canPause: Bool { [.selected, .preparing, .queued, .uploading].contains(self) }
@@ -116,6 +137,7 @@ struct UploadItem: Codable, Identifiable {
     var duplicateSource: UploadDuplicateSource?
     var duplicateRecordCleared: Bool?
     var retainsCancelledSelection: Bool?
+    var retry: UploadRetry?
 
     var isTerminal: Bool { phase == .complete || phase == .cancelled || phase == .skipped }
     var canRestoreSelection: Bool { phase == .cancelled && retainsCancelledSelection == true }
@@ -250,7 +272,7 @@ struct UploadStore {
         for i in items.indices where items[i].phase.canPause {
             if resumeActiveWork, items[i].confirmed, items[i].phase == .queued || items[i].phase == .uploading {
                 items[i].phase = .queued
-                items[i].message = "等待续传，将核对服务端分片。"
+                if items[i].retry == nil { items[i].message = "等待续传，将核对服务端分片。" }
             } else if resumeActiveWork, !items[i].confirmed, items[i].phase == .selected || items[i].phase == .preparing {
                 items[i].phase = .selected
                 items[i].message = "等待重新读取原件。"
@@ -417,11 +439,9 @@ enum UploadActivity: String, CaseIterable {
             do { return try await operation() }
             catch {
                 if error is CancellationError { throw error }
-                let retryable: Bool
-                if let http = error as? UploadHTTPError {
-                    retryable = (http.status >= 500 && !(http.isServerPart && http.status == 507)) || http.status == 429
-                        || ((http.isOSS || http.isServerPart) && [403, 409].contains(http.status))
-                } else { retryable = (error as NSError).domain == NSURLErrorDomain }
+                let partError = error as? UploadHTTPError
+                let refreshSignature = partError.map { ($0.isOSS || $0.isServerPart) && [403, 409].contains($0.status) } ?? false
+                let retryable = UploadRetry.isTransient(error) || refreshSignature
                 guard retryable && attempt < 2 else { throw error }
                 onRetry()
                 try await sleep(UInt64(1 << attempt) * 1_000_000_000)

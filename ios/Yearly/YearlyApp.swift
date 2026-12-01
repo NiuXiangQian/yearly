@@ -15,6 +15,9 @@ final class YearlyAppDelegate: NSObject, UIApplicationDelegate {
     let uploads = UploadQueue(backgroundExecution: IOSUploadBackgroundExecution(), reportBackgroundUpdate: IOSUploadNotifications.post)
     private lazy var continuedUploads = IOSContinuedUploads(queue: uploads)
     private var currentSession: NativeSession?
+    private let retryIdentifier = "\(Bundle.main.bundleIdentifier ?? "family.yearly.app").upload-retry"
+    private let retryLogger = Logger(subsystem: "family.yearly.app", category: "BackgroundUpload")
+    private var scheduledRetry: Date?
 
     func session(for site: SiteOrigin) -> NativeSession {
         if let currentSession, currentSession.site.url == site.url { return currentSession }
@@ -26,8 +29,54 @@ final class YearlyAppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         _ = BackgroundUploadTransport.shared // Reconnect the stable daemon session on every launch.
         continuedUploads.register()
+        if BGTaskScheduler.shared.register(forTaskWithIdentifier: retryIdentifier, using: .main, launchHandler: { [weak self] task in
+            MainActor.assumeIsolated {
+                guard let self, let processing = task as? BGProcessingTask else { task.setTaskCompleted(success: false); return }
+                self.runUploadRetry(processing)
+            }
+        }) {
+            uploads.scheduleBackgroundRetry = { [weak self] date in self?.scheduleUploadRetry(date) }
+        }
         return true
     }
+
+    private func scheduleUploadRetry(_ date: Date?) {
+        guard scheduledRetry != date else { return }
+        guard let date else {
+            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: retryIdentifier)
+            scheduledRetry = nil
+            return
+        }
+        let request = BGProcessingTaskRequest(identifier: retryIdentifier)
+        request.requiresNetworkConnectivity = true
+        request.earliestBeginDate = date
+        do {
+            try BGTaskScheduler.shared.submit(request)
+            scheduledRetry = date
+        } catch {
+            retryLogger.info("Could not schedule upload retry: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    private func runUploadRetry(_ task: BGProcessingTask) {
+        scheduledRetry = nil
+        let work = Task { @MainActor in
+            let inBackground = UIApplication.shared.applicationState == .background
+            if inBackground { uploads.enteredBackground() }
+            uploads.setBackgroundRetryExecution(true)
+            defer {
+                uploads.setBackgroundRetryExecution(false)
+                task.expirationHandler = nil
+                task.setTaskCompleted(success: !Task.isCancelled)
+            }
+            await recoverUploads(whileBackgrounded: inBackground)
+            while uploads.running && !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+        task.expirationHandler = { work.cancel() }
+    }
+
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
                      completionHandler: @escaping () -> Void) {
         guard identifier == BackgroundUploadTransport.identifier else { completionHandler(); return }

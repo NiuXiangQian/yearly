@@ -192,14 +192,15 @@ struct NativeUploadView: View {
         let activeProgress = ByteProgress(processed: active.reduce(0) { $0 + queue.bytesSent($1) },
                                           total: active.reduce(0) { $0 + $1.size })
         let sending = active.filter { $0.phase == .uploading }.count
+        let retrying = active.filter { $0.phase == .queued && $0.retry != nil }.count
         let percent = progress.fraction?.formatted(.percent.precision(.fractionLength(0...1)))
         return VStack(alignment: .leading, spacing: 8) {
             Text("上传进度")
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
-            let waiting = active.count - sending
-            Text(sending == 0 ? "\(waiting) 项排队" :
-                    waiting == 0 ? "\(sending) 项进行中" : "\(sending) 项进行中，\(waiting) 项排队")
+            let waiting = active.count - sending - retrying
+            Text([(sending, "进行中"), (waiting, "排队"), (retrying, "等待自动重试")]
+                .filter { $0.0 > 0 }.map { "\($0.0) 项\($0.1)" }.joined(separator: "，"))
                 .font(.subheadline)
                 .foregroundStyle(NativeTheme.secondaryText)
                 .monospacedDigit()
@@ -591,7 +592,7 @@ struct NativeUploadView: View {
         case .selected: status = "等待准备"
         case .preparing: status = "准备中"
         case .ready: status = isExcluded ? "未选入本批" : "待上传"
-        case .queued: status = "排队上传"
+        case .queued: status = item.retry == nil ? "排队上传" : "等待自动重试"
         case .uploading: status = queue.uploadStatus(for: item)
         case .complete: status = "已上传"
         default: status = item.phase.label

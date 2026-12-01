@@ -14,8 +14,6 @@ import Photos
         var waitingPhase: UploadPhase { self == .upload ? .queued : .selected }
     }
 
-    private enum ResumeWhen { case executionAvailable, foreground }
-
     enum BackgroundUpdate: Equatable {
         case started(Int)
         case waiting(Int)
@@ -69,12 +67,17 @@ import Photos
     @Published private(set) var preparation: Preparation?
     @Published private(set) var uploadGroup: Set<UUID> = []
     private var hasContinuedExecution = false
+    private var hasBackgroundRetryExecution = false
     var requestContinuedExecution: (() -> Void)?
+    var scheduleBackgroundRetry: ((Date?) -> Void)?
     private var store: UploadStore?
     private var workers: [UUID: Worker] = [:]
     private var uploadWorkerCount: Int { workers.values.filter { $0.work == .upload }.count }
     private var suspended = true
-    private var resumeWhen: ResumeWhen?
+    private var deferredForBackgroundExecution = false
+    private var retryWake: Task<Void, Never>?
+    private var retryWakeDate: Date?
+    private let retryDelay: (Int) -> TimeInterval
     private var pendingResumes: Set<UUID> = []
     private var site: SiteOrigin?
     private weak var session: NativeSession?
@@ -95,6 +98,7 @@ import Photos
     init(store suppliedStore: UploadStore? = nil, backgroundExecution: UploadBackgroundExecution? = nil,
          backgroundTransport: BackgroundUploadTransport? = nil,
          reportBackgroundUpdate: @escaping @MainActor (BackgroundUpdate) -> Void = { _ in },
+         retryDelay: @escaping (Int) -> TimeInterval = UploadRetry.delay,
          prepareOriginals: @escaping PrepareOriginals = { item, store, progress in
              try await PhotoOriginals.prepare(item, store: store, progress: progress)
          },
@@ -104,6 +108,7 @@ import Photos
         self.backgroundExecution = backgroundExecution
         self.backgroundTransport = backgroundExecution == nil ? nil : (backgroundTransport ?? .shared)
         self.reportBackgroundUpdate = reportBackgroundUpdate
+        self.retryDelay = retryDelay
         self.prepareOriginals = prepareOriginals
         self.serviceFactory = serviceFactory
         do {
@@ -221,13 +226,23 @@ import Photos
         }
     }
 
+    func setBackgroundRetryExecution(_ active: Bool) {
+        hasBackgroundRetryExecution = active
+        if active {
+            backgroundExecution?.end()
+            resumeDeferredWork()
+        } else {
+            beginBackgroundExecution()
+        }
+    }
+
     func expireContinuedExecution(for ids: Set<UUID>) -> ContinuedExpiration {
         setContinuedExecution(false)
         let batch = items.filter { ids.contains($0.id) }
         guard !batch.isEmpty, batch.count == ids.count else { return .interrupted }
         let remaining = batch.filter { $0.phase != .complete && $0.phase != .skipped }
         guard !remaining.isEmpty else { return .complete }
-        guard (!suspended || resumeWhen != nil),
+        guard (!suspended || deferredForBackgroundExecution),
               remaining.allSatisfy({ $0.confirmed && ($0.phase == .queued || $0.phase == .uploading) }) else { return .interrupted }
         // Close the system activity as a successful handoff only after the queue
         // can recover every unfinished item, including a create/sign request in flight.
@@ -248,6 +263,7 @@ import Photos
         catch {
             suspended = true
             workers.values.forEach { $0.task.cancel() }
+            updateRetryWake(at: nil)
             self.error = "无法保存任务状态，上传已暂停：\(error.localizedDescription)"
             throw error
         }
@@ -388,6 +404,7 @@ import Photos
         let item = items[index]
         items[index].phase = item.resources.isEmpty ? .selected : item.confirmed ? .queued : .ready
         items[index].message = ""
+        items[index].retry = nil
         items[index].duplicateSource = nil
         items[index].duplicateRecordCleared = nil
     }
@@ -401,8 +418,11 @@ import Photos
         pendingResumes.remove(id)
         guard let i = items.firstIndex(where: { $0.id == id }), !items[i].isTerminal else { return }
         items[i].phase = .paused
+        if items[i].retry != nil { items[i].message = "" }
+        items[i].retry = nil
         workers[id]?.task.cancel()
         do { try persist() } catch { }
+        start()
     }
 
     func pauseUploads() {
@@ -412,22 +432,28 @@ import Photos
         for i in items.indices where ids.contains(items[i].id) {
             items[i].phase = .paused
             items[i].message = ""
+            items[i].retry = nil
         }
         for id in ids { workers[id]?.task.cancel() }
         inFlightBytes.removeAll()
         uploadSpeed = UploadSpeed()
         do { try persist() } catch { }
+        start()
     }
 
     func pauseAll() {
-        resumeWhen = nil
+        deferredForBackgroundExecution = false
         pendingResumes.removeAll()
         suspended = true
         workers.values.forEach { $0.task.cancel() }
         inFlightBytes.removeAll()
         uploadSpeed = UploadSpeed()
         preparation = nil
-        for i in items.indices where items[i].phase.canPause { items[i].phase = .paused }
+        for i in items.indices where items[i].phase.canPause {
+            items[i].phase = .paused
+            items[i].retry = nil
+        }
+        updateRetryWake(at: nil)
         if store != nil { do { try persist() } catch { } }
         backgroundExecution?.end()
     }
@@ -469,6 +495,7 @@ import Photos
         pendingResumes.remove(id)
         guard let i = items.firstIndex(where: { $0.id == id }), !items[i].isTerminal || items[i].canRestoreSelection else { return }
         items[i].phase = .cancelled
+        items[i].retry = nil
         items[i].retainsCancelledSelection = nil
         items[i].message = "已取消本机任务；未完成的服务端任务按现有 7 天策略清理。"
         let worker = workers[id]?.task
@@ -477,6 +504,7 @@ import Photos
             try persist() // Persist intent before removing bytes, including when the app is killed.
             if worker == nil { try store?.removeFiles(id) }
         } catch { self.error = error.localizedDescription }
+        start()
     }
 
     func prepareForBackground() {
@@ -502,9 +530,10 @@ import Photos
     }
 
     func resumeDeferredWork() {
-        guard let resumeWhen, resumeWhen == .executionAvailable || !inBackground else { return }
-        self.resumeWhen = nil
-        suspended = false
+        if deferredForBackgroundExecution {
+            deferredForBackgroundExecution = false
+            suspended = false
+        }
         start()
     }
 
@@ -529,31 +558,31 @@ import Photos
     }
 
     private func beginBackgroundExecution() {
-        guard inBackground, running, !suspended, !hasContinuedExecution else { return }
+        guard inBackground, running, !suspended, !hasContinuedExecution, !hasBackgroundRetryExecution else { return }
         backgroundExecution?.begin { [weak self] in
-            guard let self, self.inBackground, !self.suspended, !self.hasContinuedExecution,
+            guard let self, self.inBackground, !self.suspended, !self.hasContinuedExecution, !self.hasBackgroundRetryExecution,
                   self.backgroundTransport?.hasPendingTransfers != true else { return }
-            self.deferWork(until: .executionAvailable)
+            self.deferWork()
         }
     }
 
-    private func deferWork(until opportunity: ResumeWhen) {
+    private func deferWork() {
         // The OS can suspend or terminate us immediately. Queue intent must survive
         // on disk, even if the cancelled worker never gets to run its catch block.
-        resumeWhen = opportunity
+        deferredForBackgroundExecution = true
         suspended = true
         for (id, worker) in workers {
             guard let i = items.firstIndex(where: { $0.id == id }) else { continue }
             let resumeRequested = pendingResumes.remove(id) != nil
             if [.preparing, .uploading].contains(items[i].phase) || resumeRequested {
                 items[i].phase = worker.work.waitingPhase
-                items[i].message = opportunity == .foreground ? "后台传输暂未完成，打开 App 将自动续传。" : "进度已保存，等待自动继续。"
+                items[i].message = "进度已保存，等待自动继续。"
             }
         }
         workers.values.forEach { $0.task.cancel() }
         inFlightBytes.removeAll()
         preparation = nil
-        do { try persist() } catch { resumeWhen = nil; return }
+        do { try persist() } catch { deferredForBackgroundExecution = false; return }
         let count = backgroundBatch.intersection(activeConfirmedUploadIDs).count
         if count > 0 { reportBackgroundUpdate(.waiting(count)) }
     }
@@ -561,6 +590,7 @@ import Photos
         guard !suspended, let session, session.canEdit, let ownerID = session.account?.id,
               ownerID == configuredOwnerID, let store else { return }
         let address = session.site.url.absoluteString
+        let now = Date()
         // Let another file start while the server verifies a fully transmitted file.
         // Keep one extra slot so slow confirmations do not build an unbounded backlog.
         let verifying = workers.values.contains(where: \.verifyingFinalResource)
@@ -573,7 +603,7 @@ import Photos
             guard item.site == address, item.ownerID == ownerID, workers[item.id] == nil else { continue }
             let work: Work
             switch item.phase {
-            case .queued where availableUploads > 0:
+            case .queued where availableUploads > 0 && (item.retry?.notBefore ?? now) <= now:
                 work = .upload
                 availableUploads -= 1
             case .selected where canPrepare:
@@ -585,8 +615,26 @@ import Photos
                 await run(work, at: index, session: session, store: store)
             })
         }
+        let nextRetry = items.lazy.filter {
+            $0.phase == .queued && $0.site == address && $0.ownerID == ownerID && self.workers[$0.id] == nil
+        }.compactMap { $0.retry?.notBefore }.filter { $0 > now }.min()
+        updateRetryWake(at: nextRetry)
         reportBackgroundStart()
         beginBackgroundExecution()
+    }
+
+    private func updateRetryWake(at date: Date?) {
+        guard retryWakeDate != date else { return }
+        retryWake?.cancel()
+        retryWakeDate = date
+        scheduleBackgroundRetry?(date)
+        retryWake = date.map { scheduled in
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(max(0, scheduled.timeIntervalSinceNow)))
+                guard let self, !Task.isCancelled else { return }
+                self.start()
+            }
+        }
     }
 
     private func run(_ work: Work, at index: Int, session: NativeSession, store: UploadStore) async {
@@ -627,15 +675,14 @@ import Photos
                         ? "已暂停读取原件；继续后重新准备。"
                         : "已安全暂停；继续时读取服务端分片状态。"
                 }
-            } else if work == .upload, inBackground, !hasContinuedExecution, let network = error as? URLError,
-                      [.unknown, .backgroundSessionWasDisconnected, .notConnectedToInternet, .networkConnectionLost,
-                       .timedOut, .dataNotAllowed, .cannotConnectToHost, .dnsLookupFailed].contains(network.code) {
-                // The background session has already retried. Its own completion
-                // event must not start the same failing transfer in a loop.
-                deferWork(until: .foreground)
-                return
+            } else if work == .upload, backgroundExecution != nil, UploadRetry.isTransient(error) {
+                let attempt = (items[index].retry?.attempt ?? 0) + 1
+                items[index].retry = UploadRetry(attempt: attempt, notBefore: Date().addingTimeInterval(retryDelay(attempt)))
+                items[index].phase = .queued
+                items[index].message = "网络或服务器暂时不可用，将自动重试并核对已传分片。"
             } else {
                 items[index].phase = .failed
+                items[index].retry = nil
                 // Avoid exposing signed URLs carried by network errors.
                 if error is URLError {
                     items[index].message = work == .preparation
@@ -794,6 +841,7 @@ import Photos
         // A successful server completion cannot be undone by cancelling the local UI.
         if items[index].phase != .cancelled || items[index].canRestoreSelection {
             items[index].retainsCancelledSelection = nil
+            items[index].retry = nil
             items[index].phase = items[index].duplicate ? .skipped : .complete
             if items[index].duplicate {
                 items[index].message = "相同原件已上传，本次已跳过。"
