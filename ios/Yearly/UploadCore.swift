@@ -362,6 +362,18 @@ enum PhotoResourcePolicy {
     func complete(_ task: RemoteUpload) async throws
 }
 
+enum UploadActivity: String, CaseIterable {
+    case checkingOriginal = "正在校验本机原件"
+    case creatingUpload = "正在创建上传任务"
+    case checkingParts = "正在核对已传分片"
+    case preparingPart = "正在准备文件分片"
+    case requestingPartURL = "正在获取分片上传地址"
+    case sendingPart = "正在发送分片"
+    case confirmingPart = "等待服务器确认分片"
+    case verifyingFile = "等待服务器校验原件"
+    case retrying = "等待重试"
+}
+
 @MainActor enum MultipartUploader {
     static func uploadAvatar(_ jpeg: Data, key: UUID, service: UploadService,
                              progress: (Double) -> Void) async throws -> Int {
@@ -398,6 +410,7 @@ enum PhotoResourcePolicy {
     }
 
     static func retry<T>(sleep: (UInt64) async throws -> Void = { try await Task.sleep(nanoseconds: $0) },
+                         onRetry: () -> Void = {},
                          operation: () async throws -> T) async throws -> T {
         for attempt in 0..<3 {
             try Task.checkCancellation()
@@ -410,6 +423,7 @@ enum PhotoResourcePolicy {
                         || ((http.isOSS || http.isServerPart) && [403, 409].contains(http.status))
                 } else { retryable = (error as NSError).domain == NSURLErrorDomain }
                 guard retryable && attempt < 2 else { throw error }
+                onRetry()
                 try await sleep(UInt64(1 << attempt) * 1_000_000_000)
             }
         }
@@ -417,13 +431,17 @@ enum PhotoResourcePolicy {
     }
     static func upload(_ resource: UploadResource, file: URL, service: UploadService,
                        concurrentParts: Int = 1, progress: @escaping @MainActor (Int64, Int64) -> Void = { _, _ in },
+                       activity: @escaping @MainActor (Set<UploadActivity>) -> Void = { _ in },
                        checkpoint: (Int64, Bool) throws -> Void) async throws {
         guard let task = resource.task,
               task.sha256 == resource.sha256, task.file_size == resource.size, task.file_role == resource.role,
               task.part_size > 0, task.part_size <= 64 * 1024 * 1024 else {
             throw UploadFailure(message: "服务端任务与本机原件不匹配。")
         }
-        let status = try await retry { try await service.status(task) }
+        let status = try await retry(onRetry: { activity([.retrying]) }) {
+            activity([.checkingParts])
+            return try await service.status(task)
+        }
         if status.status == "complete" { try checkpoint(resource.size, true); return }
         guard ["pending", "uploading"].contains(status.status) else { throw UploadFailure(message: "任务当前不可续传。") }
         let size = Int64(task.part_size)
@@ -439,16 +457,26 @@ enum PhotoResourcePolicy {
         }
         try checkpoint(completed, false)
         var inFlight: [Int: Int64] = [:]
+        var partActivities: [Int: UploadActivity] = [:]
+        @MainActor func updatePart(_ number: Int, _ stage: UploadActivity?) {
+            guard partActivities[number] != stage else { return }
+            partActivities[number] = stage
+            if !partActivities.isEmpty { activity(Set(partActivities.values)) }
+        }
         @MainActor func sendPart(_ number: Int) async throws -> (Int, Int64) {
             try Task.checkCancellation()
             let offset = Int64(number - 1) * size
             let length = Int(min(size, resource.size - offset))
+            updatePart(number, .preparingPart)
             let data = try await Task.detached(priority: .utility) { try FileIntegrity.block(file, offset: offset, count: length) }.value
-            try await retry {
+            try await retry(onRetry: { updatePart(number, .retrying) }) {
+                updatePart(number, .requestingPartURL)
                 let url = try await service.sign(task, number: number)
+                updatePart(number, .preparingPart)
                 try await service.put(data, to: url) { bytes in
                     let previous = inFlight[number] ?? 0
                     if let bytes, bytes > 0 && bytes < previous { return }
+                    if let bytes { updatePart(number, bytes == Int64(length) ? .confirmingPart : .sendingPart) }
                     inFlight[number] = bytes
                     progress(inFlight.values.reduce(0, +), max(0, (bytes ?? 0) - previous))
                 }
@@ -465,6 +493,7 @@ enum PhotoResourcePolicy {
             }
             while let (number, length) = try await group.next() {
                 try Task.checkCancellation()
+                updatePart(number, nil)
                 inFlight[number] = nil
                 completed += length
                 try checkpoint(completed, false)
@@ -475,7 +504,10 @@ enum PhotoResourcePolicy {
             }
         }
         try Task.checkCancellation()
-        try await retry { try await service.complete(task) }
+        try await retry(onRetry: { activity([.retrying]) }) {
+            activity([.verifyingFile])
+            try await service.complete(task)
+        }
         try checkpoint(resource.size, true)
     }
 }

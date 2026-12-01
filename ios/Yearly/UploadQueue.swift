@@ -47,6 +47,7 @@ import Photos
         let totalItems: Int
         let hasActiveUploads: Bool
         let succeeded: Bool
+        let activity: String
 
         // Local integrity checks and transfers each process the original once. Reserve
         // a final unit per item for the server's confirmation, including duplicates.
@@ -62,6 +63,7 @@ import Photos
     var running: Bool { !workers.isEmpty }
     @Published private var inFlightBytes: [UUID: Int64] = [:]
     @Published private var checkedBytes: [UUID: Int64] = [:]
+    @Published private var uploadActivities: [UUID: Set<UploadActivity>] = [:]
     private var uploadSpeed = UploadSpeed()
     var uploadRate: Double? { uploadSpeed.bytesPerSecond() }
     @Published private(set) var preparation: Preparation?
@@ -188,7 +190,18 @@ import Photos
         let completed = batch.filter { $0.phase == .complete || $0.phase == .skipped }.count
         return BatchProgress(uploadedBytes: uploaded, checkedBytes: checked, totalBytes: transfers.reduce(0) { $0 + $1.size }, remainingBytes: remaining,
                              completedItems: completed, totalItems: batch.count,
-                             hasActiveUploads: !active.isEmpty, succeeded: !batch.isEmpty && completed == batch.count)
+                             hasActiveUploads: !active.isEmpty, succeeded: !batch.isEmpty && completed == batch.count,
+                             activity: uploadActivity(for: active))
+    }
+
+    func uploadActivity(for active: [UploadItem]) -> String {
+        if active.isEmpty { return "" }
+        var stages = Set<UploadActivity>()
+        for item in active where item.phase == .uploading {
+            if let current = uploadActivities[item.id] { stages.formUnion(current) }
+        }
+        if stages.isEmpty { return "排队上传" }
+        return UploadActivity.allCases.filter(stages.contains).map(\.rawValue).joined(separator: "、")
     }
 
     func bytesSent(_ item: UploadItem) -> Int64 {
@@ -590,6 +603,7 @@ import Photos
                 activeServices[id] = nil
                 inFlightBytes[id] = nil
                 checkedBytes[id] = nil
+                uploadActivities[id] = nil
                 reportBackgroundResult()
             }
             start()
@@ -693,7 +707,11 @@ import Photos
             self.uploadSpeed.record(sent)
             self.inFlightBytes[id] = inFlight
         }
+        let reportActivity: @MainActor (Set<UploadActivity>) -> Void = { stages in
+            if self.uploadActivities[id] != stages { self.uploadActivities[id] = stages }
+        }
         items[index].phase = .uploading
+        reportActivity([.checkingOriginal])
         items[index].message = "正在核对原件与上传任务…"
         var verified = items[index].resources.filter(\.complete).reduce(Int64(0)) { $0 + $1.size }
         checkedBytes[id] = verified
@@ -732,7 +750,10 @@ import Photos
             let body = try items[index].body()
             try persist() // The UUID and exact payload must survive a lost create response.
             let withPermissions = items[index].permissions != nil
-            let creation = try await MultipartUploader.retry { try await service.create(body: body, key: id, withPermissions: withPermissions) }
+            let creation = try await MultipartUploader.retry(onRetry: { reportActivity([.retrying]) }) {
+                reportActivity([.creatingUpload])
+                return try await service.create(body: body, key: id, withPermissions: withPermissions)
+            }
             if creation.duplicate != true {
                 guard creation.tasks.count == items[index].resources.count else { throw UploadFailure(message: "服务端返回的资源任务不完整。") }
                 for r in items[index].resources.indices {
@@ -753,7 +774,7 @@ import Photos
                 items[index].message = items[index].mediaType == "live_photo" ? "正在上传实况原件" : "正在上传原件"
                 let throughServer = MediaTransferRoute.preference(MediaTransferRoute.uploadKey) == .server
                 try await MultipartUploader.upload(resource, file: store.file(resource, itemID: id), service: service,
-                                                   concurrentParts: throughServer ? 2 : 1, progress: reportProgress) { bytes, complete in
+                                                   concurrentParts: throughServer ? 2 : 1, progress: reportProgress, activity: reportActivity) { bytes, complete in
                     self.items[index].resources[r].uploadedBytes = bytes
                     self.items[index].resources[r].complete = complete
                     self.inFlightBytes[id] = nil

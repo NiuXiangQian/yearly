@@ -501,6 +501,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
                      "A continued processing task must keep direct transfers and avoid duplicate alerts")
         let initial = continued.batchProgress(for: continuedIDs)
         precondition(initial.totalBytes > 0 && initial.totalItems == 2 && initial.hasActiveUploads && !initial.succeeded)
+        precondition(initial.activity == UploadActivity.sendingPart.rawValue, "concurrent files sharing a stage report it once")
         precondition(initial.remainingBytes == initial.totalBytes)
         precondition(initial.uploadedBytes == 0 && initial.checkedBytes == initial.totalBytes)
         precondition(initial.completedWork > 0 && initial.completedWork < initial.totalWork)
@@ -508,6 +509,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         try await wait("both uploads complete during continued processing") { !continued.running }
         let done = continued.batchProgress(for: continuedIDs)
         precondition(done.completedItems == 2 && done.uploadedBytes == done.totalBytes && done.succeeded && !done.hasActiveUploads)
+        precondition(done.activity.isEmpty, "finished workers leave no transfer activity")
         precondition(done.remainingBytes == 0 && continued.uploadRate == nil)
         precondition(done.completedWork == done.totalWork && continued.expireContinuedExecution(for: continuedIDs) == .complete)
 

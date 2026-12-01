@@ -178,7 +178,7 @@ final class YearlyAppDelegate: NSObject, UIApplicationDelegate {
         if progress.succeeded { return "已完成 \(progress.totalItems) 项" }
         let count = "\(progress.completedItems)/\(progress.totalItems) 项"
         if !progress.hasActiveUploads { return "上传已中断 · \(count)" }
-        if progress.remainingBytes == 0 { return "正在校验 · \(count)" }
+        if progress.remainingBytes == 0 { return "\(progress.activity) · \(count)" }
         let sent = ByteCountFormatter.string(fromByteCount: progress.uploadedBytes, countStyle: .file)
         let total = ByteCountFormatter.string(fromByteCount: progress.totalBytes, countStyle: .file)
         let remaining = ByteProgress(processed: 0, total: progress.remainingBytes)
@@ -188,7 +188,7 @@ final class YearlyAppDelegate: NSObject, UIApplicationDelegate {
         } else {
             estimate = "估算中"
         }
-        return "\(estimate) · \(count) · \(sent) / \(total)"
+        return "\(estimate) · \(progress.activity) · \(count) · \(sent) / \(total)"
     }
 }
 

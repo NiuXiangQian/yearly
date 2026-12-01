@@ -193,18 +193,21 @@ struct NativeUploadView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("已上传 \(progressLabel(progress))")
                         if active.isEmpty && blocked && !paused { Text("上传已中断，继续后显示剩余时间") }
-                        else if !active.isEmpty && active.allSatisfy({ queue.bytesSent($0) == $0.size }) {
-                            Text(blocked ? "进行中任务已传完，正在校验" : "已传完，正在校验")
-                        } else if !active.isEmpty {
+                        else if !active.isEmpty {
                             let activeProgress = ByteProgress(processed: active.reduce(0) { $0 + queue.bytesSent($1) },
                                                               total: active.reduce(0) { $0 + $1.size })
-                            let remaining = blocked ? "进行中任务预计剩余" : "预计剩余"
-                            TimelineView(.periodic(from: .now, by: 1)) { _ in
-                                if let rate = queue.uploadRate, let seconds = activeProgress.remainingTime(bytesPerSecond: rate) {
-                                    Text("\(bytesLabel(Int64(rate)))/秒 · \(remaining) \(ByteProgress.remainingTimeLabel(seconds))")
-                                        .monospacedDigit()
-                                } else {
-                                    Text("估算剩余时间…")
+                            let activity = queue.uploadActivity(for: active)
+                            if activeProgress.processed == activeProgress.total {
+                                Text(blocked ? "进行中任务已发完数据 · \(activity)" : "已发完数据 · \(activity)")
+                            } else {
+                                let remaining = blocked ? "进行中任务预计剩余" : "预计剩余"
+                                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                                    if let rate = queue.uploadRate, let seconds = activeProgress.remainingTime(bytesPerSecond: rate) {
+                                        Text("\(bytesLabel(Int64(rate)))/秒 · \(remaining) \(ByteProgress.remainingTimeLabel(seconds)) · \(activity)")
+                                            .monospacedDigit()
+                                    } else {
+                                        Text("估算剩余时间… · \(activity)")
+                                    }
                                 }
                             }
                         }

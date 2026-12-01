@@ -156,29 +156,42 @@ import UniformTypeIdentifiers
         resumed.remoteParts[1] = data.prefix(FileIntegrity.blockSize)
         // Expired signed URL and transient OSS conflict: get a new signature each time.
         resumed.putErrors = [UploadHTTPError(status: 403, isOSS: true), UploadHTTPError(status: 409, isOSS: true)]
-        try await MultipartUploader.upload(multipart, file: multi, service: resumed) { _, _ in }
+        var events: [Set<UploadActivity>] = []
+        try await MultipartUploader.upload(multipart, file: multi, service: resumed, activity: { events.append($0) }) { _, _ in }
+        expect(events.first == [.checkingParts] && events.last == [.verifyingFile], "resume checks remote parts before verifying the file")
+        expect(events.filter { $0 == [.retrying] }.count == 2, "each retry reports the backoff before requesting a fresh URL")
         expect(resumed.signed == [2, 2, 2, 3], "skip existing part and refresh expired signatures")
         expect(resumed.largestBlock == FileIntegrity.blockSize, "bounded multipart memory")
         expect(resumed.remoteParts.sorted { $0.key < $1.key }.reduce(Data()) { $0 + $1.value } == data, "resumed bytes exact")
         let parallel = MockUploadService()
         var activeParts = Set<Int>(), peak = 0, confirmed: Int64 = 0, pendingBytes: Int64 = 0
+        events.removeAll()
         parallel.beforeAcknowledging = { number, report in
             activeParts.insert(number)
             peak = max(peak, activeParts.count)
             defer { activeParts.remove(number) }
-            report(3)
             if number == 1 {
+                report(Int64(FileIntegrity.blockSize))
                 // Keep the first PUT outstanding until the other lane has uploaded the rest.
                 for _ in 0..<500 where parallel.remoteParts[3] == nil {
                     try await Task.sleep(nanoseconds: 2_000_000)
                 }
                 expect(parallel.remoteParts[3] != nil && !parallel.completed, "later part acknowledged before first")
+            } else {
+                for _ in 0..<500 where !events.contains(where: { $0.contains(.confirmingPart) }) {
+                    try await Task.sleep(nanoseconds: 2_000_000)
+                }
+                report(3)
             }
         }
         try await MultipartUploader.upload(multipart, file: multi, service: parallel, concurrentParts: 2, progress: { bytes, _ in
             pendingBytes = bytes
             expect(confirmed + bytes <= multipart.size, "confirmed and in-flight bytes cannot overlap")
-        }) { bytes, _ in confirmed = bytes }
+        }, activity: { events.append($0) }) { bytes, _ in confirmed = bytes }
+        expect(events.contains([.sendingPart, .confirmingPart]), "a part can be sending while another awaits its HTTP response")
+        expect(events.contains { $0.contains(.preparingPart) } && events.contains { $0.contains(.requestingPartURL) },
+               "part preparation and URL requests are observable")
+        expect(events.last == [.verifyingFile], "whole-file verification replaces part activity after all acknowledgements")
         expect(peak == 2 && pendingBytes == 0 && confirmed == multipart.size, "bounded parallel progress")
         expect(parallel.completed && parallel.remoteParts.count == 3, "all parts verified before completion")
         let configured = MockUploadService()
