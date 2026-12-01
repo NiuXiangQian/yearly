@@ -992,7 +992,7 @@ private fun AISearchSheet(model: AppModel, close: () -> Unit, locate: (Memory) -
                         catch (e: Exception) { error = e.message ?: "搜索失败，请重试" }
                         finally { progressTask.cancel(); busy = false }
                     }
-                }, enabled = !busy && !paging && query.isNotBlank() && status?.optBoolean("enabled") == true && (status?.optInt("indexed") ?: 0) > 0,
+                }, enabled = !busy && !paging && query.isNotBlank() && status?.optBoolean("enabled") == true && (status?.optInt("total") ?: 0) > 0,
                     modifier = Modifier.fillMaxWidth()) {
                     if (busy) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                     Text(if (busy) "正在寻找…" else "查找回忆")
@@ -1012,7 +1012,7 @@ private fun AISearchSheet(model: AppModel, close: () -> Unit, locate: (Memory) -
                 Text(if (current == null) "正在读取搜索状态…" else if (!current.optBoolean("enabled")) "智能搜索尚未启用，请管理员配置 OpenAI API Key 并建立索引"
                     else "已分析 ${current.optInt("indexed")} / ${current.optInt("total")} 项影像", style = MaterialTheme.typography.bodySmall)
                 TextButton({ reload++ }, enabled = !busy) { Text("刷新状态") }
-                Text("仅搜索已分析的影像。视频按抽样画面匹配，可能遗漏短暂片段；Live Photo 按静态照片匹配。", style = MaterialTheme.typography.bodySmall)
+                Text("输入完整批次名可直接查找影像。画面搜索仅匹配已分析的影像，视频和实况照片中的短暂动作可能遗漏。", style = MaterialTheme.typography.bodySmall)
                 if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
             }
             val currentPage = results

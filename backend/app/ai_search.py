@@ -677,11 +677,17 @@ def result_page(db, user, search_id, results, page):
     ids = results.ids
     items = []
     if ids:
-        indexed = search_scope(user, results.scope).join(MediaSearchIndex).where(MediaSearchIndex.status == "ready")
-        indexed = apply_plan(indexed, results.plan)
-        ranked_scope = apply_scene_conditions(db, indexed.where(Media.id.in_(ids)), results.plan.conditions)
-        if results.plan.location or results.plan.camera_location:
-            eligible = set(location_results(db, ranked_scope, results.plan.location, results.plan.camera_location,
+        plan = results.plan
+        scope = search_scope(user, results.scope)
+        ready = (MediaSearchIndex.media_id == Media.id) & (MediaSearchIndex.status == "ready")
+        if plan is None:
+            scope = scope.where(Media.batch_name == results.scope.query).outerjoin(MediaSearchIndex, ready)
+            ranked_scope = scope.where(Media.id.in_(ids))
+        else:
+            scope = apply_plan(scope.join(MediaSearchIndex, ready), plan)
+            ranked_scope = apply_scene_conditions(db, scope.where(Media.id.in_(ids)), plan.conditions)
+        if plan and (plan.location or plan.camera_location):
+            eligible = set(location_results(db, ranked_scope, plan.location, plan.camera_location,
                                             results.landmark_matches)[0])
         else:
             eligible = set(db.scalars(ranked_scope.with_only_columns(Media.id)))
@@ -692,11 +698,15 @@ def result_page(db, user, search_id, results, page):
         page = min(page, max(1, (len(ids) + PAGE_SIZE - 1) // PAGE_SIZE))
         start = (page - 1) * PAGE_SIZE
         page_ids = ids[start:start + PAGE_SIZE]
-        rows = db.execute(indexed.with_only_columns(Media, MediaSearchIndex).options(load_only(
+        rows = db.execute(scope.with_only_columns(Media, MediaSearchIndex).options(load_only(
             MediaSearchIndex.media_id, MediaSearchIndex.description, MediaSearchIndex.frame_seconds,
         )).where(Media.id.in_(page_ids)))
-        by_id = {media.id: dict(**media_data(media), search_description=search_context(media, index)[0],
-                                 search_frame_seconds=index.frame_seconds) for media, index in rows}
+        by_id = {}
+        for media, index in rows:
+            item = media_data(media)
+            item["search_description"] = search_context(media, index)[0] if index else "批次：" + media.batch_name
+            item["search_frame_seconds"] = index.frame_seconds if index else []
+            by_id[media.id] = item
         items = [by_id[mid] for mid in page_ids if mid in by_id]
     return dict(items=items, total=len(ids), page=page if ids else 1, page_size=PAGE_SIZE, search_id=search_id)
 
@@ -846,6 +856,13 @@ def first_search(data, db, user):
         filters = results.plan.model_dump(mode="json", include={"scene", "start", "end", "profile_ids", "media_type"}) if results.plan else None
         return dict(**response, indexed=count, filters=filters)
 
+    # Recognize a visible batch even when the selected filters exclude all of its media.
+    batch_name_matches = Media.batch_name == data.query
+    if db.scalar(indexed_query(user).with_only_columns(Media.id).where(batch_name_matches).limit(1)) is not None:
+        yield ServerSentEvent(event="stage", data={"stage": "matching"})
+        batch_ids = (query.with_only_columns(Media.id).where(batch_name_matches)
+                     .order_by(timeline_time().desc(), Media.id.desc()))
+        return finish(SearchResults(data, None, list(db.scalars(batch_ids))))
     if not count:
         return finish(SearchResults(data, None, []))
     plan = plan_search(db, query, data.query)

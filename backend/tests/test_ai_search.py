@@ -327,6 +327,60 @@ def test_small_scope_uses_vector_recall_and_streams_progress(context, provider):
     assert events[-1][1]["item_ids"] == [mid]
 
 
+def test_exact_batch_name_takes_precedence_over_a_person_in_its_name(context, provider):
+    name = "妈妈的行李"
+    mom = child(context, "妈妈")["id"]
+    other = upload(context, [mom], batch_name=name + "花絮")["media_id"]
+    photo = upload(context, batch_name=name)["media_id"]
+    video = upload(context, [mom], batch_name=name, files=[file_payload(name="clip.mov")], media_type="video")["media_id"]
+    add_index(context, other)
+    add_index(context, photo, "桌上的小包", vector(-1))
+    sync_vectors(context)
+
+    def search(**scope):
+        return complete_search(context.client.post("/api/ai-search", json={"query": name, **scope}))
+
+    result = search()
+    assert result["total"] == 2 and result["filters"] is None
+    assert [item["id"] for item in result["items"]] == [video, photo]
+    assert result["items"][0]["search_description"] == "批次：" + name
+    assert result["items"][0]["search_frame_seconds"] == []
+    assert result["items"][1]["search_description"].startswith("画面：桌上的小包")
+    assert [item["id"] for item in search(child_ids=[mom], media_type="video")["items"]] == [video]
+    assert search(start="2030-01-01T00:00:00")["total"] == 0
+    assert provider == []
+
+    with context.db() as db:
+        for mid in (photo, video):
+            db.get(Media, mid).share_allowed = False
+        db.commit()
+    act(context, "viewer")
+    assert [item["id"] for item in search()["items"]] == [other]
+
+
+def test_batch_search_before_indexing_rechecks_membership_and_visibility_on_pages(context, provider, monkeypatch):
+    monkeypatch.setattr(ai, "PAGE_SIZE", 2)
+    name = "春游"
+    ids = [upload(context, batch_name=name)["media_id"] for _ in range(4)]
+    with context.db() as db:
+        db.get(Media, ids[1]).share_allowed = False
+        db.commit()
+    act(context, "viewer")
+    first = complete_search(context.client.post("/api/ai-search", json={"query": name}))
+    assert (first["indexed"], first["total"]) == (0, 3)
+    assert [item["id"] for item in first["items"]] == [ids[3], ids[2]]
+    path = "/api/ai-search/results/" + first["search_id"]
+    assert [item["id"] for item in context.client.get(path, params={"page": 2}).json()["items"]] == [ids[0]]
+    with context.db() as db:
+        db.get(Media, ids[0]).batch_name = "另一个批次"
+        db.get(Media, ids[3]).share_allowed = False
+        db.commit()
+    refreshed = context.client.get(path, params={"page": 2}).json()
+    assert (refreshed["page"], refreshed["total"]) == (1, 1)
+    assert [item["id"] for item in refreshed["items"]] == [ids[2]]
+    assert provider == []
+
+
 @pytest.mark.parametrize("anchor_score", [0.62, 0.45])
 def test_supplemental_recall_requires_a_strong_match_and_scene_evidence(context, provider, vector_index, monkeypatch, anchor_score):
     def planned(db, system, content, schema):

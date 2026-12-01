@@ -54,10 +54,17 @@ it("retains input and shows a recoverable failure instead of stale results",asyn
   form.dispatchEvent(new Event("submit",{cancelable:true}));
   await vi.waitFor(()=>expect(host.textContent).toContain("没有找到相关影像"));
 });
-it("does not call the provider while no images have been analyzed",async()=>{
-  const {host,button,form}=await mount(true,0);
-  expect(button.disabled).toBe(true);expect(host.textContent).toContain("等待后台建立索引");
-  form.dispatchEvent(new Event("submit",{cancelable:true}));expect(searchMemories).not.toHaveBeenCalled();
+it("can find a batch before any images have been analyzed", async () => {
+  const { host, button, input, form } = await mount(true, 0);
+  vi.mocked(searchMemories).mockResolvedValue({search_id: "batch", page: 1, page_size: 20, total: 1,
+    items: [{id: 42, title: "出发前", search_description: "批次：周末出游"}]});
+  input.value = "周末出游";
+  input.dispatchEvent(new Event("input", {bubbles: true}));
+  await nextTick();
+  expect(button.disabled).toBe(false);
+  form.dispatchEvent(new Event("submit", {cancelable: true}));
+  await vi.waitFor(() => expect(host.querySelector(".test-media")?.textContent).toBe("出发前"));
+  expect(vi.mocked(searchMemories).mock.lastCall?.[0].query).toBe("周末出游");
 });
 
 it("shows a streamed result while the request is pending and retains it on interruption",async()=>{

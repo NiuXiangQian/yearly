@@ -35,7 +35,7 @@ async function loadStatus() {
   catch (e) { error.value = (e as Error).message; }
 }
 async function search() {
-  if (composing.value || busy.value || paging.value || !query.value.trim() || !status.value?.enabled || !status.value.indexed) return;
+  if (composing.value || busy.value || paging.value || !query.value.trim() || !status.value?.enabled || !status.value.total) return;
   busy.value = true; error.value = ""; results.value = undefined; streamed.value = [];
   const controller = new AbortController(); activeSearch = controller;
   stage.value = "waiting"; elapsed.value = 0;
@@ -68,7 +68,7 @@ onMounted(loadStatus);
     <form class="ai-search-form" @submit.prevent="search">
       <input v-model="query" :aria-label="t('描述想找的回忆')" :placeholder="t('例如：去年夏天在海边玩沙子')" maxlength="200" :disabled="busy"
         @compositionstart="composing = true" @compositionend="composing = false" @keydown.enter="($event.isComposing || composing) && $event.preventDefault()" />
-      <button class="button primary" type="submit" :disabled="busy || paging || !query.trim() || !status?.enabled || !status?.indexed"><Search :size="16" />{{ t(busy ? "正在寻找…" : "查找") }}</button>
+      <button class="button primary" type="submit" :disabled="busy || paging || !query.trim() || !status?.enabled || !status?.total"><Search :size="16" />{{ t(busy ? "正在寻找…" : "查找") }}</button>
     </form>
     <div class="ai-search-note" aria-live="polite">
       <template v-if="status && !status.enabled">{{ t("智能搜索尚未启用，请管理员配置 OpenAI API Key 并建立索引") }}</template>
@@ -76,8 +76,7 @@ onMounted(loadStatus);
       <template v-else>{{ t("正在读取搜索状态…") }}</template>
       <button class="text-button" :disabled="busy" @click="loadStatus">{{ t("刷新状态") }}</button>
     </div>
-    <p v-if="status?.enabled && !status.indexed" class="ai-search-note">{{ t("正在等待后台建立索引，完成后即可搜索。") }}</p>
-    <p class="ai-search-note">{{ t("仅搜索已分析的影像。视频按抽样画面匹配，可能遗漏短暂片段；Live Photo 按静态照片匹配。") }}</p>
+    <p class="ai-search-note">{{ t("输入完整批次名可直接查找影像。画面搜索仅匹配已分析的影像，视频和实况照片中的短暂动作可能遗漏。") }}</p>
     <p v-if="error" role="alert" class="ai-search-error">{{ error }}</p>
     <p v-if="interpreted?.start || interpreted?.end" class="ai-search-note">{{ t("识别到的归档日期") }}：{{ interpreted?.start || '…' }} — {{ interpreted?.end || '…' }}{{ t("（含起止日）") }}</p>
     <p v-if="busy" role="status">{{ t(stageLabels[stage]) }} · {{ t("已等待") }} {{ elapsed }} {{ t("秒") }}</p>

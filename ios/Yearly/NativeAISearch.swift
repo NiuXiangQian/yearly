@@ -199,7 +199,7 @@ struct NativeAISearch: View {
             if let status, !status.enabled || status.indexed == 0 {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(status.enabled ? "影像正在准备中" : "智能搜索尚未开启").font(.headline)
-                    Text(status.enabled ? "已分析的影像会陆续加入搜索。" : "请联系家庭管理员开启智能搜索。")
+                    Text(status.enabled ? "可以先搜完整批次名，画面搜索会随分析进度开放。" : "请联系家庭管理员开启智能搜索。")
                         .font(.subheadline).foregroundStyle(NativeTheme.secondaryText)
                     Button("重新检查") { statusRefresh += 1 }.buttonStyle(NativeActionStyle(compact: true))
                 }
