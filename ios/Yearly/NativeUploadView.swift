@@ -8,14 +8,12 @@ struct NativeUploadView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private var site: SiteOrigin { session.site }
     let profileRevision: Int
     @Binding var requestedDay: Date?
     let onTimeline: (Destination) -> Void
     @State private var account: UploadAccount?
     @State private var profiles: [UploadProfile] = []
     @State private var children: Set<Int> = []
-    @State private var batchName = ""
     @State private var useArchiveDate = false
     @State private var archiveDate = Date()
     @State private var permissions = UploadPermissions()
@@ -41,6 +39,7 @@ struct NativeUploadView: View {
         let names = profiles.filter { children.contains($0.id) }.map(\.displayName)
         return names.isEmpty ? "暂不关联" : names.joined(separator: "、")
     }
+    private var batchName: String { queue.batchNameDraft }
     private var batchNameError: String? {
         batchName.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.count > 255
             ? "批次名称最多 255 个字符，请缩短后上传。" : nil
@@ -52,9 +51,9 @@ struct NativeUploadView: View {
             details.insert("归档到 \(archiveDate.formatted(.dateTime.year().month().day()))", at: 0)
         }
         let title = batchName.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !title.isEmpty { details.append(title) }
         if !permissions.linkSharingAllowed { details.insert("禁止分享", at: 0) }
         if permissions.adminsOnly { details.insert("仅管理员可见", at: 0) }
+        if !title.isEmpty { details.insert(title, at: 0) }
         return details.joined(separator: " · ")
     }
     private var items: [UploadItem] { queue.items(for: session) }
@@ -175,8 +174,9 @@ struct NativeUploadView: View {
         let paused = !canPause && canResume
         let hasProgress = uploadSize > 0 && batchResult == nil
         if canPause || canResume || hasProgress {
-            let active = uploadItems.filter { $0.phase == .queued || $0.phase == .uploading }
-            let blocked = uploadItems.contains { [.paused, .failed].contains($0.phase) }
+            let group = uploadItems
+            let active = group.filter { $0.phase == .queued || $0.phase == .uploading }
+            let blocked = group.contains { [.paused, .failed].contains($0.phase) }
             let progress = ByteProgress(processed: sentBytes, total: uploadSize)
             let fraction = progress.fraction ?? 0
             let title = paused ? "上传已暂停" : "上传进度"
@@ -184,6 +184,9 @@ struct NativeUploadView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(hasProgress ? "\(title) · \(percent)" : title)
                     .font(.subheadline.weight(.semibold))
+                if let name = UploadItem.commonBatchName(in: pending.filter(\.confirmed)) {
+                    Text("批次：\(name)").font(.subheadline)
+                }
                 if hasProgress {
                     ProgressView(value: fraction)
                         .accessibilityLabel("上传进度")
@@ -461,7 +464,7 @@ struct NativeUploadView: View {
         NavigationStack {
             Form {
                 Section {
-                    NativeBatchNameField(session: session, name: $batchName, error: batchNameError)
+                    NativeBatchNameField(session: session, name: $queue.batchNameDraft, error: batchNameError)
                     Toggle("设置本批归档日期", isOn: $useArchiveDate)
                     if useArchiveDate {
                         DatePicker("归档日期", selection: $archiveDate, displayedComponents: .date)
@@ -602,6 +605,9 @@ struct NativeUploadView: View {
     @ViewBuilder private func taskDetails(_ item: UploadItem, progress: ByteProgress?) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(item.name).font(.subheadline.weight(.semibold))
+            if (item.confirmed || item.requestStarted) && !item.hasDuplicateResult && !item.batchName.isEmpty {
+                Text("批次：\(item.batchName)").font(.caption)
+            }
             if let indicator = item.mediaTypeIndicator {
                 Label(indicator.title, systemImage: indicator.symbol).font(.caption)
             }
@@ -830,7 +836,7 @@ struct NativeUploadView: View {
     private func selectPeople(_ ids: Set<Int>) {
         guard let account, account.id == session.account?.id else { return }
         children = ids.intersection(Set(profiles.map(\.id)))
-        UploadProfilePreferences(site: site, ownerID: account.id).save(children)
+        UploadPreferences(site: session.site, ownerID: account.id).saveProfiles(children)
     }
     private func loadAccount() async {
         guard !loadingAccount, let expectedOwner = session.account?.id else { return }
@@ -846,8 +852,8 @@ struct NativeUploadView: View {
                 account = nil
                 throw UploadFailure(message: "当前账号没有上传权限，请重新登录。")
             }
-            let remembered = UploadProfilePreferences(site: site, ownerID: current.id)
-                .restore(validIDs: Set(loaded.map(\.id)))
+            let remembered = UploadPreferences(site: session.site, ownerID: current.id)
+                .restoreProfiles(validIDs: Set(loaded.map(\.id)))
             account = current; profiles = loaded; children = remembered
             loadedProfileRevision = profileRevision; message = ""
         } catch {

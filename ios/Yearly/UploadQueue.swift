@@ -55,6 +55,9 @@ import Photos
     }
 
     @Published private(set) var items: [UploadItem] = []
+    @Published var batchNameDraft = "" {
+        didSet { preferences?.batchNameDraft = batchNameDraft }
+    }
     @Published var error = ""
     var running: Bool { !workers.isEmpty }
     @Published private(set) var transfer: Transfer?
@@ -74,6 +77,7 @@ import Photos
     private var site: SiteOrigin?
     private weak var session: NativeSession?
     private var configuredOwnerID: Int?
+    private var preferences: UploadPreferences?
 
     private weak var activeService: UploadAPI?
     private var inBackground = false
@@ -120,6 +124,12 @@ import Photos
         configuredOwnerID = ownerID
         self.site = session.site
         self.session = session
+        if changed {
+            preferences = ownerID.map { UploadPreferences(site: session.site, ownerID: $0) }
+            batchNameDraft = preferences?.batchNameDraft ?? UploadItem.commonBatchName(in:
+                items(for: session).filter { !$0.isTerminal && ($0.confirmed || $0.requestStarted) }
+            ) ?? ""
+        }
         if changed, backgroundExecution != nil, session.canEdit, let ownerID,
            Work.allCases.contains(where: { firstItem(for: $0, site: session.site, ownerID: ownerID) != nil }) {
             uploadGroup.formUnion(activeConfirmedUploadIDs)

@@ -44,7 +44,7 @@ verify() {
   "$BUILD_ROOT/map-projection-tests"
   swiftc -typecheck "$IOS_ROOT/Yearly/UploadCore.swift" "$IOS_ROOT/Yearly/SiteOrigin.swift" \
     "$IOS_ROOT/Yearly/UploadAPI.swift" "$IOS_ROOT/Yearly/OriginalMetadata.swift" \
-    "$IOS_ROOT/Yearly/PhotoOriginals.swift" "$IOS_ROOT/Yearly/UploadQueue.swift" "$IOS_ROOT/Yearly/NativeSession.swift" "$IOS_ROOT/Yearly/SharedPhotoImport.swift"
+    "$IOS_ROOT/Yearly/PhotoOriginals.swift" "$IOS_ROOT/Yearly/UploadQueue.swift" "$IOS_ROOT/Yearly/UploadPreferences.swift" "$IOS_ROOT/Yearly/NativeSession.swift" "$IOS_ROOT/Yearly/SharedPhotoImport.swift"
   swiftc -O "$IOS_ROOT/Yearly/UploadCore.swift" "$IOS_ROOT/Yearly/OriginalMetadata.swift" \
     "$IOS_ROOT/Tests/UploadTests.swift" -o "$BUILD_ROOT/upload-tests"
   "$BUILD_ROOT/upload-tests"
@@ -53,7 +53,7 @@ verify() {
   "$BUILD_ROOT/upload-api-tests"
   swiftc "$IOS_ROOT/Yearly/UploadCore.swift" "$IOS_ROOT/Yearly/SiteOrigin.swift" \
     "$IOS_ROOT/Yearly/UploadAPI.swift" "$IOS_ROOT/Yearly/NativeSession.swift" \
-    "$IOS_ROOT/Yearly/UploadQueue.swift" "$IOS_ROOT/Yearly/PhotoOriginals.swift" \
+    "$IOS_ROOT/Yearly/UploadQueue.swift" "$IOS_ROOT/Yearly/UploadPreferences.swift" "$IOS_ROOT/Yearly/PhotoOriginals.swift" \
     "$IOS_ROOT/Yearly/OriginalMetadata.swift" "$IOS_ROOT/Yearly/SharedPhotoImport.swift" \
     "$IOS_ROOT/Tests/BackgroundUploadTests.swift" -o "$BUILD_ROOT/background-upload-tests"
   "$BUILD_ROOT/background-upload-tests"

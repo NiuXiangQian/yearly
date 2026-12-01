@@ -253,6 +253,7 @@ import UniformTypeIdentifiers
         live.requestStarted = true
         live.childIDs = [1, 2, 3]
         live.archiveDate = "2024-01-02"
+        live.batchName = "相册 · 冬游"
         let defaultPayload = try JSONSerialization.jsonObject(with: live.body()) as! [String: Any]
         expect(defaultPayload["share_allowed"] == nil && defaultPayload["link_share_allowed"] == nil, "existing queued uploads keep their request body")
         live.permissions = UploadPermissions(linkSharingAllowed: false, adminsOnly: true)
@@ -276,6 +277,14 @@ import UniformTypeIdentifiers
         expect(recovered.phase == .paused && recovered.id == live.id, "restart preserves stable create key and pauses")
         expect(recovered.resources[0].complete && !recovered.resources[1].complete, "restart preserves partial Live Photo completion")
         let payload = try JSONSerialization.jsonObject(with: recovered.body()) as! [String: Any]
+        expect(payload["batch_name"] as? String == live.batchName &&
+               UploadItem.commonBatchName(in: [live, recovered]) == live.batchName, "resume displays and submits the confirmed batch name")
+        var anotherBatch = recovered
+        anotherBatch.batchName = "另一批"
+        expect(UploadItem.commonBatchName(in: [recovered, anotherBatch]) == nil, "mixed batches have no common name")
+        anotherBatch.batchName = ""
+        expect(UploadItem.commonBatchName(in: [recovered, anotherBatch]) == nil &&
+               UploadItem.commonBatchName(in: [anotherBatch]) == nil, "an unnamed batch is never inferred from its neighbors")
         expect((payload["files"] as? [[String: Any]])?.count == 2, "one request contains both roles")
         expect(payload["child_ids"] as? [Int] == [1, 2, 3], "one association list for all people and pets")
         expect(payload["share_allowed"] as? Bool == false && payload["link_share_allowed"] as? Bool == false,

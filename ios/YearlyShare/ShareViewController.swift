@@ -182,7 +182,7 @@ struct ShareUploadView: View {
             }
             guard session.canEdit else { throw UploadFailure(message: "当前为只读账号，请在 yearly 切换到有上传权限的账号后重试。") }
             profiles = try await session.get("/children", refresh: true)
-            children = UploadProfilePreferences(site: session.site, ownerID: account.id).restore(validIDs: Set(profiles.map(\.id)))
+            children = UploadPreferences(site: session.site, ownerID: account.id).restoreProfiles(validIDs: Set(profiles.map(\.id)))
             queue.configure(session: session)
             visibleIDs.formUnion(queue.items.filter { $0.site == session.site.url.absoluteString && $0.ownerID == account.id && !$0.isTerminal }.map(\.id))
             guard !providers.isEmpty, providers.count <= 20 else {
@@ -259,7 +259,7 @@ struct ShareUploadView: View {
 
     @MainActor private func upload() {
         guard let session, let account = session.account else { return }
-        UploadProfilePreferences(site: session.site, ownerID: account.id).save(children)
+        UploadPreferences(site: session.site, ownerID: account.id).saveProfiles(children)
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.calendar = Calendar(identifier: .gregorian)

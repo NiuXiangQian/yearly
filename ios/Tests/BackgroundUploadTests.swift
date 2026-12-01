@@ -198,6 +198,28 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
             return result
         }
 
+        let preferences = UploadPreferences(site: site, ownerID: 1)
+        let previousDraft = preferences.batchNameDraft
+        defer { preferences.batchNameDraft = previousDraft }
+        preferences.batchNameDraft = nil
+        let confirmed = UploadItem(assetIdentifier: "one", site: site.url.absoluteString, ownerID: 1,
+                                   name: "one.jpg", mediaType: "photo", phase: .paused, batchName: "冬游", confirmed: true)
+        let awaitingConfirmation = UploadItem(assetIdentifier: "two", site: site.url.absoluteString, ownerID: 1,
+                                              name: "two.jpg", mediaType: "photo", phase: .ready)
+        let draftQueue = try queue("batch-name", count: 0, preparations: [confirmed, awaitingConfirmation])
+        precondition(draftQueue.batchNameDraft == "冬游")
+        draftQueue.batchNameDraft = "海边"
+        let draftStore = try UploadStore(directory: root.appendingPathComponent("batch-name"))
+        func reopenDraft() -> UploadQueue {
+            let queue = UploadQueue(store: draftStore)
+            queue.configure(session: session)
+            return queue
+        }
+        let reopenedDraft = reopenDraft()
+        precondition(reopenedDraft.batchNameDraft == "海边" && reopenedDraft.items[0].batchName == "冬游")
+        reopenedDraft.batchNameDraft = ""
+        precondition(reopenDraft().batchNameDraft == "")
+
         BackgroundHTTP.reset(hold: "/upload-parts/")
         let lease = ExecutionLease()
         var updates: [UploadQueue.BackgroundUpdate] = []

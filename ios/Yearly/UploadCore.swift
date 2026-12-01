@@ -123,6 +123,11 @@ struct UploadItem: Codable, Identifiable {
     var hasVisibleDuplicateRecord: Bool { hasDuplicateResult && duplicateRecordCleared != true }
     var archivedMediaID: Int? { phase == .complete || phase == .skipped ? mediaID : nil }
     var size: Int64 { resources.reduce(0) { $0 + $1.size } }
+    static func commonBatchName(in items: [UploadItem]) -> String? {
+        guard let name = items.first?.batchName, !name.isEmpty,
+              items.allSatisfy({ $0.batchName == name }) else { return nil }
+        return name
+    }
     var uploadedBytes: Int64 {
         if phase == .complete { return size }
         return resources.reduce(0) { $0 + ($1.complete ? $1.size : $1.uploadedBytes) }
