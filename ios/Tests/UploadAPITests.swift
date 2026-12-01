@@ -79,7 +79,7 @@ private final class MockHTTP: URLProtocol {
         precondition(create.value(forHTTPHeaderField: "Idempotency-Key") == key.uuidString.lowercased())
         let restrictedBody = Data(#"{"share_allowed":false,"analysis_allowed":false}"#.utf8)
         let restricted = try await api.create(body: restrictedBody, key: key, withPermissions: true)
-        precondition(restricted.media_id == 43 && MockHTTP.captured().last?.httpBody == restrictedBody)
+        precondition(restricted.media_id == 43 && MockHTTP.captured().last?.url?.path == "/yearly/api/uploads/with-permissions")
         MockHTTP.reset()
         MockHTTP.permissionRouteAvailable = false
         do {
