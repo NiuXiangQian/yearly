@@ -8,6 +8,7 @@ import MediaCard from "../components/MediaCard.vue";
 import MediaViewer from "../components/MediaViewer.vue";
 import MotionDialog from "../components/MotionDialog.vue";
 import OrganizationReview from "../components/OrganizationReview.vue";
+import PetReviewConsole from "../components/PetReviewConsole.vue";
 import FaceConsole from "./FaceConsole.vue";
 import type { ReviewMedia } from "../lib/memory-review";
 
@@ -44,6 +45,10 @@ function previous() { before.value = history.value.pop() ?? null;void load(); }
 function show(item: Item, representative = false) {
   previewing.value = item.media;
   seconds.value = representative && item.quality ? item.quality.seconds[item.quality.representative] ?? undefined : undefined;
+}
+function showPetSource(media: ReviewMedia, frameSeconds?: number) {
+  previewing.value = media;
+  seconds.value = frameSeconds;
 }
 async function save(action: "add" | "done" | "ignore") {
   if (busy.value || !selected.value.length) return;
@@ -82,9 +87,16 @@ void load();
 
 <template>
   <div class="curation-console">
-    <PageHeading :title="t(tab === 'faces' ? '人脸审核' : '相册整理')" :description="tab === 'faces' ? undefined : t('按影像整理，一次选择，批量归档。已有的人物与宠物关联会直接用于相册。')" />
-    <nav class="tabs" :aria-label="t('相册整理')"><button class="button" :class="{ pressed: tab === 'media' }" :aria-pressed="tab === 'media'" @click="tab = 'media'">{{ t("影像归档") }}</button><button class="button" :class="{ pressed: tab === 'faces' }" :aria-pressed="tab === 'faces'" @click="tab = 'faces'">{{ t("人脸审核") }}</button><button class="button" :class="{ pressed: tab === 'tags' }" :aria-pressed="tab === 'tags'" @click="tab = 'tags'">{{ t("标签与处理记录") }}</button></nav>
+    <PageHeading :title="t(tab === 'faces' ? '人脸审核' : tab === 'pets' ? '宠物审核' : '相册整理')"
+      :description="tab === 'faces' ? undefined : tab === 'pets' ? t('识别审核目前支持狗狗。') : t('按影像整理，一次选择，批量归档。已有的人物与宠物关联会直接用于相册。')" />
+    <nav class="tabs" :aria-label="t('相册整理')">
+      <button class="button" :class="{ pressed: tab === 'media' }" :aria-pressed="tab === 'media'" @click="tab = 'media'">{{ t("影像归档") }}</button>
+      <button class="button" :class="{ pressed: tab === 'faces' }" :aria-pressed="tab === 'faces'" @click="tab = 'faces'">{{ t("人脸审核") }}</button>
+      <button class="button" :class="{ pressed: tab === 'pets' }" :aria-pressed="tab === 'pets'" @click="tab = 'pets'">{{ t("宠物审核") }}</button>
+      <button class="button" :class="{ pressed: tab === 'tags' }" :aria-pressed="tab === 'tags'" @click="tab = 'tags'">{{ t("标签与处理记录") }}</button>
+    </nav>
     <FaceConsole v-if="tab === 'faces'" />
+    <PetReviewConsole v-else-if="tab === 'pets'" @choose="showPetSource" />
     <OrganizationReview v-else-if="tab === 'tags'" />
     <template v-else>
       <p v-if="queue" class="summary">{{ t("{n} 份影像尚未归档", { n: queue.unfiled_media }) }} · {{ t("当前筛选共 {n} 组", { n: queue.group_count }) }}</p>

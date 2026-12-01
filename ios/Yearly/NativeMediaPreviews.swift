@@ -183,7 +183,7 @@ struct NativeFamilyAvatar: View {
             ?? media.files?.first(where: { $0.file_role == "original" }) else {
             throw UploadFailure(message: "头像暂时无法查看。")
         }
-        let resource: NativeMediaResource = try await session.get("/media/\(mediaID)/files/\(file.id)/url?purpose=\(purpose)")
+        let resource = try await session.previewResource(mediaID: mediaID, fileID: file.id, purpose: purpose)
         guard let raw = resource.url, let url = AppConfiguration.httpsURL(raw) else {
             throw UploadFailure(message: "头像预览暂时不可用。")
         }

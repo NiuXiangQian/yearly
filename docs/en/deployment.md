@@ -102,6 +102,8 @@ journalctl -u yearly-previews.service
 
 ## 6. Configure Nginx
 
+iOS server transfers use `MEDIA_TRANSFER_DIRECTORY`. The systemd units share `/var/lib/yearly-media`. For Docker, mount the same persistent read/write volume into the API, preview worker, and cleanup job. Set `MEDIA_TRANSFER_DIRECTORY` to the mount path inside the containers. `PREVIEW_CACHE_MAX_BYTES` defaults to 8 GiB. The cache evicts the least recently accessed preview copies to make room. Keep the dedicated `/api/upload-parts/` route with its 64 MiB body limit. Metadata endpoints keep the 2 MiB limit.
+
 Merge `deploy/nginx.conf` into the existing Nginx `http {}` context. Replace the site domain, certificates, static root, and OSS / custom domains in the CSP. `log_format` and `limit_req_zone` belong at the `http` level, not inside a `server` block.
 
 ```bash
@@ -110,7 +112,7 @@ sudo systemctl reload nginx
 curl --fail https://yearly.example.com/api/health
 ```
 
-Issue and renew certificates using your existing ACME workflow. Enable HTTPS before opening access to family accounts. The CSP permits hash-wasm WebAssembly and Element Plus inline styles, but not third-party analytics scripts. Multipart PUT requests go directly to OSS; Nginx's 2 MiB request limit applies only to metadata API requests.
+Issue and renew certificates using your existing ACME workflow. Enable HTTPS before opening access to family accounts. The CSP permits hash-wasm WebAssembly and Element Plus inline styles, but not third-party analytics scripts. Multipart PUT requests go directly to OSS by default. Server uploads use the dedicated route above.
 
 ## 7. Release acceptance checks
 

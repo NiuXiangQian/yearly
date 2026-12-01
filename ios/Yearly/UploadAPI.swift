@@ -59,6 +59,17 @@ struct NativeMediaFile: Decodable, Identifiable {
 
 struct NativeMediaResource: Decodable { let url: String?; let status: String; let message: String? }
 
+enum MediaTransferRoute: String, CaseIterable {
+    case oss, server
+
+    static let uploadKey = "yearlyUploadRoute"
+    static let previewKey = "yearlyPreviewRoute"
+
+    static func preference(_ key: String) -> Self {
+        UserDefaults.standard.string(forKey: key).flatMap(Self.init(rawValue:)) ?? .oss
+    }
+}
+
 struct UploadProfile: Decodable, Identifiable {
     let id: Int
     let name: String
@@ -202,15 +213,23 @@ final class UploadRedirectPolicy: NSObject, URLSessionTaskDelegate {
     }
     func sign(_ task: RemoteUpload, number: Int) async throws -> URL {
         struct Signed: Decodable { let url: String }
-        let signed = try JSONDecoder().decode(Signed.self, from: await request("/uploads/\(task.id)/sign?number=\(number)", body: Data("{}".utf8)))
+        let viaServer = MediaTransferRoute.preference(MediaTransferRoute.uploadKey) == .server
+        let path = "/uploads/\(task.id)/sign?number=\(number)" + (viaServer ? "&via=server" : "")
+        let signed = try JSONDecoder().decode(Signed.self, from: await request(path, body: Data("{}".utf8)))
         guard let url = AppConfiguration.httpsURL(signed.url) else { throw UploadFailure(message: "服务端返回了不安全的上传地址。") }
+        if viaServer && !isServerPart(url) { throw UploadFailure(message: "家庭站点未返回服务器上传地址。") }
         return url
+    }
+    private func isServerPart(_ url: URL) -> Bool {
+        site.contains(url) && url.path.hasPrefix(site.basePath + "api/upload-parts/")
     }
     func put(_ data: Data, to url: URL) async throws {
         guard AppConfiguration.httpsURL(url.absoluteString) != nil else { throw UploadFailure(message: "无效上传地址。") }
+        let viaServer = isServerPart(url)
         var request = URLRequest(url: url)
         request.httpMethod = "PUT"
-        // Never send Cookie, Origin, CSRF or Authorization to OSS.
+        if viaServer { request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type") }
+        // Signed PUTs carry no session credentials.
         let stagedFile = try await backgroundTransport?.stage(data)
         var handedOff: BackgroundUploadTransport.Transfer?
         let part = UUID()
@@ -273,7 +292,8 @@ final class UploadRedirectPolicy: NSObject, URLSessionTaskDelegate {
                     continue
                 }
                 guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                    throw UploadHTTPError(status: (response as? HTTPURLResponse)?.statusCode ?? 0, isOSS: true)
+                    throw UploadHTTPError(status: (response as? HTTPURLResponse)?.statusCode ?? 0,
+                                          isOSS: !viaServer, isServerPart: viaServer)
                 }
                 onPartProgress?(partSize)
                 return
@@ -293,7 +313,7 @@ final class UploadRedirectPolicy: NSObject, URLSessionTaskDelegate {
     }
 }
 
-// Only signed OSS PUTs use this session. Authenticated API calls retain the ephemeral,
+// Only signed PUTs use this session. Authenticated API calls retain the ephemeral,
 // no-redirect session above: background sessions always follow redirects on iOS.
 // The daemon owns file-backed transfers while the app is suspended. Continuations are
 // deliberately process-local; after termination the persisted queue reconciles OSS parts.

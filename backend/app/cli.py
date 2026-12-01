@@ -119,6 +119,8 @@ def main():
             f"已验证 {count} 个对象的大小、CRC64 和 SHA-256 元数据。字节 SHA-256 审计请运行 backup。"
         )
     elif args.command == "cleanup":
+        from .media_transfer import clean_transfer_directory, discard_upload
+
         with SessionLocal() as db:
             tasks = db.scalars(
                 select(UploadTask).where(
@@ -140,10 +142,12 @@ def main():
                 file.upload_status = "expired"
                 # Completed original objects remain recoverable and are never deleted by cleanup.
                 db.get(Media, task.media_id).status = "uploading"
+                discard_upload(file)
             db.execute(delete(UserSession).where(UserSession.expires_at < now()))
             db.execute(delete(Captcha).where(Captcha.expires_at < now()))
             db.execute(delete(LoginGuard).where(LoginGuard.reset_at < now()))
             db.commit()
+        clean_transfer_directory()
         print(f"已清理 {len(tasks)} 个过期任务及过期认证记录")
 
 

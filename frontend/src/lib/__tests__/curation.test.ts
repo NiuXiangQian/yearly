@@ -58,3 +58,14 @@ it("opens the dedicated face queue from photo organization", async () => {
   button(host, "影像归档").click();
   await vi.waitFor(() => expect(host.querySelector(".media-card-test")).not.toBeNull());
 });
+
+it("opens the dog review queue from the pet review tab", async () => {
+  const host = await mount();
+  vi.mocked(api).mockResolvedValueOnce({
+    items: [], next_cursor: null, pending_pets: 0, unanalysed_media: 0,
+  });
+  button(host, "宠物审核").click();
+  await vi.waitFor(() => expect(host.textContent).toContain("当前没有待确认的狗狗"));
+  expect(api).toHaveBeenCalledWith("/pets/review?scope=pending");
+  expect(host.querySelector(".face-workbench")).toBeNull();
+});

@@ -36,6 +36,9 @@ class FakeStorage:
     def sign_part(self, file, uid, number):
         return "https://private.invalid/part"
 
+    def upload_part(self, file, uid, number, source):
+        self.uploads[uid]["parts"][number] = source.read()
+
     def parts(self, file, uid):
         return [
             SimpleNamespace(
