@@ -15,6 +15,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
@@ -309,10 +310,16 @@ class YearlyApi(private val context: Context, transport: OkHttpClient? = null) {
         memory: Memory,
         file: MediaFile,
         purpose: String = "preview",
-    ): MediaResource =
-        MediaResource.parse(
-            getObject("/media/${memory.id}/files/${file.id}/url?purpose=$purpose", true)
-        )
+        waitForReady: Boolean = false,
+    ): MediaResource {
+        val path = "/media/${memory.id}/files/${file.id}/url?purpose=$purpose"
+        var resource = MediaResource.parse(getObject(path, true))
+        while (waitForReady && resource.url == null && resource.status in listOf("pending", "processing")) {
+            delay(15_000)
+            resource = MediaResource.parse(getObject(path, true))
+        }
+        return resource
+    }
 
     private fun requireSession() {
         if (token == null || expires <= System.currentTimeMillis()) {

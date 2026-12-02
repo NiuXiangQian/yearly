@@ -136,17 +136,18 @@ def backup_objects(directory, storage):
             .where(MediaFile.upload_status == "complete")
             .execution_options(yield_per=100)
         ):
-            verify_object(file, storage.head(file))
+            provider = storage.for_key(file.oss_object_key)
+            verify_object(file, provider.head(file))
             target = directory / "objects" / str(file.id)
             if not target.exists() or hash_file(target) != file.sha256:
-                status = storage.original_status(file)
+                status = provider.original_status(file)
                 if status != "ready":
                     if status == "archived":
-                        storage.restore_original(file)
+                        provider.restore_original(file)
                     waiting_for_restore += 1
                     continue
                 temporary = target.with_suffix(".partial")
-                storage.bucket.get_object_to_file(file.oss_object_key, str(temporary))
+                provider.download_object(file.oss_object_key, temporary)
                 if (
                     temporary.stat().st_size != file.file_size
                     or hash_file(temporary) != file.sha256
@@ -205,6 +206,8 @@ def restore_manifest(path, owner_id, storage=None, object_directory=None):
             raise ValueError("请使用已迁移且无内容的新数据库恢复")
         # Upload verified objects first. A failed DB restore can retry without overwriting originals.
         if storage and object_directory:
+            from .storage import verify_object
+
             for row in rows("media_file"):
                 if row["upload_status"] != "complete":
                     continue
@@ -216,30 +219,13 @@ def restore_manifest(path, owner_id, storage=None, object_directory=None):
                 ):
                     raise ValueError(f"备份原件缺失或 SHA-256 不一致 file_id={row['id']}")
                 file = MediaFile(**row)
-                file.oss_bucket = storage.bucket.bucket_name
-                import oss2
-
-                try:
-                    from .storage import verify_object
-
-                    verify_object(file, storage.head(file))
-                except oss2.exceptions.NoSuchKey:
-                    with source.open("rb") as stream:
-                        oss2.resumable_upload(
-                            storage.bucket,
-                            file.oss_object_key,
-                            stream.name,
-                            headers={
-                                "x-oss-forbid-overwrite": "true",
-                                "Content-Type": file.mime_type,
-                                "x-oss-meta-sha256": file.sha256,
-                                "x-oss-meta-client-crc64": file.crc64,
-                            },
-                            multipart_threshold=16 * 1024**2,
-                            part_size=16 * 1024**2,
-                            num_threads=1,
-                        )
-                    verify_object(file, storage.head(file))
+                provider = storage.for_key(file.oss_object_key)
+                file.oss_bucket = provider.bucket_name
+                info = provider.head(file)
+                if info is None:
+                    provider.restore_file(file, source)
+                    info = provider.head(file)
+                verify_object(file, info)
         avatars = []
         for model in TABLES:
             if storage and object_directory and model in {DisplayPreview, VideoPreview}:
@@ -247,7 +233,7 @@ def restore_manifest(path, owner_id, storage=None, object_directory=None):
             for original in rows(model.__tablename__):
                 row = dict(original)
                 if model is MediaFile and storage and object_directory:
-                    row["oss_bucket"] = storage.bucket.bucket_name
+                    row["oss_bucket"] = storage.for_key(row["oss_object_key"]).bucket_name
                 if model is MediaFile:
                     # Eligibility belongs to the target bucket and its newly generated derivatives.
                     row["archive_tagged_at"] = None

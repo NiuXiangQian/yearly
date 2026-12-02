@@ -334,12 +334,17 @@ struct LoginCaptcha: Decodable {
     func restoreOriginal(mediaID: Int, fileID: Int) async throws {
         _ = try await send("/media/\(mediaID)/files/\(fileID)/restore", method: "POST", body: Data("{}".utf8))
     }
-    func previewResource(mediaID: Int, fileID: Int, purpose: String, inTrash: Bool = false) async throws -> NativeMediaResource {
+    func previewResource(mediaID: Int, fileID: Int, purpose: String, inTrash: Bool = false,
+                         waitForReady: Bool = false) async throws -> NativeMediaResource {
         let route = MediaTransferRoute.previewPreference
         var path = "/media/\(mediaID)/files/\(fileID)/url?purpose=\(purpose)"
         if inTrash { path += "&status=deleted" }
         path += "&via=\(route.rawValue)"
-        let resource: NativeMediaResource = try await get(path)
+        var resource: NativeMediaResource = try await get(path)
+        while waitForReady && resource.url == nil && ["pending", "processing"].contains(resource.status) {
+            try await Task.sleep(for: .seconds(15))
+            resource = try await get(path)
+        }
         if route == .server, let raw = resource.url {
             guard let url = AppConfiguration.httpsURL(raw), site.contains(url),
                   url.path == site.basePath + "api/cached-preview" else {

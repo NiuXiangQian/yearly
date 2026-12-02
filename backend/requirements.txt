@@ -5,6 +5,7 @@ PyMySQL==1.1.1
 pydantic-settings==2.9.1
 alembic==1.16.1
 oss2==2.19.1
+cos-python-sdk-v5==1.9.46
 argon2-cffi==23.1.0
 Pillow==13.0.0
 pillow-heif==1.8.1

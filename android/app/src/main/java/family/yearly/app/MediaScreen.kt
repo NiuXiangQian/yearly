@@ -44,6 +44,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -357,8 +358,14 @@ fun MediaCanvas(api: YearlyApi, memory: Memory, active: Boolean) {
             return@LaunchedEffect
         }
         try {
-            memory.primary?.let { preview = api.resource(memory, it) }
+            memory.primary?.let { file ->
+                val resource = api.resource(memory, file, waitForReady = memory.type != "video")
+                preview = resource
+                if (resource.status == "failed") message = resource.message.ifBlank { "预览暂时不可用" }
+            }
             if (memory.type == "live_photo") play = true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (error: Exception) {
             message = error.message ?: "预览读取失败"
         }

@@ -78,7 +78,7 @@ def relay_part(path, database=SessionLocal, storage_factory=get_transfer_storage
         upload_id = task.oss_upload_id
         db.expunge(file)
     with path.open("rb") as source:
-        storage_factory().upload_part(file, upload_id, number, source)
+        storage_factory().for_key(file.oss_object_key).upload_part(file, upload_id, number, source)
     if file.mime_type.startswith("video/"):
         directory = upload_directory(file)
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -91,7 +91,7 @@ def relay_next():
     root = relay_root()
     if not root.is_dir():
         return False
-    # One bounded OSS sender across API processes sharing this storage volume.
+    # One bounded sender across API processes sharing this storage volume.
     with (root / ".worker.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

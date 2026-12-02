@@ -39,7 +39,7 @@ Yearly 是一个可自行部署的家庭影像档案。照片、视频、实况�
 
 - **浏览与整理。** 按天归档照片、视频、实况和日记，按月折叠，用日期轴快速跳转。同一天内可混排媒体和文件夹，批量移动并调整顺序。iOS 照片地图按拍摄坐标聚合影像，点开地点可浏览同地点照片。 [存储与地图](docs/storage-and-metadata.md)
 - **记录成长。** 为孩子、其他家人和宠物建立独立档案。一项回忆可关联多个档案，沿各自时间线浏览；孩子档案可查看拍摄时年龄与成长节点。生日可留空。 [人物与宠物](docs/pets.md)
-- **保存原片。** iPhone 可从系统相册批量选取原件，实况照片的静态图和配对 MOV 作为同一项上传。上传队列支持暂停、重试及后台续传。原件存放于私有 OSS，日常浏览使用缩略图或压缩预览。 [iOS 上传与后台传输](ios/README.md)
+- **保存原片。** iPhone 可从系统相册批量选取原件，实况照片的静态图和配对 MOV 作为同一项上传。上传队列支持暂停、重试及后台续传。原件存放于私有 OSS 或 COS，日常浏览使用缩略图或压缩预览。 [iOS 上传与后台传输](ios/README.md)
 - **限时分享。** 能按人物、归档日期或指定影像创建只读链接，有效期 1 小时至 7 天，可提前撤销。内容的分享权限会应用到已有链接，iOS 会为禁止分享的影像显示锁标记。 [分享范围与权限](docs/sharing.md)
 - **家庭管理。** 一个部署服务一个家庭，管理员创建账号并分配成员或只读权限。服务端校验编辑权限并保留修改记录，删除的影像和日记可以从回收站恢复。
 
@@ -51,7 +51,7 @@ Yearly 是一个可自行部署的家庭影像档案。照片、视频、实况�
 
 ## 快速开始
 
-本地运行需要 Python 3.12、Node.js 22.12+ 和 MySQL 5.7.8+。完整的上传和预览功能需要配置私有阿里云 OSS Bucket、访问权限和 CORS。 [MySQL 建库](docs/deployment.md#2-已有-mysql-实例创建应用库) · [OSS 配置](docs/storage-and-metadata.md#bucket-与-ram)
+本地运行需要 Python 3.12、Node.js 22.12+ 和 MySQL 5.7.8+。上传和预览功能需要配置私有对象存储，可设置从指定时间开始将新上传写入腾讯云 COS。 [MySQL 建库](docs/deployment.md#2-已有-mysql-实例创建应用库) · [OSS 与 COS 配置](docs/storage-and-metadata.md#阿里云-oss-与腾讯云-cos)
 
 1. 安装依赖并准备测试配置。
 
@@ -65,7 +65,7 @@ Yearly 是一个可自行部署的家庭影像档案。照片、视频、实况�
    chmod 600 .env.test
    ```
 
-2. 编辑 `.env.test`，填写测试 MySQL 的连接信息、`SESSION_SECRET` 和 OSS 参数。测试库名以 `_test` 结尾，使用独立的数据库账号。可在本地生成随机 Session 密钥。
+2. 编辑 `.env.test`，填写测试 MySQL 的连接信息、`SESSION_SECRET` 和对象存储参数。测试库名以 `_test` 结尾，使用独立的数据库账号。可在本地生成随机 Session 密钥。
 
    ```bash
    .venv/bin/python -c 'import secrets; print(secrets.token_urlsafe(48))'
@@ -94,7 +94,7 @@ Yearly 是一个可自行部署的家庭影像档案。照片、视频、实况�
 
 后端使用 FastAPI、SQLAlchemy、Alembic 和 MySQL，Web 使用 Vue 3 与 TypeScript，原生端使用 SwiftUI 和 Jetpack Compose。正式部署使用独立的 `.env.production` 和生产数据库。Nginx 提供 HTTPS，systemd 运行 API 和视频预览工作进程。升级前先备份，再执行数据库迁移。 [部署指南](docs/deployment.md)
 
-原始拍摄信息与手工修正分开保存，预览生成不会覆盖原件。数据库保存元数据和关联信息，完整备份还需包含 OSS 原件和清单。 [存储与元数据](docs/storage-and-metadata.md) · [备份与恢复](docs/backup-restore.md)
+原始拍摄信息与手工修正分开保存，预览生成不会覆盖原件。数据库保存元数据和关联信息，完整备份还需包含各云的原件和清单。 [存储与元数据](docs/storage-and-metadata.md) · [备份与恢复](docs/backup-restore.md)
 
 日常验证可运行以下命令。完整前后端测试使用独立的测试 MySQL。
 

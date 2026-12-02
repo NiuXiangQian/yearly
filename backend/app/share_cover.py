@@ -1,12 +1,12 @@
 from io import BytesIO
 from math import ceil, sqrt
 
-import oss2
 from fastapi import HTTPException
 from PIL import Image, ImageColor, ImageDraw, ImageOps
 from sqlalchemy import and_, or_, select
 
 from .models import Child, DisplayPreview, Media, MediaChild, MediaFile, TimelineFolder
+from .storage import STORAGE_ERRORS
 from .visibility import sharing_visibility
 
 
@@ -60,7 +60,7 @@ def group_cover(db, storage, profiles, *, show_placeholders=False):
                         portrait.thumbnail((360, 360), Image.Resampling.LANCZOS)
                         images.append(portrait)
                         continue
-            except (HTTPException, oss2.exceptions.OssError, OSError, Image.DecompressionBombError):
+            except (HTTPException, *STORAGE_ERRORS, OSError, Image.DecompressionBombError):
                 pass
         if show_placeholders:
             images.append(profile_placeholder(profile.theme_color))

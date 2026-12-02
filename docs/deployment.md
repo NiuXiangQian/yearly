@@ -58,9 +58,11 @@ export PYTHONPATH="$PWD/backend"
 
 也可手动导入 `deploy/schema-mysql57.sql`，之后执行 `alembic -c backend/alembic.ini stamp 0013`。然后运行 `./scripts/manage.sh production migrate` 同步后续迁移。两个入口任选其一。已有库执行该迁移命令后再启动新版后端。账户与日志迁移为 `0013`，历史文件夹和档案缺少创建人时由管理员管理，修改日志从升级后开始记录。所有表为 InnoDB / utf8mb4，ID 使用 BIGINT，时间为 DATETIME(3)，坐标为 DECIMAL，原始元数据为 JSON。模型没有 MySQL 8 专属 SQL。
 
-## 3. 配置私有 OSS
+## 3. 配置私有对象存储
 
 按 [存储与元数据说明](storage-and-metadata.md) 创建或选择私有 Bucket，配置 V4 所需地域、CORS、RAM 权限及 HTTPS 域名。生产配置使用独立 RAM 用户密钥，禁止使用主账号密钥。只将密钥放在服务器 `.env.production`。
+
+同时使用腾讯云 COS 时，按 [双存储配置](storage-and-metadata.md#阿里云-oss-与腾讯云-cos) 设置桶和启用时间。更新 Nginx 的 COS 签名域名和 COS 桶 CORS，更新依赖并重启 API 及预览服务。
 
 ### 原件深度冷归档与独立预览
 

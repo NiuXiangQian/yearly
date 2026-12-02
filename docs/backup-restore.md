@@ -4,7 +4,7 @@
 
 ## 备份内容
 
-完整备份包含 MySQL 全库 dump、便携 manifest.json、原始 OSS 对象的逐文件副本及 SHA-256 / CRC64 清单。JSON / CSV 下载只是清单，完整原件需通过 CLI 备份。完整 MySQL dump 含账户密码哈希及会话，便携清单主动排除 sys_user、user_session、captcha、login_guard、upload_task。
+完整备份包含 MySQL 全库 dump、便携 manifest.json、OSS 和 COS 原件的逐文件副本及 SHA-256 / CRC64 清单。JSON / CSV 下载只是清单，完整原件需通过 CLI 备份。完整 MySQL dump 含账户密码哈希及会话，便携清单主动排除 sys_user、user_session、captcha、login_guard、upload_task。
 
 yearly 清单保留孩子、媒体、物理文件、元数据、media_child、事件、event_media 顺序和 event_child 的稳定 ID。重命名昵称、头像不会改变关联。
 
@@ -36,7 +36,7 @@ CLI 输出 manifest.json 与 objects/<media_file.id>，逐份 HEAD 校验、下�
 
 必须等命令成功退出后才将此目录标记为完成。中途失败的备份不可作为唯一恢复来源。将整目录复制到异地加密存储，保留多个历史版本，定期抽查 SHA-256。
 
-`verify-oss` 比较对象大小、CRC64 和声明 SHA-256 元数据，完整字节 SHA-256 校验由 `backup` 完成。前者速度快，后者会产生 OSS 下行流量。
+`verify-oss` 核验 OSS 和 COS 的对象大小、CRC64 和声明的 SHA-256 元数据。`backup` 下载原件并校验完整字节的 SHA-256。
 
 ## 路径一，完整 MySQL 恢复
 
@@ -53,7 +53,7 @@ CLI 输出 manifest.json 与 objects/<media_file.id>，逐份 HEAD 校验、下�
 
 1. 新库执行 Alembic migration。
 2. `create-admin` 建立目标管理员，记录其 user ID（新空库通常是 1）。
-3. `.env.production` 配置目标私有 Bucket 与域名。
+3. 在 `.env.production` 配置备份中各云对应的目标私有桶和域名。
 4. 使用离线副本恢复。
 
 ```bash
@@ -64,7 +64,7 @@ export PYTHONPATH="$PWD/backend"
 .venv/bin/python -m app.cli verify-oss
 ```
 
-恢复命令分段读取 JSON，保持低内存，预检 objects 文件大小与 SHA-256，采用单线程 OSS resumable_upload 恢复大文件。上传设置禁止覆盖，已存在对象必须通过校验。所有对象核验成功后，在单个数据库事务内按依赖顺序恢复表，暂缓孩子头像 FK，最后补齐。目标内容库必须为空。上传中断可重跑，数据库事务失败可在排查后重跑，不覆盖已有原件。
+恢复命令分段读取 JSON，预检 objects 文件大小与 SHA-256。命令按清单中的对象键选择 OSS 或 COS，回写配置中的目标桶名。已存在的对象须通过校验。所有对象核验完毕后，在单个事务内恢复数据库表。目标内容库必须为空。恢复中断后可重跑，已核验的原件会被复用。
 
 `--objects` 省略时，仅恢复清单，适用于继续使用相同原 Bucket 的场景。此时必须保留原 Bucket / Key，恢复后马上执行 verify-oss。迁移目标 Bucket 不同必须带 --objects，否则数据库文件指向与实际存储可能不一致。
 

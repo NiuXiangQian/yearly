@@ -2,7 +2,7 @@
 import { t } from "../lib/i18n";
 import { ref, onMounted, onBeforeUnmount } from "vue";
 import { Check, Play, ImageOff, Layers, LockKeyhole } from "lucide-vue-next";
-import { mediaResource, releaseMediaResource } from "../lib/media-resource";
+import { mediaResource, releaseMediaResource, waitForThumbnail } from "../lib/media-resource";
 const props = defineProps<{
   media: any;
   selected?: boolean;
@@ -14,7 +14,7 @@ const root = ref<HTMLElement>(),
   url = ref(""),
   failed = ref(false),
   loaded = ref(false);
-let disposed = false;
+const thumbnailRequest = new AbortController();
 let observer: IntersectionObserver,
   timer: ReturnType<typeof setTimeout> | undefined,
   long = false,
@@ -29,9 +29,14 @@ onMounted(() => {
       observer.disconnect();
       if (!preview) return;
       try {
-        const resource = await mediaResource(props.media.id, preview.id, "thumbnail");
-        if (disposed) releaseMediaResource(resource.url);
-        else url.value = resource.url || "";
+        const resource = await waitForThumbnail(
+          () => mediaResource(props.media.id, preview.id, "thumbnail"), thumbnailRequest.signal,
+        );
+        if (thumbnailRequest.signal.aborted) releaseMediaResource(resource.url);
+        else {
+          url.value = resource.url || "";
+          failed.value = resource.status === "failed";
+        }
       } catch {
         failed.value = true;
       }
@@ -41,7 +46,7 @@ onMounted(() => {
   if (root.value) observer.observe(root.value);
 });
 onBeforeUnmount(() => {
-  disposed = true;
+  thumbnailRequest.abort();
   observer?.disconnect();
   releaseMediaResource(url.value);
   clearTimeout(timer);

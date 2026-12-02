@@ -51,7 +51,7 @@ def test_pending_video_never_falls_back_to_original(context):
         row.status, row.object_key, row.file_size = "ready", "previews/test.mp4", 100
         db.commit()
     data = context.client.get(url + "?via=oss").json()
-    assert data["url"].endswith("compressed.mp4") and data["file_size"] == 100
+    assert data["url"].endswith("previews/test.mp4") and data["file_size"] == 100
     assert (
         context.client.get(url + "?purpose=original")
         .json()["url"]

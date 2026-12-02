@@ -4,7 +4,7 @@
 
 ## What a backup contains
 
-A complete backup includes a full MySQL dump, a portable `manifest.json`, individual copies of original OSS objects, and SHA-256 / CRC64 records. JSON / CSV downloads are manifests only; use the CLI to back up original files. A full MySQL dump contains account password hashes and sessions. The portable manifest intentionally excludes `sys_user`, `user_session`, `captcha`, `login_guard`, and `upload_task`.
+A complete backup includes a full MySQL dump, a portable `manifest.json`, individual copies of originals from OSS and COS, and SHA-256 / CRC64 records. Use the CLI to back up the files. A full MySQL dump contains account password hashes and sessions. The portable manifest intentionally excludes `sys_user`, `user_session`, `captcha`, `login_guard`, and `upload_task`.
 
 The yearly manifest preserves stable IDs for children, media, physical files, metadata, `media_child`, events, ordered `event_media`, and `event_child`. Changing a nickname or avatar does not change these relationships.
 
@@ -36,7 +36,7 @@ The CLI writes `manifest.json` and `objects/<media_file.id>`. It checks each obj
 
 Mark a backup complete only after the command exits successfully. An interrupted backup must not be your only recovery source. Copy the entire directory to encrypted off-site storage, retain multiple versions, and periodically check SHA-256 values.
 
-`verify-oss` compares object size, CRC64, and declared SHA-256 metadata. `backup` verifies SHA-256 from all file bytes. The former is faster; the latter generates OSS download traffic.
+`verify-oss` compares object size, CRC64, and declared SHA-256 metadata in both OSS and COS. `backup` downloads originals and verifies the SHA-256 of all file bytes.
 
 ## Option 1: Restore the full MySQL dump
 
@@ -53,7 +53,7 @@ Point `.env.production` to the restored database. The dump preserves the Alembic
 
 1. Run Alembic migrations on a new database.
 2. Use `create-admin` to create the target administrator and record the user ID, usually 1 in a new empty database.
-3. Configure the target private bucket and domain in `.env.production`.
+3. Configure the target private bucket and domain for each provider in the backup in `.env.production`.
 4. Restore from the offline copy.
 
 ```bash
@@ -64,7 +64,7 @@ export PYTHONPATH="$PWD/backend"
 .venv/bin/python -m app.cli verify-oss
 ```
 
-The restore command streams JSON to limit memory use, prechecks object sizes and SHA-256, and restores large files using single-threaded OSS `resumable_upload`. Uploads forbid overwrites; existing objects must pass validation. After all objects are verified, tables are restored in dependency order within one database transaction. Child avatar foreign keys are filled in last. The target content database must be empty. Interrupted uploads can be rerun; database failures can be investigated and retried without overwriting originals.
+The restore command streams JSON and checks the local originals' size and SHA-256. It chooses OSS or COS from the recorded object key and records the configured target bucket. Existing objects must pass validation. After verification, a single transaction restores the database tables. The target content database must be empty. Interrupted restores can be rerun and reuse verified originals.
 
 Omit `--objects` only when restoring the manifest while keeping the same original bucket. Preserve the original bucket and keys, then immediately run `verify-oss`. If the target bucket differs, include `--objects`; otherwise database references and actual storage may not match.
 

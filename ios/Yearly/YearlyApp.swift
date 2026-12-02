@@ -409,14 +409,14 @@ struct NativeAppShell: View {
     private var previewSettings: some View {
         let title = "预览设置"
         let symbol = "play.rectangle"
-        let oss = "从 OSS 加载"
+        let cloud = "从云存储加载"
         let server = "从服务器加载"
-        let value = previewRoute == .oss ? oss : server
+        let value = previewRoute == .oss ? cloud : server
         return NavigationLink {
             Form {
                 Section {
                     Picker(title, selection: $previewRoute) {
-                        Text(oss).tag(MediaTransferRoute.oss)
+                        Text(cloud).tag(MediaTransferRoute.oss)
                         Text(server).tag(MediaTransferRoute.server)
                     }
                     .pickerStyle(.inline)

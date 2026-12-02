@@ -107,9 +107,8 @@ def test_video_sampling_uses_preview_duration_and_does_not_create_face_records(c
         media=db.get(Media,mid);media.media_type='video';media.duration_ms=999999
         file=db.scalar(select(MediaFile).where(MediaFile.media_id==mid))
         db.add(VideoPreview(sha256=file.sha256,status='ready',object_key='synthetic-video'));db.flush()
-        class Bucket:
-            def get_object_to_file(self,key,target): shutil.copyfile(video,target)
-        samples=curation.sampled_images(db,NS(bucket=Bucket()),media,file)
+        storage = NS(download_object=lambda key, target: shutil.copyfile(video, target))
+        samples=curation.sampled_images(db,storage,media,file)
         assert len(samples)==5 and all(raw for _,raw in samples)
         if rate == 25: assert 1.8 <= samples[-1][0] <= 2.0
         else: assert 0 <= samples[-1][0] <= 1.0

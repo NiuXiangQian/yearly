@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted, onBeforeUnmount } from "vue";
 import { Play, ImageOff } from "lucide-vue-next";
-import { cachedMediaResource, releaseMediaResource } from "../lib/media-resource";
+import { cachedMediaResource, releaseMediaResource, waitForThumbnail } from "../lib/media-resource";
 import { t } from "../lib/i18n";
 import LivePhotoIcon from "./LivePhotoIcon.vue";
 const props = defineProps<{ base: string; media: any }>();
@@ -9,7 +9,7 @@ const root = ref<HTMLElement>(),
   url = ref(""),
   failed = ref(false),
   loaded = ref(false);
-let disposed = false;
+const thumbnailRequest = new AbortController();
 let observer: IntersectionObserver;
 onMounted(() => {
   observer = new IntersectionObserver(
@@ -17,11 +17,15 @@ onMounted(() => {
       if (!entries[0].isIntersecting) return;
       observer.disconnect();
       try {
-        const resource = await cachedMediaResource(
-          `${props.base}/media/${props.media.id}/url?purpose=thumbnail`, true,
+        const path = `${props.base}/media/${props.media.id}/url?purpose=thumbnail`;
+        const resource = await waitForThumbnail(
+          () => cachedMediaResource(path, true), thumbnailRequest.signal,
         );
-        if (disposed) releaseMediaResource(resource.url);
-        else url.value = resource.url || "";
+        if (thumbnailRequest.signal.aborted) releaseMediaResource(resource.url);
+        else {
+          url.value = resource.url || "";
+          failed.value = resource.status === "failed";
+        }
       } catch {
         failed.value = true;
       }
@@ -31,7 +35,7 @@ onMounted(() => {
   if (root.value) observer.observe(root.value);
 });
 onBeforeUnmount(() => {
-  disposed = true;
+  thumbnailRequest.abort();
   observer?.disconnect();
   releaseMediaResource(url.value);
 });

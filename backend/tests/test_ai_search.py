@@ -863,7 +863,7 @@ def test_video_frame_coverage_scales_with_duration(tmp_path,monkeypatch,duration
     source=tmp_path/"preview.mp4"
     subprocess.run([ai.imageio_ffmpeg.get_ffmpeg_exe(),"-hide_banner","-loglevel","error","-f","lavfi","-i",
                     "color=c=blue:s=16x16:r=1","-t",str(duration),"-c:v","libx264","-threads","1",str(source)],check=True)
-    storage=SimpleNamespace(bucket=SimpleNamespace(get_object_to_file=lambda key,target:shutil.copyfile(source,target)))
+    storage=SimpleNamespace(download_object=lambda key,target:shutil.copyfile(source,target))
     db=SimpleNamespace(get=lambda *args:SimpleNamespace(object_key="previews/video.mp4"))
     captured=[]
     monkeypatch.setattr(ai,"chat",lambda db,system,content,**kwargs: captured.extend(content) or "蓝色画面")
@@ -880,7 +880,7 @@ def test_live_photo_search_combines_still_with_available_motion(monkeypatch, has
         get=lambda *args: SimpleNamespace(image_key="previews/still.webp"),
         scalar=lambda _: SimpleNamespace(object_key="previews/motion.mp4") if has_motion else None,
     )
-    storage = SimpleNamespace(bucket=SimpleNamespace(get_object=lambda _: io.BytesIO(b"still")))
+    storage = SimpleNamespace(read_object=lambda _: b"still")
     monkeypatch.setattr(ai, "image_input", lambda raw: {"type": "image_url", "image_url": raw.decode()})
     calls, captured = [], []
 

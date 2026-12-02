@@ -24,7 +24,6 @@ from zoneinfo import ZoneInfo
 
 import httpx
 import imageio_ffmpeg
-import oss2
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from PIL import Image
@@ -41,6 +40,7 @@ from .security import current_user
 from .db import get_db
 from .search_vectors import DIMENSIONS, search_vector_index
 from .services import filter_children, media_data, timeline_time
+from .storage import STORAGE_ERRORS
 from .visibility import visible_query
 
 router = APIRouter(prefix="/api/ai-search", tags=["智能找回忆"])
@@ -951,7 +951,7 @@ def video_description_frames(storage, preview, interval, frame_count):
     frames, seconds = [], []
     with tempfile.TemporaryDirectory(prefix="yearly-search-") as directory:
         source = Path(directory) / "preview.mp4"
-        storage.bucket.get_object_to_file(preview.object_key, str(source))
+        storage.download_object(preview.object_key, source)
         subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-threads", "1",
                         "-filter_threads", "1", "-i", str(source), "-vf", f"fps=1/{interval}:start_time=0,scale=512:-2",
                         "-frames:v", str(frame_count), str(Path(directory) / "frame-%02d.jpg")],
@@ -977,7 +977,7 @@ def analyze_media(db, storage, media, file):
         content.extend(frames)
     else:
         preview = db.get(DisplayPreview, file.sha256)
-        content.append(image_input(storage.bucket.get_object(preview.image_key).read()))
+        content.append(image_input(storage.read_object(preview.image_key)))
         if media.media_type == "live_photo":
             motion = db.scalar(select(VideoPreview).join(MediaFile, MediaFile.sha256 == VideoPreview.sha256)
                                .where(MediaFile.media_id == file.media_id, MediaFile.file_role == "live_video",
@@ -986,7 +986,7 @@ def analyze_media(db, storage, media, file):
             if motion:
                 try:
                     frames, seconds = video_description_frames(storage, motion, LIVE_MOTION_INTERVAL, LIVE_MOTION_FRAMES)
-                except (httpx.HTTPError, oss2.exceptions.OssError, OSError, ValueError, subprocess.SubprocessError) as exc:
+                except (httpx.HTTPError, *STORAGE_ERRORS, OSError, ValueError, subprocess.SubprocessError) as exc:
                     log.warning("Live Photo search preview unavailable: %s", type(exc).__name__)
                 else:
                     content.append({"type": "text", "text": "第一张是实况照片的静态画面。后续是同一实况照片的连续预览帧。"
@@ -1029,7 +1029,7 @@ def index_one(db, storage, *, refresh_context=True):
             db.commit()
             raise
         row.status, row.error = "failed", "AI 服务暂时不可用，请重试索引"
-    except (httpx.HTTPError, oss2.exceptions.OssError, OSError, ValueError, subprocess.SubprocessError) as exc:
+    except (httpx.HTTPError, *STORAGE_ERRORS, OSError, ValueError, subprocess.SubprocessError) as exc:
         row.status, row.error = "failed", type(exc).__name__
     db.commit()
     return True
@@ -1069,7 +1069,7 @@ def index_live_motion(db, storage, limit, retry_at):
     for media, row, preview in rows:
         try:
             frames, seconds = video_description_frames(storage, preview, LIVE_MOTION_INTERVAL, LIVE_MOTION_FRAMES)
-        except (httpx.HTTPError, oss2.exceptions.OssError, OSError, ValueError, subprocess.SubprocessError) as exc:
+        except (httpx.HTTPError, *STORAGE_ERRORS, OSError, ValueError, subprocess.SubprocessError) as exc:
             retry_at[media.id] = time.monotonic() + LIVE_MOTION_RETRY_SECONDS
             log.warning("Could not sample a Live Photo preview: %s", type(exc).__name__)
             continue

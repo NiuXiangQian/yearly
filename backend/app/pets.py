@@ -237,7 +237,7 @@ def analyze(db, storage, media):
     if media.media_type == "video":
         with tempfile.TemporaryDirectory(prefix="yearly-pets-") as directory:
             source = Path(directory) / "preview.mp4"
-            storage.bucket.get_object_to_file(preview.object_key, str(source))
+            storage.download_object(preview.object_key, source)
             count = min(6, max(3, math.ceil((media.duration_ms or 60000) / 10000)))
             interval = max(0.2, (media.duration_ms or 60000) / 1000 / count)
             subprocess.run(
@@ -267,7 +267,7 @@ def analyze(db, storage, media):
                 for n, f in enumerate(sorted(Path(directory).glob("frame-*.jpg")))
             ]
     else:
-        frames = [(None, storage.bucket.get_object(preview.image_key).read())]
+        frames = [(None, storage.read_object(preview.image_key))]
     if not frames:
         raise HTTPException(409, "未能读取压缩预览画面")
     content = [

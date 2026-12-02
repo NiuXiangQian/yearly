@@ -57,9 +57,11 @@ export PYTHONPATH="$PWD/backend"
 
 Alternatively, import `deploy/schema-mysql57.sql` manually and then run `alembic -c backend/alembic.ini stamp 0013`. Then run `./scripts/manage.sh production migrate` to apply subsequent migrations. Choose one initialization method. For an existing database, run the migration command before starting the new backend. Account ownership and change history are introduced in `0013`. Administrators manage legacy folders and profiles without a known creator. Change history starts after the upgrade. Tables use InnoDB / utf8mb4, BIGINT IDs, DATETIME(3) timestamps, DECIMAL coordinates, and JSON metadata. The models do not rely on MySQL 8-only SQL.
 
-## 3. Configure private OSS
+## 3. Configure private object storage
 
 Follow [storage and metadata](storage-and-metadata.md) to create or choose a private bucket and configure the region required for V4 signing, CORS, RAM permissions, and an HTTPS domain. Use a dedicated RAM user's credentials in production, never the main account's access keys. Store them only in the server's `.env.production`.
+
+To add Tencent Cloud COS, configure its bucket and cutover time. Update the Nginx CSP and the bucket's CORS, install the updated dependencies, and restart the API and preview worker. [OSS and COS configuration](storage-and-metadata.md#alibaba-cloud-oss-and-tencent-cloud-cos)
 
 New originals use Standard storage. Keep `OSS_ARCHIVE_ORIGINALS=false` and disable the `yearly-originals-deep-archive-v1` lifecycle rule in the OSS bucket. Restart the preview worker after changing its configuration so it stops tagging originals for archival. The worker continues to generate photo and video previews.
 

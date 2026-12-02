@@ -1,6 +1,24 @@
-# OSS、原件与元数据
+# 对象存储、原件与元数据
 
 **简体中文** | [English](en/storage-and-metadata.md) · [返回首页](../README.md)
+
+## 阿里云 OSS 与腾讯云 COS
+
+在目标环境的 `.env.test` 或 `.env.production` 配置 COS。下面以北京时间 2027 年 1 月 1 日零点为例。
+
+```dotenv
+COS_START_AT=2027-01-01T00:00:00+08:00
+COS_REGION=ap-beijing
+COS_BUCKET=your-bucket-1250000000
+COS_SECRET_ID=
+COS_SECRET_KEY=
+COS_CUSTOM_DOMAIN=
+```
+
+- 按服务端创建上传任务的时间选择存储。切换时刻起的新任务写入 COS，此前创建的任务继续写 OSS。一条实况照片的所有资源使用同一个桶，断点续传和重复提交沿用原任务。
+- `COS_START_AT` 留空时，新任务写 OSS。存量文件和已生成的预览按已记录的位置读取。有文件在用时，继续保留对应桶的配置和访问权限。
+- 使用私有 COS 桶，桶名含 APPID 后缀。为应用账号授予 `cos/` 下的读写、分片及查询权限，归档原件需要取回权限。恢复大文件时 SDK 还会列举桶内未完成的分片上传。网页所用的精确来源加入桶 CORS，COS 的签名域名加入站点 CSP 的 `img-src`、`media-src` 和 `connect-src`。若默认域名限制浏览器预览，填写已绑定 COS 的 HTTPS 自定义域名。 [腾讯云上传与权限](https://cloud.tencent.com/document/product/436/65820) · [COS 签名域名](https://cloud.tencent.com/document/faq/436/106517)
+- 安装更新后的 `backend/requirements.txt`，重启 API 和预览工作进程。COS 照片由 `generate-previews --watch` 校验原件并生成 WebP，视频沿用 FFmpeg 生成压缩预览和封面。预览完成后可通过云存储或服务器缓存浏览。原件使用标准存储，`OSS_ARCHIVE_ORIGINALS` 控制 OSS 的自动归档标记。
 
 ## 人物与宠物关联
 
@@ -8,16 +26,16 @@
 
 ## 数据流与完整性
 
-浏览器选择原件 → 范围读取元数据 → 4 MiB 分块计算 SHA-256 和 CRC64/XZ → 用户确认 → API 创建逻辑媒体 / 多孩子关联 / 任务 → API 签名每份分片 → 浏览器 PUT 到服务器，由服务器写入 OSS → API 从 OSS 获取权威分片清单并完成合并 → HEAD 验证大小与 CRC64 → 全部逻辑资源完成才发布媒体。
+浏览器选择原件 → 范围读取元数据 → 4 MiB 分块计算 SHA-256 和 CRC64/XZ → 用户确认 → API 创建媒体和上传任务 → 浏览器 PUT 到服务器，由服务器写入指定的对象存储 → API 查询分片并完成合并 → HEAD 验证大小与 CRC64 → 全部资源完成后发布媒体。
 
-原件使用 `originals/YYYY/MM/UUID.ext`，兼容预览使用 `previews/YYYY/MM/UUID.ext`，不使用用户路径，不重用对象 Key。合并请求附带 `x-oss-forbid-overwrite=true`。分片 ETag 只作为 OSS 完成分片的标识，不作为整个文件 MD5。浏览器先计算整文件 CRC64，服务端比较 OSS 整对象 `x-oss-hash-crc64ecma`。SHA-256 为浏览器计算值，记录于数据库及对象元数据。HEAD 的 SHA-256 元数据是上传时的声明，不能单独证明对象字节 SHA-256。CLI 完整备份会逐字节分块重算 SHA-256，作为独立审计。
+原件使用 `originals/YYYY/MM/UUID.ext`，附带的预览使用 `previews/YYYY/MM/UUID.ext`。COS 的对象键带 `cos/` 前缀。服务端使用唯一键，并在合并请求中附带对应云的禁止覆盖请求头。分片 ETag 用于标识分片，整文件 CRC64 由服务端比对云存储返回的 `x-oss-hash-crc64ecma` 或 `x-cos-hash-crc64ecma`。SHA-256 记录在数据库和对象元数据。CLI 完整备份会读取全部字节并重新计算 SHA-256。 [COS CRC64 校验](https://intl.cloud.tencent.com/document/product/436/44906)
 
-默认由服务器接收客户端的原件分片并上传 OSS，上传流程保留 EXIF 与原件字节。默认列表、头像和日记封面通过 OSS 图片处理加载最长边 480px、质量 70 的 WebP；详情加载最长边 1600px、质量 80 的 WebP，HEIC / HEIF 也由 OSS 转换。视频列表仅加载 OSS 截帧封面，完全不预加载视频原件。私有签名有效期 300 秒，前端在有效期内复用预览 URL。`/media/{mid}/files/{fid}/url` 默认 `purpose=preview`；只有显式 `purpose=original` 或 `download=true` 才返回原件。回收站指定 `status=deleted`，仅可预览账号可见的已删除影像和缩略图。
+上传保留 EXIF 和原件字节。列表、头像和日记封面使用最长边 480px 的 WebP，详情使用最长边 1600px 的 WebP，视频列表仅加载封面。OSS 在后台预览尚未就绪时支持实时图片处理。私有签名有效期 300 秒。`/media/{mid}/files/{fid}/url` 默认 `purpose=preview`，显式请求 `purpose=original` 或 `download=true` 才返回原件。回收站指定 `status=deleted`，仅可预览账号可见的已删除影像。
 
-原生 iOS 按影像类型选择上传路线。普通视频传 `via=oss`，直接向 OSS 发送原件分片，续传时跳过 OSS 已确认的分片。普通照片和实况照片传 `via=server`，实况的静态图和配对视频都由家庭服务器接收。账号中的「预览设置」控制预览来源，默认从服务器加载。
+原生 iOS 按影像类型选择上传路线。普通视频传 `via=oss` 请求云存储直传地址，服务端按任务返回 OSS 或 COS 的签名。普通照片和实况照片传 `via=server`，分片由家庭服务器接收。账号中的「预览设置」控制预览来源，默认从服务器加载。
 
-- 经服务器上传的照片和实况照片使用短期签名的 `PUT /api/upload-parts/{tid}/{number}`。iOS 主 App 可同时上传 3 项影像，经服务器上传的每项最多同时发送两个分片。主 App 请求暂存回执时，服务器校验长度、持久保存分片并立即回执，再由后台任务转存 OSS。经服务器续传会跳过已暂存或已由 OSS 确认的分片。所有路线均在 OSS 合并并通过完整性校验后标记完成。
-- 「预览设置 → 从服务器加载」向媒体地址接口传 `via=server`。首个请求从 OSS 拉取缩略图或预览，同时写入服务器磁盘并向 App 流式传输。短期签名的预览链接支持 `HEAD` 和单个 HTTP `Range`。缓存完成后，服务器直接读取本地副本。查看或下载原件仍使用原有的 OSS 链路。
+- 经服务器上传的照片和实况照片使用短期签名的 `PUT /api/upload-parts/{tid}/{number}`。iOS 主 App 可同时上传 3 项影像，经服务器上传的每项最多同时发送两个分片。主 App 请求暂存回执时，服务器校验长度、持久保存分片并立即回执，再由后台转存。续传会跳过服务器已暂存或云存储已确认的分片。云端合并并通过完整性校验后标记完成。
+- 「预览设置 → 从服务器加载」向媒体地址接口传 `via=server`。首个请求从对象所在桶拉取缩略图或预览，同时写入服务器磁盘并向 App 流式传输。短期签名的预览链接支持 `HEAD` 和单个 HTTP `Range`。后续请求直接读取缓存。查看或下载原件使用该原件所在桶的签名。
 
 视频由独立 `generate-previews` 工作进程生成 H.264 / AAC MP4，最长边不超过 1280px、短边不超过 720px，最高 30fps，CRF 28、码率上限 2.2 Mbps、faststart。HLG / PQ 输入通过 FFmpeg tone mapping 转为 SDR。按 SHA-256 去重，每个唯一视频只需读取一次原件，生成 `previews/video-v1/{sha256}.mp4`，完成后播放只读取该副本。工作进程下载到临时目录，检查大小和实际 SHA-256，再转码上传；结束清理临时文件。缓存状态保存在 MySQL `video_preview`，不计入原件清单和备份，丢失后可重新生成。MySQL 命名锁确保同一个库只有一个生成进程，异常退出的 processing 任务下次启动重试；failed 任务通过 `generate-previews --retry-failed` 重试。新增已完成上传和历史视频都由工作进程自动发现。
 

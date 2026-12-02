@@ -2,12 +2,11 @@ import hashlib
 import json
 import math
 import shutil
-from datetime import timedelta
+from datetime import timedelta, timezone
 from pathlib import Path, PurePath
 from tempfile import NamedTemporaryFile
 from typing import Literal
 from uuid import UUID, uuid4
-import oss2
 from fastapi import APIRouter, Depends, HTTPException, Query, Header, Request, Response
 from sqlalchemy import select
 from starlette.concurrency import run_in_threadpool
@@ -19,6 +18,7 @@ from .accounts import require_editable, can_edit
 from .services import pin_manual_people, require_row, set_children, apply_time, validate_children
 from .models import MediaChild
 from .storage import get_storage, get_transfer_storage, verify_object
+from .cos_storage import COS_MIN_PART_SIZE, COS_PREFIX
 from .config import settings
 from .media_transfer import DISK_RESERVE, transfer_url, upload_directory, verify_transfer
 from .upload_relay import persist_part, relay_directory, staged_parts
@@ -90,7 +90,7 @@ def create_upload(
     db.scalar(select(User.id).order_by(User.id).limit(1).with_for_update())
     # Opt-in for durable native clients. Existing browser requests keep their behavior.
     # The shared creation lock also serializes first-use receipts without a JSON unique index.
-    # The receipt lives in existing metadata; no schema or OSS key changes are needed.
+    # The receipt lives in existing metadata and refers to the same stored tasks on retry.
     receipt = None
     if idempotency_key is not None:
         try:
@@ -247,6 +247,14 @@ def create_upload(
             "duplicate": True,
             "notice": notice,
         }
+    created_at = now()
+    use_cos = (
+        cfg.cos_start_at is not None
+        and created_at.replace(tzinfo=timezone.utc) >= cfg.cos_start_at
+    )
+    prefix = COS_PREFIX if use_cos else ""
+    bucket = storage.for_key(prefix).bucket_name
+    minimum_part_size = max(cfg.upload_part_size, COS_MIN_PART_SIZE) if use_cos else cfg.upload_part_size
     fields = data.model_dump(exclude={"files", "metadata", "child_ids", "time_source"} | permission_fields)
     media = Media(**fields, **permissions, owner_id=user.id, original_time_source=data.time_source)
     apply_time(media)
@@ -281,11 +289,15 @@ def create_upload(
             "mov": "video/quicktime",
             "mp4": "video/mp4",
         }.get(ext.lstrip("."), "application/octet-stream")
+        directory = "previews" if f.file_role == "preview" else "originals"
+        if data.purpose == "avatar":
+            directory = "avatars"
         file = MediaFile(
             **{**f.model_dump(), "mime_type": mime},
             media_id=media.id,
-            oss_bucket=cfg.oss_bucket,
-            oss_object_key=f"{'avatars' if data.purpose == 'avatar' else 'previews' if f.file_role == 'preview' else 'originals'}/{now():%Y/%m}/{uuid4().hex}{ext}",
+            oss_bucket=bucket,
+            oss_object_key=f"{prefix}{directory}/{created_at:%Y/%m}/{uuid4().hex}{ext}",
+            created_at=created_at,
         )
         db.add(file)
         db.flush()
@@ -294,13 +306,13 @@ def create_upload(
             owner_id=user.id,
             media_id=media.id,
             file_id=file.id,
-            part_size=max(cfg.upload_part_size, math.ceil(f.file_size / 9999)),
-            expires_at=now() + timedelta(days=7),
+            part_size=max(minimum_part_size, math.ceil(f.file_size / 9999)),
+            expires_at=created_at + timedelta(days=7),
         )
         db.add(task)
         db.flush()
         tasks.append(task_data(task, file))
-    # Initiation is lazy, so a partially failed create never leaves untracked OSS uploads.
+    # Initiation is lazy, so a failed create never leaves untracked multipart uploads.
     db.commit()
     return {
         "media_id": media.id,
@@ -329,10 +341,10 @@ def upload_status(
     tid: str, include_staged: bool = False, db=Depends(get_db), user=Depends(editor), storage=Depends(get_storage)
 ):
     task, file = owned_task(db, tid, user)
-    # Read the spool before OSS so a part being promoted is visible in at least one list.
+    # Read the spool before cloud storage so a part being promoted is visible in at least one list.
     staged = staged_parts(tid) if include_staged and task.status == "uploading" else []
     parts = (
-        storage.parts(file, task.oss_upload_id)
+        storage.for_key(file.oss_object_key).parts(file, task.oss_upload_id)
         if task.oss_upload_id and task.status == "uploading"
         else []
     )
@@ -368,13 +380,14 @@ def sign_part(
     )
     if task.status not in ("pending", "uploading"):
         raise HTTPException(409, "任务当前不可上传")
+    provider = storage.for_key(file.oss_object_key)
     if not task.oss_upload_id:
-        task.oss_upload_id = storage.initiate(file)
+        task.oss_upload_id = provider.initiate(file)
         task.status = "uploading"
         db.commit()
     url = (
         transfer_url(f"{UPLOAD_PARTS_PATH}/{tid}/{number}", 900)
-        if via == "server" else storage.sign_part(file, task.oss_upload_id, number)
+        if via == "server" else provider.sign_part(file, task.oss_upload_id, number)
     )
     return {"url": url, "expires_in": 900}
 
@@ -413,7 +426,7 @@ async def receive_part(
     if shutil.disk_usage(directory).free < expected + DISK_RESERVE:
         raise HTTPException(507, "服务器上传空间不足，请稍后重试")
 
-    # Keep the phone's uplink independent of the OSS connection and its timeouts.
+    # Keep the phone's uplink independent of the cloud connection and its timeouts.
     # Only a complete, size-checked part can be forwarded or retained for previews.
     with NamedTemporaryFile(dir=directory, delete=False) as target:
         temporary = Path(target.name)
@@ -431,7 +444,8 @@ async def receive_part(
                 await run_in_threadpool(persist_part, target, temporary, number)
                 return Response(status_code=202)
             await run_in_threadpool(target.seek, 0)
-            await run_in_threadpool(storage.upload_part, file, upload_id, number, target.file)
+            provider = storage.for_key(file.oss_object_key)
+            await run_in_threadpool(provider.upload_part, file, upload_id, number, target.file)
             if keep:
                 temporary.replace(directory / f"{number}.part")
         finally:
@@ -455,16 +469,16 @@ def complete_upload(
         return {"status": "complete", "media_id": task.media_id}
     if task.status != "uploading":
         raise HTTPException(409, "请先上传文件分片")
-    # HEAD also recovers a completion whose OSS response or following DB commit was interrupted.
-    try:
-        info = storage.head(file)
-    except oss2.exceptions.NoSuchKey:
-        parts = storage.parts(file, task.oss_upload_id)
+    # HEAD recovers a completion whose cloud response or following DB commit was interrupted.
+    provider = storage.for_key(file.oss_object_key)
+    info = provider.head(file)
+    if info is None:
+        parts = provider.parts(file, task.oss_upload_id)
         count = math.ceil(file.file_size / task.part_size)
         if [p.part_number for p in parts] != list(range(1, count + 1)):
             missing = set(range(1, count + 1)).difference(p.part_number for p in parts)
             if missing and missing.issubset(p["number"] for p in staged_parts(tid)):
-                raise HTTPException(503, "服务器已接收分片，正在转存到 OSS", headers={"Retry-After": "15"})
+                raise HTTPException(503, "服务器已接收分片，正在转存到对象存储", headers={"Retry-After": "15"})
             raise HTTPException(409, "分片不完整")
         for p in parts:
             expected = min(
@@ -472,8 +486,8 @@ def complete_upload(
             )
             if p.size != expected:
                 raise HTTPException(409, "分片大小不正确")
-        storage.complete(file, task.oss_upload_id, parts)
-        info = storage.head(file)
+        provider.complete(file, task.oss_upload_id, parts)
+        info = provider.head(file)
     verify_object(file, info)
     file.upload_status = "complete"
     task.status = "complete"

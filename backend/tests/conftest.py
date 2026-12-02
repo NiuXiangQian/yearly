@@ -2,6 +2,7 @@ import os
 
 os.environ["APP_ENV"] = "test"
 import hashlib
+from contextlib import closing
 from uuid import uuid4
 from datetime import timedelta
 from types import SimpleNamespace
@@ -17,15 +18,31 @@ from app.db import Base, get_db, now
 from app.main import app
 from app.models import User, UserSession, Child
 from app.security import passwords, digest
-from app.storage import get_storage
+from app.storage import OSSStorage, get_storage
 
 
-class FakeStorage:
+class FakeStorage(OSSStorage):
     def __init__(self):
+        self.bucket = SimpleNamespace(bucket_name="test-oss")
         self.uploads = {}
         self.objects = {}
         self.initiations = 0
         self.completions = 0
+
+    @property
+    def bucket_name(self):
+        return getattr(self.bucket, "bucket_name", "test-oss")
+
+    @property
+    def oss(self):
+        return self
+
+    def for_key(self, key):
+        return self
+
+    def read_object(self, key):
+        with closing(self.bucket.get_object(key)) as stream:
+            return stream.read()
 
     def initiate(self, file):
         self.initiations += 1
@@ -56,7 +73,7 @@ class FakeStorage:
 
     def head(self, file):
         if file.oss_object_key not in self.objects:
-            raise oss2.exceptions.NoSuchKey(404, {}, b"", {"Code": "NoSuchKey"})
+            return None
         content = self.objects[file.oss_object_key]
         crc = oss2.utils.Crc64()
         crc(content)
@@ -75,9 +92,8 @@ class FakeStorage:
     def restore_original(self, file):
         return "restoring"
 
-    def display_url(self, preview, purpose, expires=300):
+    def sign_get(self, key, expires, *, params=None):
         self.last_expiry = expires
-        key = preview.thumbnail_key if purpose == "thumbnail" else preview.image_key
         return "https://private.invalid/" + key
 
     def image_url(self, file, purpose, expires=300):
@@ -86,11 +102,6 @@ class FakeStorage:
 
     def read_thumbnail(self, file, preview):
         return self.objects[preview.thumbnail_key if preview and preview.status == "ready" else file.oss_object_key]
-
-    def video_url(self, preview, expires=300):
-        self.last_expiry = expires
-        return "https://private.invalid/compressed.mp4"
-
 
 @pytest.fixture(scope="session")
 def mysql_engine():

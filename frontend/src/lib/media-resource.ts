@@ -89,3 +89,20 @@ export async function mediaResource(
   if (purpose === "original") return api<MediaResource>(path);
   return cachedMediaResource(path, purpose === "thumbnail", refresh);
 }
+
+export async function waitForThumbnail(load: () => Promise<MediaResource>, signal: AbortSignal) {
+  let resource = await load();
+  while (!signal.aborted && !resource.url && ["pending", "processing"].includes(resource.status)) {
+    await new Promise<void>((resolve) => {
+      const finish = () => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", finish);
+        resolve();
+      };
+      const timer = setTimeout(finish, 15_000);
+      signal.addEventListener("abort", finish, { once: true });
+    });
+    if (!signal.aborted) resource = await load();
+  }
+  return resource;
+}

@@ -14,7 +14,7 @@ from app.media_transfer import transfer_url, upload_directory
 from app.models import MediaFile, UploadTask, VideoPreview
 from app.preview_cache import PreviewCache, CHUNK
 from app.previews import generate_one
-from app.storage import get_transfer_storage
+from app.storage import ObjectStorage, OSSStorage, get_transfer_storage
 from app.upload_relay import relay_directory, relay_next, relay_part
 from conftest import file_payload, upload
 
@@ -216,6 +216,12 @@ class Source(BytesIO):
         return len(self.getbuffer())
 
 
+def oss_storage_with_bucket(bucket):
+    storage = OSSStorage.__new__(OSSStorage)
+    storage.bucket = bucket
+    return storage
+
+
 def test_preview_ticket_ranges_and_cache_hit(context, monkeypatch):
     result = upload(context, files=[file_payload(name="clip.mov")], media_type="video")
     file_id = result["tasks"][0]["file_id"]
@@ -242,7 +248,9 @@ def test_preview_ticket_ranges_and_cache_hit(context, monkeypatch):
 
     bucket = Mock(bucket_name="media")
     bucket.get_object.side_effect = lambda *_, **__: Source(data)
-    monkeypatch.setattr("app.main.get_transfer_storage", lambda: Mock(bucket=bucket))
+    storage = ObjectStorage()
+    storage.oss = oss_storage_with_bucket(bucket)
+    monkeypatch.setattr("app.main.get_transfer_storage", lambda: storage)
     cache = PreviewCache(context.tmp_path, 1024**2)
     monkeypatch.setattr("app.main.get_preview_cache", lambda: cache)
     visitor = TestClient(app)
@@ -287,7 +295,7 @@ def test_cold_preview_streams_before_cache_is_complete(tmp_path):
     cache = PreviewCache(tmp_path, 2 * len(data))
 
     async def consume():
-        response = cache.response(bucket, "video", "", "video/mp4", None, False)
+        response = cache.response(oss_storage_with_bucket(bucket), "video", "", "video/mp4", None, False)
         assert await anext(response.body_iterator) == b"a" * CHUNK
         assert pulling_second_chunk.wait(1)
         assert not list(tmp_path.glob("*.preview"))
@@ -314,7 +322,9 @@ def test_server_preview_accepts_oss_processed_images_before_derivatives_are_read
     ticket = context.client.get(route).json()["url"]
     bucket = Mock(bucket_name="media")
     bucket.get_object.side_effect = lambda *_, **__: Source(b"webp thumbnail")
-    monkeypatch.setattr("app.main.get_transfer_storage", lambda: Mock(bucket=bucket))
+    storage = ObjectStorage()
+    storage.oss = oss_storage_with_bucket(bucket)
+    monkeypatch.setattr("app.main.get_transfer_storage", lambda: storage)
     cache = PreviewCache(context.tmp_path, 1024**2)
     monkeypatch.setattr("app.main.get_preview_cache", lambda: cache)
     try:

@@ -39,7 +39,7 @@ These screenshots show the running iOS simulator app and web interface with fict
 
 - **Browse and organize.** Group photos, videos, Live Photos, and journals by day, collapse months, and jump with the date rail. Mix folders and media within a day, move several items together, and reorder them. The iOS photo map groups geotagged media and lets you browse everything captured at a location. [iOS photo map](docs/en/storage-and-metadata.md#ios-photo-map)
 - **Record growth.** Create individual profiles for children, other family members, and pets. Link a memory to several profiles and browse their timelines. Children's profiles support ages at capture and growth milestones. Birthdays are optional. [People and pets](docs/en/pets.md)
-- **Keep originals.** Batch-import originals from the iPhone photo library. A Live Photo's still image and paired MOV upload together as one item. The queue supports pausing, retrying, and continuing transfers in the background. Originals are stored in private OSS, with thumbnails or compressed previews for browsing. [iOS uploads and background transfers](ios/README.md)
+- **Keep originals.** Batch-import originals from the iPhone photo library. A Live Photo's still image and paired MOV upload together as one item. The queue supports pausing, retrying, and continuing transfers in the background. Originals are stored in private OSS or COS, with thumbnails or compressed previews for browsing. [iOS uploads and background transfers](ios/README.md)
 - **Share for a limited time.** Create a read-only link scoped to profiles, archive dates, or specific media. Links last from one hour to seven days and can be revoked early. Changes to content sharing permissions apply to existing links. The iOS app marks media with sharing disabled. [Share scope and permissions](docs/en/sharing.md)
 - **Manage family access.** Each deployment serves one family. Administrators create accounts and set member or read-only access. The server checks editing permissions and records changes. Deleted media and journals can be restored from the trash.
 
@@ -51,7 +51,7 @@ Smart search is off by default. Enabling it requires an OpenAI API key and month
 
 ## Quick start
 
-Local development requires Python 3.12, Node.js 22.12+, and MySQL 5.7.8+. Full upload and preview functionality also requires a private Alibaba Cloud OSS bucket with access permissions and CORS configured. [Create the MySQL database](docs/en/deployment.md#2-create-application-databases-in-mysql) · [Configure OSS](docs/en/storage-and-metadata.md)
+Local development requires Python 3.12, Node.js 22.12+, and MySQL 5.7.8+. Uploads and previews require private object storage. You can schedule new uploads to use Tencent Cloud COS from a specified time. [Create the MySQL database](docs/en/deployment.md#2-create-application-databases-in-mysql) · [Configure OSS and COS](docs/en/storage-and-metadata.md#alibaba-cloud-oss-and-tencent-cloud-cos)
 
 1. Install dependencies and prepare the test configuration.
 
@@ -65,7 +65,7 @@ Local development requires Python 3.12, Node.js 22.12+, and MySQL 5.7.8+. Full u
    chmod 600 .env.test
    ```
 
-2. Set the test MySQL connection, `SESSION_SECRET`, and OSS values in `.env.test`. Use a dedicated database account and a database name ending in `_test`. Generate a random session secret locally.
+2. Set the test MySQL connection, `SESSION_SECRET`, and object-storage values in `.env.test`. Use a dedicated database account and a database name ending in `_test`. Generate a random session secret locally.
 
    ```bash
    .venv/bin/python -c 'import secrets; print(secrets.token_urlsafe(48))'
@@ -94,7 +94,7 @@ Enter the full HTTPS address of your family site in the app, such as `https://ex
 
 The backend uses FastAPI, SQLAlchemy, Alembic, and MySQL. The web client uses Vue 3 and TypeScript. The native apps use SwiftUI and Jetpack Compose. Production uses a separate `.env.production` configuration and database. Nginx serves HTTPS, and systemd runs the API and video preview worker. Back up your data before migrating an existing deployment. [Deployment guide](docs/en/deployment.md)
 
-Original capture metadata is stored separately from manual corrections. Generating previews leaves the originals intact. MySQL stores metadata and relationships. A complete backup also includes the original OSS objects and the manifest. [Storage and metadata](docs/en/storage-and-metadata.md) · [Backup and restore](docs/en/backup-restore.md)
+Original capture metadata is stored separately from manual corrections. Generating previews leaves the originals intact. MySQL stores metadata and relationships. A complete backup also includes originals from both providers in use and the manifest. [Storage and metadata](docs/en/storage-and-metadata.md) · [Backup and restore](docs/en/backup-restore.md)
 
 The following commands cover routine checks. The full backend and frontend suite uses a dedicated test MySQL database.
 

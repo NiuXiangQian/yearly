@@ -58,7 +58,9 @@ fun PreviewImage(
             value = null
             if (file != null) {
                 try {
-                    value = api.resource(memory, file, purpose)
+                    value = api.resource(memory, file, purpose, waitForReady = true)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (failure: Exception) {
                     value = MediaResource(null, "failed", failure.message ?: "预览读取失败", "")
                 }

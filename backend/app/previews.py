@@ -11,8 +11,10 @@ import oss2
 from PIL import Image, ImageOps
 from pillow_heif import register_heif_opener
 from sqlalchemy import select, text, or_
+from sqlalchemy.orm import aliased
 
 from .backup import hash_file
+from .cos_storage import COS_PREFIX
 from .db import SessionLocal, engine, now
 from .models import Media, MediaFile, VideoPreview, DisplayPreview
 from .config import settings
@@ -116,24 +118,18 @@ def generate_one(db, storage):
         db.add(preview)
     db.commit()
     try:
+        provider = storage.for_key(file.oss_object_key)
         with tempfile.TemporaryDirectory(prefix="yearly-preview-") as directory:
             source, output = Path(directory) / "source", Path(directory) / "preview.mp4"
             staged = restore_staged_video(file, source) and hash_file(source) == file.sha256
             if not staged:
-                storage.bucket.get_object_to_file(file.oss_object_key, str(source))
+                provider.download_object(file.oss_object_key, source)
                 if source.stat().st_size != file.file_size or hash_file(source) != file.sha256:
                     raise ValueError("原件完整性校验失败")
             transcode(source, output)
-            key = f"previews/video-v1/{file.sha256}.mp4"
-            storage.bucket.put_object_from_file(
-                key,
-                str(output),
-                headers={
-                    "Content-Type": "video/mp4",
-                    "Cache-Control": "private, max-age=300",
-                    "x-oss-storage-class": "Standard",
-                },
-            )
+            prefix = COS_PREFIX if file.oss_object_key.startswith(COS_PREFIX) else ""
+            key = f"{prefix}previews/video-v1/{file.sha256}.mp4"
+            provider.write_preview(key, output, "video/mp4")
             preview.object_key = key
             preview.file_size = output.stat().st_size
             preview.status, preview.error = "ready", ""
@@ -154,7 +150,26 @@ def generate_one(db, storage):
     return True
 
 
+def render_photo_previews(storage, file, source, outputs):
+    storage.download_object(file.oss_object_key, source)
+    if source.stat().st_size != file.file_size or hash_file(source) != file.sha256:
+        raise ValueError("原件完整性校验失败")
+    with Image.open(source) as original:
+        original.draft("RGB", (1600, 1600))
+        with ImageOps.exif_transpose(original) as oriented:
+            for field, target in outputs:
+                size, quality = (480, 70) if field == "thumbnail" else (1600, 80)
+                with oriented.copy() as resized:
+                    resized.thumbnail((size, size), Image.Resampling.LANCZOS)
+                    if resized.mode not in {"RGB", "RGBA"}:
+                        with resized.convert("RGB") as rgb:
+                            rgb.save(target, "WEBP", quality=quality, icc_profile=oriented.info.get("icc_profile", b""))
+                    else:
+                        resized.save(target, "WEBP", quality=quality, icc_profile=oriented.info.get("icc_profile", b""))
+
+
 def generate_display_one(db, storage):
+    compatible_image = aliased(MediaFile)
     file = db.scalar(
         select(MediaFile)
         .join(Media, Media.id == MediaFile.media_id)
@@ -168,6 +183,14 @@ def generate_display_one(db, storage):
                 MediaFile.mime_type.like("image/%"),
                 (MediaFile.mime_type.like("video/%"))
                 & (VideoPreview.status == "ready"),
+                MediaFile.oss_object_key.startswith(COS_PREFIX)
+                & (MediaFile.file_role == "original")
+                & select(compatible_image.id).where(
+                    compatible_image.media_id == MediaFile.media_id,
+                    compatible_image.file_role == "preview",
+                    compatible_image.upload_status == "complete",
+                    compatible_image.mime_type.like("image/%"),
+                ).exists(),
             ),
             or_(DisplayPreview.sha256.is_(None), DisplayPreview.status == "processing"),
         )
@@ -182,7 +205,7 @@ def generate_display_one(db, storage):
         db.add(preview)
     db.commit()
     image_source = file
-    if file.file_role == "original" and file.mime_type.startswith("image/"):
+    if file.file_role == "original" and not file.mime_type.startswith("video/"):
         image_source = (
             db.scalar(
                 select(MediaFile)
@@ -198,6 +221,8 @@ def generate_display_one(db, storage):
             or file
         )
     try:
+        prefix = COS_PREFIX if file.oss_object_key.startswith(COS_PREFIX) else ""
+        provider = storage.for_key(file.oss_object_key)
         with tempfile.TemporaryDirectory(prefix="yearly-display-") as directory:
             directory = Path(directory)
             thumbnail, image = directory / "thumbnail.webp", directory / "preview.webp"
@@ -205,7 +230,7 @@ def generate_display_one(db, storage):
             if file.mime_type.startswith("video/"):
                 video = db.get(VideoPreview, file.sha256)
                 source = directory / "preview.mp4"
-                storage.bucket.get_object_to_file(video.object_key, str(source))
+                storage.download_object(video.object_key, source)
                 subprocess.run(
                     [
                         imageio_ffmpeg.get_ffmpeg_exe(),
@@ -231,65 +256,29 @@ def generate_display_one(db, storage):
                 )
             else:
                 outputs.append(("image", image))
-                try:
-                    for field, target in outputs:
-                        size, quality = (
-                            (480, 70) if field == "thumbnail" else (1600, 80)
-                        )
-                        storage.bucket.get_object_to_file(
-                            image_source.oss_object_key,
-                            str(target),
-                            process=f"image/resize,m_lfit,w_{size},h_{size},limit_1/format,webp/quality,q_{quality}",
-                        )
-                except oss2.exceptions.ServerError as exc:
-                    if exc.code != "ImageTooLarge":
-                        raise
-                    # OSS rejects oversized input images. Decode the verified original locally.
-                    source = directory / "original"
-                    storage.bucket.get_object_to_file(
-                        image_source.oss_object_key, str(source)
-                    )
-                    if (
-                        source.stat().st_size != image_source.file_size
-                        or hash_file(source) != image_source.sha256
-                    ):
-                        raise ValueError("原件完整性校验失败")
-                    with Image.open(source) as original:
-                        original.draft("RGB", (1600, 1600))
-                        oriented = ImageOps.exif_transpose(original)
-                        for field, target in reversed(outputs):
-                            size, quality = (
-                                (480, 70) if field == "thumbnail" else (1600, 80)
+                if image_source.oss_object_key.startswith(COS_PREFIX):
+                    render_photo_previews(storage, image_source, directory / "original", outputs)
+                else:
+                    source_storage = storage.for_key(image_source.oss_object_key)
+                    try:
+                        for field, target in outputs:
+                            source_storage.download_object(
+                                image_source.oss_object_key, target,
+                                process=source_storage.image_process(image_source, field),
                             )
-                            resized = oriented.copy()
-                            resized.thumbnail((size, size), Image.Resampling.LANCZOS)
-                            if resized.mode not in {"RGB", "RGBA"}:
-                                resized = resized.convert("RGB")
-                            resized.save(
-                                target,
-                                "WEBP",
-                                quality=quality,
-                                icc_profile=oriented.info.get("icc_profile", b""),
-                            )
-                            resized.close()
-                        oriented.close()
+                    except oss2.exceptions.ServerError as exc:
+                        if exc.code != "ImageTooLarge":
+                            raise
+                        render_photo_previews(storage, image_source, directory / "original", outputs)
             for field, target in outputs:
                 with Image.open(target) as result:
                     if result.format != "WEBP":
                         raise ValueError("预览输出格式错误")
                     result.verify()
-                key = f"previews/display-v1/{file.sha256}/{target.name}"
-                storage.bucket.put_object_from_file(
-                    key,
-                    str(target),
-                    headers={
-                        "Content-Type": "image/webp",
-                        "Cache-Control": "private, max-age=300",
-                        "x-oss-storage-class": "Standard",
-                    },
-                )
+                key = f"{prefix}previews/display-v1/{file.sha256}/{target.name}"
+                provider.write_preview(key, target, "image/webp")
                 size = target.stat().st_size
-                if storage.bucket.head_object(key).content_length != size:
+                if provider.object_size(key) != size:
                     raise ValueError("预览上传大小校验失败")
                 setattr(preview, field + "_key", key)
                 setattr(preview, field + "_size", size)
@@ -321,7 +310,7 @@ def tag_archive_one(db, storage):
     )
     if not file:
         return False
-    storage.mark_archive_ready(file)
+    storage.oss.mark_archive_ready(file)
     file.archive_tagged_at = now()
     db.commit()
     log.info("Original archive eligible: file=%s", file.id)

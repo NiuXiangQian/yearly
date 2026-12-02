@@ -1,9 +1,16 @@
-from functools import lru_cache
+from contextlib import closing
+from functools import cached_property, lru_cache
 from urllib.parse import quote
+
 import oss2
 from fastapi import HTTPException
+from qcloud_cos.cos_exception import CosException
+
 from .config import settings
+from .cos_storage import COS_PREFIX, COSStorage
 from .media_transfer import cached_preview_url
+
+STORAGE_ERRORS = (oss2.exceptions.OssError, CosException)
 
 
 class OSSStorage:
@@ -26,6 +33,10 @@ class OSSStorage:
             connect_timeout=30,
             enable_crc=True,
         )
+
+    @property
+    def bucket_name(self):
+        return self.bucket.bucket_name
 
     def initiate(self, file):
         return self.bucket.init_multipart_upload(
@@ -70,7 +81,10 @@ class OSSStorage:
         )
 
     def head(self, file):
-        result = self.bucket.head_object(file.oss_object_key)
+        try:
+            result = self.bucket.head_object(file.oss_object_key)
+        except oss2.exceptions.NoSuchKey:
+            return None
         return {
             "size": result.content_length,
             "crc64": str(result.headers.get("x-oss-hash-crc64ecma", "")),
@@ -78,7 +92,13 @@ class OSSStorage:
         }
 
     def abort(self, file, upload_id):
-        self.bucket.abort_multipart_upload(file.oss_object_key, upload_id)
+        try:
+            self.bucket.abort_multipart_upload(file.oss_object_key, upload_id)
+        except oss2.exceptions.NoSuchUpload:
+            pass
+
+    def sign_get(self, key, expires, *, params=None):
+        return self.bucket.sign_url("GET", key, expires, params=params or {})
 
     def download_url(self, file, attachment=False):
         params = {}
@@ -86,7 +106,7 @@ class OSSStorage:
             params["response-content-disposition"] = (
                 "attachment; filename*=UTF-8''" + quote(file.original_filename)
             )
-        return self.bucket.sign_url("GET", file.oss_object_key, 300, params=params)
+        return self.sign_get(file.oss_object_key, 300, params=params)
 
     @staticmethod
     def image_process(file, purpose):
@@ -98,32 +118,44 @@ class OSSStorage:
         raise HTTPException(422, "此格式暂无压缩预览，请主动查看或下载原文件")
 
     def image_url(self, file, purpose, expires=300):
-        return self.bucket.sign_url(
-            "GET", file.oss_object_key, expires, params={"x-oss-process": self.image_process(file, purpose)}
+        return self.sign_get(
+            file.oss_object_key, expires, params={"x-oss-process": self.image_process(file, purpose)}
         )
 
-    def read_thumbnail(self, file, preview):
-        if preview and preview.status == "ready":
-            result = self.bucket.get_object(preview.thumbnail_key)
-        else:
-            result = self.bucket.get_object(
-                file.oss_object_key, params={"x-oss-process": self.image_process(file, "thumbnail")},
-            )
-        try:
-            limit = 1024 * 1024
-            data = result.read(limit + 1)
-            if len(data) > limit:
-                raise OSError("Thumbnail exceeds size limit")
-            return data
-        finally:
-            result.close()
+    def open_object(self, key, process=""):
+        result = self.bucket.get_object(key, params={"x-oss-process": process} if process else None)
+        return result.content_length, result
 
-    def video_url(self, preview, expires=300):
-        return self.bucket.sign_url("GET", preview.object_key, expires)
+    def download_object(self, key, destination, *, process=""):
+        options = {"process": process} if process else {}
+        self.bucket.get_object_to_file(key, str(destination), **options)
 
-    def display_url(self, preview, purpose, expires=300):
-        key = preview.thumbnail_key if purpose == "thumbnail" else preview.image_key
-        return self.bucket.sign_url("GET", key, expires)
+    def write_preview(self, key, source, mime_type):
+        self.bucket.put_object_from_file(
+            key, str(source),
+            headers={
+                "Content-Type": mime_type,
+                "Cache-Control": "private, max-age=300",
+                "x-oss-storage-class": "Standard",
+            },
+        )
+
+    def object_size(self, key):
+        return self.bucket.head_object(key).content_length
+
+    def restore_file(self, file, source):
+        oss2.resumable_upload(
+            self.bucket, file.oss_object_key, str(source),
+            headers={
+                "x-oss-forbid-overwrite": "true",
+                "Content-Type": file.mime_type,
+                "x-oss-meta-sha256": file.sha256,
+                "x-oss-meta-client-crc64": file.crc64,
+            },
+            multipart_threshold=16 * 1024**2,
+            part_size=16 * 1024**2,
+            num_threads=1,
+        )
 
     def original_status(self, file, headers=None):
         if headers is None:
@@ -182,14 +214,54 @@ class OSSStorage:
         self.bucket.put_object_tagging(file.oss_object_key, oss2.models.Tagging(tags))
 
 
+class ObjectStorage:
+    def __init__(self, internal=False):
+        self.internal = internal
+
+    @cached_property
+    def oss(self):
+        return OSSStorage(internal=self.internal)
+
+    @cached_property
+    def cos(self):
+        return COSStorage()
+
+    def for_key(self, key):
+        # Originals and derivatives both retain the provider in their stored keys.
+        return self.cos if key.startswith(COS_PREFIX) else self.oss
+
+    def read_object(self, key):
+        _, stream = self.for_key(key).open_object(key)
+        with closing(stream):
+            return stream.read()
+
+    def download_object(self, key, destination):
+        self.for_key(key).download_object(key, destination)
+
+    def read_thumbnail(self, file, preview):
+        if preview and preview.status == "ready":
+            key, process = preview.thumbnail_key, ""
+        elif file.oss_object_key.startswith(COS_PREFIX):
+            raise HTTPException(409, "请等待影像预览生成完成")
+        else:
+            key, process = file.oss_object_key, OSSStorage.image_process(file, "thumbnail")
+        _, stream = self.for_key(key).open_object(key, process)
+        with closing(stream):
+            limit = 1024 * 1024
+            data = stream.read(limit + 1)
+            if len(data) > limit:
+                raise OSError("Thumbnail exceeds size limit")
+            return data
+
+
 @lru_cache
 def get_storage():
-    return OSSStorage()
+    return ObjectStorage()
 
 
 @lru_cache
 def get_transfer_storage():
-    return OSSStorage(internal=True)
+    return ObjectStorage(internal=True)
 
 
 def preview_resource(db, storage, file, purpose, *, via, expires=300):
@@ -200,9 +272,10 @@ def preview_resource(db, storage, file, purpose, *, via, expires=300):
         preview = db.get(VideoPreview, file.sha256)
         if not preview or preview.status != "ready":
             return {"url": None, "status": preview.status if preview else "pending"}
+        key = preview.object_key
         mime = "video/mp4"
         return {
-            "url": cached_preview_url(preview.object_key, "", mime, expires) if via == "server" else storage.video_url(preview, expires=expires),
+            "url": cached_preview_url(key, "", mime, expires) if via == "server" else storage.for_key(key).sign_get(key, expires),
             "status": "ready",
             "mime_type": mime,
             "file_size": preview.file_size,
@@ -226,19 +299,23 @@ def preview_resource(db, storage, file, purpose, *, via, expires=300):
         key = preview.thumbnail_key if purpose == "thumbnail" else preview.image_key
         mime = "image/webp"
         return {
-            "url": cached_preview_url(key, "", mime, expires) if via == "server" else storage.display_url(preview, purpose, expires=expires),
+            "url": cached_preview_url(key, "", mime, expires) if via == "server" else storage.for_key(key).sign_get(key, expires),
             "status": "ready",
             "mime_type": mime,
             "file_size": (
                 preview.thumbnail_size if purpose == "thumbnail" else preview.image_size
             ),
         }
-    # Historical, still-warm originals remain browsable while the worker backfills derivatives.
+    if file.oss_object_key.startswith(COS_PREFIX):
+        if not file.mime_type.startswith(("image/", "video/")):
+            raise HTTPException(422, "此格式暂无压缩预览，请主动查看或下载原文件")
+        return {"url": None, "status": preview.status if preview else "pending"}
+    # OSS image processing remains available while the worker builds persistent previews.
     mime = "image/jpeg" if file.mime_type.startswith("video/") else "image/webp"
     return {
         "url": (
             cached_preview_url(file.oss_object_key, OSSStorage.image_process(file, purpose), mime, expires)
-            if via == "server" else storage.image_url(file, purpose, expires=expires)
+            if via == "server" else storage.oss.image_url(file, purpose, expires=expires)
         ),
         "status": "ready",
         "mime_type": mime,
@@ -246,6 +323,8 @@ def preview_resource(db, storage, file, purpose, *, via, expires=300):
 
 
 def verify_object(file, info):
+    if info is None:
+        raise HTTPException(404, "对象存储中找不到原件")
     if (
         info["size"] != file.file_size
         or info["crc64"] != file.crc64

@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, delete, update, func, and_, or_, case, literal_column, cast, String
 from sqlalchemy.exc import IntegrityError
 from argon2.exceptions import VerificationError
+from qcloud_cos.cos_exception import CosException, CosServiceError
 from .config import settings
 from .db import get_db, now, SessionLocal
 from .upload_relay import relay_uploads
@@ -102,6 +103,7 @@ logging.basicConfig(
     level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s"
 )
 logging.getLogger("oss2").setLevel(logging.WARNING)
+logging.getLogger("qcloud_cos").setLevel(logging.WARNING)
 
 
 @asynccontextmanager
@@ -164,13 +166,15 @@ async def security_headers(request: Request, call_next):
 
 
 @app.exception_handler(oss2.exceptions.OssError)
-def oss_error(request, exc):
+@app.exception_handler(CosException)
+def object_storage_error(request, exc):
+    status = exc.get_status_code() if isinstance(exc, CosServiceError) else getattr(exc, "status", None)
     logging.getLogger("yearly").warning(
-        "OSS operation failed type=%s status=%s",
+        "Object storage operation failed type=%s status=%s",
         type(exc).__name__,
-        getattr(exc, "status", None),
+        status,
     )
-    return JSONResponse({"detail": "OSS 请求失败，请检查配置或稍后重试"}, status_code=502)
+    return JSONResponse({"detail": "对象存储请求失败，请检查配置或稍后重试"}, status_code=502)
 
 
 @app.exception_handler(IntegrityError)
@@ -834,11 +838,12 @@ def file_url(
     if not file:
         raise HTTPException(404, "原件不存在")
     if download or purpose == "original":
-        status = storage.original_status(file)
+        provider = storage.for_key(file.oss_object_key)
+        status = provider.original_status(file)
         if status != "ready":
             return {"url": None, "status": status, "message": "原件已深度归档，解冻通常需要48小时，完成后可下载1天。"}
         return {
-            "url": storage.download_url(file, download),
+            "url": provider.download_url(file, download),
             "expires_in": 300,
             "mime_type": file.mime_type,
             "file_size": file.file_size,
@@ -858,7 +863,7 @@ def cached_preview(
 ):
     verify_transfer(CACHED_PREVIEW_PATH, expires, signature, key=key, process=process, mime=mime)
     return get_preview_cache().response(
-        get_transfer_storage().bucket, key, process, mime, request.headers.get("range"), request.method == "HEAD",
+        get_transfer_storage().for_key(key), key, process, mime, request.headers.get("range"), request.method == "HEAD",
     )
 
 
@@ -871,7 +876,7 @@ def restore_original(
     file = next((f for f in media.files if f.id == fid and f.upload_status == "complete"), None)
     if not file:
         raise HTTPException(404, "原件不存在")
-    return {"status": storage.restore_original(file),
+    return {"status": storage.for_key(file.oss_object_key).restore_original(file),
             "message": "解冻通常需要48小时，完成后可下载1天。"}
 
 

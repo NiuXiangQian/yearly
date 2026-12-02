@@ -179,13 +179,13 @@ def sampled_images(db, storage, media, file):
     if media.media_type != "video":
         preview = db.get(DisplayPreview, file.sha256)
         if preview is None or preview.status != "ready": raise HTTPException(409, "请等待影像预览生成完成")
-        return [(None, storage.bucket.get_object(preview.image_key).read())]
+        return [(None, storage.read_object(preview.image_key))]
     import imageio_ffmpeg
     with tempfile.TemporaryDirectory(prefix="yearly-quality-") as directory:
         source = Path(directory) / "preview.mp4"
         preview = db.get(VideoPreview, file.sha256)
         if preview is None or preview.status != "ready": raise HTTPException(409, "请等待视频预览生成完成")
-        storage.bucket.get_object_to_file(preview.object_key, str(source))
+        storage.download_object(preview.object_key, source)
         # Read actual preview duration instead of trusting historical duration metadata.
         probe = subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-i", str(source)], capture_output=True, timeout=20)
         import re

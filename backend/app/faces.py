@@ -501,13 +501,13 @@ def analyze(db, storage, media, refresh=False, detailed_photo=False):
     if media.media_type == "video":
         with tempfile.TemporaryDirectory(prefix="yearly-faces-") as directory:
             video = Path(directory) / "preview.mp4"
-            storage.bucket.get_object_to_file(preview.object_key, str(video))
+            storage.download_object(preview.object_key, video)
             try:
                 found = detect_video_faces(video, directory, detector, media.duration_ms)
             except (subprocess.SubprocessError, ValueError) as exc:
                 raise HTTPException(422, "无法读取视频画面，请稍后重新查找") from exc
     else:
-        found = photo_detections(storage.bucket.get_object(preview.image_key).read(), detector, detailed_photo)
+        found = photo_detections(storage.read_object(preview.image_key), detector, detailed_photo)
     for face in found:
         face.pop("_quality", None)
         face.pop("_usable", None)

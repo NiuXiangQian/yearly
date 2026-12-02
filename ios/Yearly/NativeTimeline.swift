@@ -124,9 +124,11 @@ struct NativeMediaImage: View {
         }
 
         do {
-            let resource = try await session.previewResource(mediaID: mediaID, fileID: fileID, purpose: requestedPurpose, inTrash: inTrash)
+            let resource = try await session.previewResource(
+                mediaID: mediaID, fileID: fileID, purpose: requestedPurpose, inTrash: inTrash, waitForReady: true
+            )
             guard let raw = resource.url, let url = AppConfiguration.httpsURL(raw) else {
-                throw UploadFailure(message: "预览正在准备。")
+                throw UploadFailure(message: "图片预览暂时不可用。")
             }
             let result = try await NativeMediaNetwork.image(url, maximumDimension: requestedPurpose == "thumbnail" ? 512 : 2048)
             try Task.checkCancellation()

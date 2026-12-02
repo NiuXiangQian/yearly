@@ -1,13 +1,14 @@
 import argparse
 import getpass
 import json
+import logging
 from datetime import timedelta
 from pathlib import Path
 from sqlalchemy import select, delete
 from .db import SessionLocal, now
 from .models import User, UploadTask, MediaFile, Media, UserSession, LoginGuard, Captcha
 from .security import passwords
-from .storage import get_storage, verify_object, OSSStorage
+from .storage import get_storage, get_transfer_storage, verify_object
 from .backup import backup_objects, restore_manifest
 
 
@@ -17,7 +18,7 @@ def main():
     user = sub.add_parser("create-admin")
     user.add_argument("username")
     sub.add_parser("cleanup")
-    sub.add_parser("verify-oss")
+    sub.add_parser("verify-oss", help="核验 OSS 和 COS 原件的完整性元数据")
     sub.add_parser("configure-archive")
     previews = sub.add_parser("generate-previews")
     previews.add_argument("--watch", action="store_true")
@@ -38,9 +39,10 @@ def main():
     restore.add_argument("--owner-id", required=True, type=int)
     restore.add_argument("--objects")
     args = parser.parse_args()
+    logging.getLogger("oss2").setLevel(logging.WARNING)
+    logging.getLogger("qcloud_cos").setLevel(logging.WARNING)
     if args.command == "organize-memories":
         from .organization import organize_background
-        logging = __import__("logging")
         logging.basicConfig(level=logging.INFO)
         print("已自动整理:", organize_background(args.watch, args.limit))
     elif args.command == "setup-face-models":
@@ -48,34 +50,30 @@ def main():
         setup_models()
         print("YuNet / SFace 人脸模型已安装并通过 SHA-256 校验")
     elif args.command == "build-search-index":
-        import logging
         from .ai_search import build_index
         if args.limit < 1:
             parser.error("--limit 必须大于 0")
         logging.basicConfig(level=logging.INFO)
-        logging.getLogger("oss2").setLevel(logging.WARNING)
         logging.getLogger("httpx").setLevel(logging.WARNING)
-        storage = None if args.sync_only else OSSStorage(internal=True)
+        storage = None if args.sync_only else get_transfer_storage()
         count = build_index(storage, args.limit, args.watch, args.retry_failed, args.sync_only)
         print("已同步向量:" if args.sync_only else "已处理索引:", count)
     elif args.command == "generate-previews":
-        import logging
         import signal
         from .previews import generate_previews
 
         logging.basicConfig(level=logging.INFO)
-        logging.getLogger("oss2").setLevel(logging.WARNING)
 
         def stop_worker(signum, frame):
             raise KeyboardInterrupt
 
         signal.signal(signal.SIGTERM, stop_worker)
         try:
-            generate_previews(OSSStorage(internal=True), args.watch, args.retry_failed)
+            generate_previews(get_transfer_storage(), args.watch, args.retry_failed)
         except KeyboardInterrupt:
             pass
     elif args.command == "configure-archive":
-        get_storage().configure_archive()
+        get_storage().oss.configure_archive()
         print("已配置深度冷归档生命周期，仅匹配预览就绪标记的 originals/ 对象，上传满1天后转换")
     elif args.command == "create-admin":
         password = getpass.getpass("新管理员密码（至少12位）: ")
@@ -113,7 +111,7 @@ def main():
                 .where(MediaFile.upload_status == "complete")
                 .execution_options(yield_per=100)
             ):
-                verify_object(file, storage.head(file))
+                verify_object(file, storage.for_key(file.oss_object_key).head(file))
                 count += 1
         print(
             f"已验证 {count} 个对象的大小、CRC64 和 SHA-256 元数据。字节 SHA-256 审计请运行 backup。"
@@ -132,12 +130,7 @@ def main():
             for task in tasks:
                 file = db.get(MediaFile, task.file_id)
                 if task.oss_upload_id:
-                    import oss2
-
-                    try:
-                        storage.abort(file, task.oss_upload_id)
-                    except oss2.exceptions.NoSuchUpload:
-                        pass
+                    storage.for_key(file.oss_object_key).abort(file, task.oss_upload_id)
                 task.status = "expired"
                 file.upload_status = "expired"
                 # Completed original objects remain recoverable and are never deleted by cleanup.

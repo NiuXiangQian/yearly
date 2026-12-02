@@ -22,7 +22,7 @@ struct UploadHTTPError: LocalizedError {
     var isServerPart = false
     var retryAfter: TimeInterval?
     var errorDescription: String? {
-        if isOSS { return "OSS 上传失败（\(status)），已保留分片，可重试。" }
+        if isOSS { return "云存储上传失败（\(status)），已保留分片，可重试。" }
         if isServerPart {
             if status == 507 { return "服务器上传空间不足，原件和已确认分片已保留。服务器释放空间后可重试。" }
             if status != 410 { return "服务器分片上传失败（\(status)），已完成分片可继续使用。" }

@@ -36,7 +36,7 @@ class PreviewCache:
         self.changed = Condition()
         self.downloads = {}
         self.workers = ThreadPoolExecutor(
-            max_workers=4, thread_name_prefix="oss-preview"
+            max_workers=4, thread_name_prefix="media-preview"
         )
 
     def _make_room(self, current, required):
@@ -69,15 +69,13 @@ class PreviewCache:
         if excess > 0:
             raise OSError("Preview cache has insufficient space")
 
-    def _fill(self, target, download, bucket, key, process):
+    def _fill(self, target, download, storage, key, process):
         try:
-            upstream = bucket.get_object(
-                key, params={"x-oss-process": process} if process else None
-            )
+            size, upstream = storage.open_object(key, process)
             try:
                 with self.changed:
-                    self._make_room(download, upstream.content_length or CHUNK)
-                    download.size = upstream.content_length
+                    self._make_room(download, size or CHUNK)
+                    download.size = size
                     self.changed.notify_all()
                 with download.temporary.open("wb", buffering=0) as output:
                     while chunk := upstream.read(CHUNK):
@@ -112,9 +110,9 @@ class PreviewCache:
                 self.downloads.pop(target)
                 self.changed.notify_all()
 
-    def response(self, bucket, key, process, mime, byte_range, head):
+    def response(self, storage, key, process, mime, byte_range, head):
         name = hashlib.sha256(
-            f"{bucket.bucket_name}\0{key}\0{process}".encode()
+            f"{storage.bucket_name}\0{key}\0{process}".encode()
         ).hexdigest()
         target = self.directory / f"{name}.preview"
         with self.changed:
@@ -135,7 +133,7 @@ class PreviewCache:
                         download = Download(Path(temporary.name))
                     self.downloads[target] = download
                     self.workers.submit(
-                        self._fill, target, download, bucket, key, process
+                        self._fill, target, download, storage, key, process
                     )
                 self.changed.wait_for(
                     lambda: download.size is not None

@@ -210,7 +210,7 @@ final class UploadRedirectPolicy: NSObject, URLSessionTaskDelegate {
         let signed = try JSONDecoder().decode(Signed.self, from: await request(path, body: Data("{}".utf8)))
         guard let url = AppConfiguration.httpsURL(signed.url) else { throw UploadFailure(message: "服务端返回了不安全的上传地址。") }
         if route == .server && !isServerPart(url) { throw UploadFailure(message: "家庭站点未返回服务器上传地址。") }
-        if route == .oss && isServerPart(url) { throw UploadFailure(message: "家庭站点未返回 OSS 直传地址。") }
+        if route == .oss && isServerPart(url) { throw UploadFailure(message: "家庭站点未返回云存储直传地址。") }
         return url
     }
     private func isServerPart(_ url: URL) -> Bool {
