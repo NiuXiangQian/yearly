@@ -148,13 +148,39 @@ def test_cutover_pins_both_buckets_through_resume_and_backup(context, monkeypatc
     assert list(storage.cos.objects.values()) == [cos_bytes]
 
 
-def test_cos_sdk_presigns_parts_and_verifies_cloud_crc(monkeypatch):
+@pytest.fixture
+def cos_configuration(monkeypatch):
     cfg = settings()
     monkeypatch.setattr(cfg, "cos_region", "ap-beijing")
     monkeypatch.setattr(cfg, "cos_bucket", "yearly-test-1250000000")
     monkeypatch.setattr(cfg, "cos_secret_id", "synthetic-secret-id")
     monkeypatch.setattr(cfg, "cos_secret_key", "synthetic-secret-key")
-    monkeypatch.setattr(cfg, "cos_custom_domain", "https://cos.example.test")
+    return cfg
+
+
+@pytest.mark.parametrize("use_internal, custom_domain", [
+    (False, ""),
+    (True, ""),
+    (True, "https://cos.example.test"),
+])
+def test_cos_server_endpoint_and_public_signing(monkeypatch, cos_configuration, use_internal, custom_domain):
+    monkeypatch.setattr(cos_configuration, "cos_use_internal_endpoint", use_internal)
+    monkeypatch.setattr(cos_configuration, "cos_custom_domain", custom_domain)
+    storage = COSStorage()
+    file = SimpleNamespace(oss_object_key="cos/originals/test.jpg")
+    send = Mock(return_value=SimpleNamespace(headers={"Content-Length": "8"}))
+    monkeypatch.setattr(storage.client, "send_request", send)
+    assert storage.object_size(file.oss_object_key) == 8
+    bucket = cos_configuration.cos_bucket
+    public_host = f"{bucket}.cos.ap-beijing.myqcloud.com"
+    internal_host = f"{bucket}.cos-internal.ap-beijing.tencentcos.cn"
+    assert urlsplit(send.call_args.kwargs["url"]).netloc == (internal_host if use_internal else public_host)
+    for signed in (storage.sign_part(file, "session-1", 1), storage.download_url(file)):
+        assert urlsplit(signed).netloc == (urlsplit(custom_domain).netloc or public_host)
+
+
+def test_cos_sdk_presigns_parts_and_verifies_cloud_crc(monkeypatch, cos_configuration):
+    monkeypatch.setattr(cos_configuration, "cos_custom_domain", "https://cos.example.test")
     storage = COSStorage()
     file = SimpleNamespace(oss_object_key="cos/originals/test.jpg", **file_payload())
     signed = urlsplit(storage.sign_part(file, "session-1", 7))

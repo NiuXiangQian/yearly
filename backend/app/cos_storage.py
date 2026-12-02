@@ -30,10 +30,15 @@ class COSStorage:
             Region=cfg.cos_region, SecretId=cfg.cos_secret_id, SecretKey=cfg.cos_secret_key,
             Scheme="https", Timeout=30, SignHost=True,
         )
-        self.client = CosS3Client(CosConfig(**options))
+        self.client = CosS3Client(CosConfig(
+            EnableOldDomain=not cfg.cos_use_internal_endpoint,
+            EnableInternalDomain=cfg.cos_use_internal_endpoint,
+            **options,
+        ))
+        signing_domain = urlsplit(cfg.cos_custom_domain).netloc or None
         self.signer = (
-            CosS3Client(CosConfig(Domain=urlsplit(cfg.cos_custom_domain).netloc, **options))
-            if cfg.cos_custom_domain else self.client
+            CosS3Client(CosConfig(Domain=signing_domain, **options))
+            if signing_domain or cfg.cos_use_internal_endpoint else self.client
         )
 
     @staticmethod

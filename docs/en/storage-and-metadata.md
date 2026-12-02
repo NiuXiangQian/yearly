@@ -10,6 +10,8 @@ Use a private bucket with object and multipart permissions scoped to `cos/`. For
 
 Install the updated backend requirements and restart the API and preview worker. COS photos are verified and resized by the worker. It also produces compressed video and poster images. Keep both bucket configurations available while they hold files. `OSS_ARCHIVE_ORIGINALS` controls Alibaba OSS archival tagging.
 
+When the backend and COS bucket are in the same Tencent Cloud region, the default bucket hostname can resolve to a private address. Set `COS_USE_INTERNAL_ENDPOINT=true` to use the dedicated private hostname for server-side uploads, preview fetches, and backups. Direct client uploads and downloads use the public signing domain, including `COS_CUSTOM_DOMAIN` if set. [Private access from CVM](https://intl.cloud.tencent.com/document/product/213/43475) · [COS private endpoints](https://cloud.tencent.com/document/product/436/67768)
+
 ## People and pet relationships
 
 Profiles support all people and pets, who can share the same media or journal. The child association rules below also apply to other people and pets; see [People & pets](pets.md).

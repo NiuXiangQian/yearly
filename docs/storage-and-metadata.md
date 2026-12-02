@@ -13,12 +13,17 @@ COS_BUCKET=your-bucket-1250000000
 COS_SECRET_ID=
 COS_SECRET_KEY=
 COS_CUSTOM_DOMAIN=
+COS_USE_INTERNAL_ENDPOINT=false
 ```
 
 - 按服务端创建上传任务的时间选择存储。切换时刻起的新任务写入 COS，此前创建的任务继续写 OSS。一条实况照片的所有资源使用同一个桶，断点续传和重复提交沿用原任务。
 - `COS_START_AT` 留空时，新任务写 OSS。存量文件和已生成的预览按已记录的位置读取。有文件在用时，继续保留对应桶的配置和访问权限。
 - 使用私有 COS 桶，桶名含 APPID 后缀。为应用账号授予 `cos/` 下的读写、分片及查询权限，归档原件需要取回权限。恢复大文件时 SDK 还会列举桶内未完成的分片上传。网页所用的精确来源加入桶 CORS，COS 的签名域名加入站点 CSP 的 `img-src`、`media-src` 和 `connect-src`。若默认域名限制浏览器预览，填写已绑定 COS 的 HTTPS 自定义域名。 [腾讯云上传与权限](https://cloud.tencent.com/document/product/436/65820) · [COS 签名域名](https://cloud.tencent.com/document/faq/436/106517)
 - 安装更新后的 `backend/requirements.txt`，重启 API 和预览工作进程。COS 照片由 `generate-previews --watch` 校验原件并生成 WebP，视频沿用 FFmpeg 生成压缩预览和封面。预览完成后可通过云存储或服务器缓存浏览。原件使用标准存储，`OSS_ARCHIVE_ORIGINALS` 控制 OSS 的自动归档标记。
+
+### 腾讯云内网访问
+
+后端部署在与 COS 桶同地域的腾讯云 CVM 时，默认桶域名可经腾讯云 DNS 解析到内网。设置 `COS_USE_INTERNAL_ENDPOINT=true` 可让服务端直接使用专用内网域名 `<BucketName-APPID>.cos-internal.<Region>.tencentcos.cn`，适用于上传转存、预览回源和备份。客户端直传、直读和原件下载仍使用公网签名域名，优先使用 `COS_CUSTOM_DOMAIN`。重启 API 和预览进程后，可在部署服务器通过 `nslookup` 核对桶域名解析。 [腾讯云 CVM 访问 COS](https://intl.cloud.tencent.com/zh/document/product/213/43475) · [COS 专用内网域名](https://cloud.tencent.com/document/product/436/67768)
 
 ## 人物与宠物关联
 

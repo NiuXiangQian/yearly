@@ -33,6 +33,7 @@ class Settings(BaseSettings):
     cos_secret_id: str = Field(default="", repr=False)
     cos_secret_key: str = Field(default="", repr=False)
     cos_custom_domain: str = ""
+    cos_use_internal_endpoint: bool = False
     media_transfer_directory: Path = PROJECT_ROOT / ".local" / "media-transfer"
     preview_cache_max_bytes: int = Field(default=8 * 1024**3, gt=0)
     upload_part_size: int = 16 * 1024 * 1024
