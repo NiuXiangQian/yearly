@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <application android:name=".YearlyApplication" android:label="Yearly · 家庭时光"
         android:icon="@drawable/ic_yearly" android:theme="@style/Theme.Yearly"
         android:allowBackup="false" android:supportsRtl="true" android:usesCleartextTraffic="false">

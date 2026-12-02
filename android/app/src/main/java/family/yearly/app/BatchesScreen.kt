@@ -324,7 +324,10 @@ internal class NetworkPages {
 
     private var loading by mutableStateOf(true)
     private var error by mutableStateOf("")
-    private var total by mutableIntStateOf(0)
+    var total by mutableIntStateOf(0)
+        private set
+    var loadedPage by mutableIntStateOf(0)
+        private set
 
     suspend fun load(request: suspend () -> JSONObject) {
         loading = true
@@ -334,6 +337,7 @@ internal class NetworkPages {
             val items = result.objects("items")
             rows = if (page == 1) items else rows + items
             total = result.getInt("total")
+            loadedPage = page
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {

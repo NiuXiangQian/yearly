@@ -3,6 +3,7 @@ package family.yearly.app
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -21,20 +23,27 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
-import coil.request.ImageRequest
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import org.json.JSONArray
 
@@ -45,38 +54,24 @@ fun PreviewImage(
     modifier: Modifier = Modifier,
     purpose: String = "thumbnail",
     showBadge: Boolean = true,
+    contentScale: ContentScale = ContentScale.Crop,
+    backdrop: Color = MaterialTheme.colorScheme.surfaceVariant,
 ) {
     var retry by remember(memory.key) { mutableIntStateOf(0) }
-    val file = memory.primary
-    val resource by
-        produceState<MediaResource?>(null, memory.key, api.scope, purpose, retry) {
-            value = null
-            if (file != null) {
-                try {
-                    value = api.resource(memory, file, purpose, waitForReady = true)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (failure: Exception) {
-                    value = MediaResource(null, "failed", failure.message ?: "预览读取失败", "")
-                }
-            }
-        }
+    val resource by rememberPreviewResource(api, memory.id, memory.primary?.id, purpose, retry)
+    var imageFailed by remember(memory.key, retry) { mutableStateOf(false) }
     Box(
-        modifier.background(MaterialTheme.colorScheme.surfaceVariant),
+        modifier.background(backdrop),
         contentAlignment = Alignment.Center,
     ) {
         val url = resource?.url
-        if (url != null) {
+        if (url != null && !imageFailed) {
             AsyncImage(
-                ImageRequest.Builder(LocalContext.current)
-                    .data(url)
-                    .diskCacheKey("${api.scope}|${memory.id}|${file?.id}|$purpose")
-                    .memoryCacheKey("${api.scope}|${memory.id}|${file?.id}|$purpose")
-                    .build(),
+                rememberPreviewImageRequest(api, memory.id, memory.primary?.id, url, purpose),
                 memory.label,
                 Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop,
-                onError = { if (retry < 1) retry++ },
+                contentScale = contentScale,
+                onError = { if (retry == 0) retry++ else imageFailed = true },
             )
         } else {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -152,15 +147,20 @@ fun TimelineScreen(
                 if (model.filter.ascending) it else it.reversed()
             }
         }
+    val railWidth = if (railDays.size > 1) 44.dp else 0.dp
+    val gridStart = 16.dp
+    val gridWidth = LocalConfiguration.current.screenWidthDp.dp - railWidth - gridStart - 16.dp
+    val columns = ((gridWidth + 10.dp) / 130.dp).toInt().coerceAtLeast(1)
+    val monthCounts = remember(groups) { groups.keys.groupingBy { it.take(7) }.eachCount() }
     var railDay by remember { mutableStateOf<String?>(null) }
     var railHeld by remember { mutableStateOf(false) }
     var handledAnchor by rememberSaveable { mutableStateOf("") }
     val located = model.memories.firstOrNull { it.kind == "media" && it.id == filter.anchorMedia }
     LaunchedEffect(listDragged) { if (listDragged) railDay = null }
     val dayIndices =
-        remember(groups, collapsedMonths, expandedDays, expandAllDays, model.hasNewer) {
+        remember(groups, collapsedMonths, expandedDays, expandAllDays, columns, model.hasNewer) {
             buildMap<String, Int> {
-                var index = if (model.hasNewer) 1 else 0
+                var index = if (model.hasNewer) 2 else 1
                 var previousMonth = ""
                 groups.forEach { (day, rows) ->
                     val month = day.take(7)
@@ -173,7 +173,7 @@ fun TimelineScreen(
                         val count =
                             if (expandedDays[day] ?: expandAllDays) rows.size
                             else minOf(rows.size, 8)
-                        index += (count + 1) / 2
+                        index += (count + columns - 1) / columns
                         if (rows.size > 8) index++
                     }
                 }
@@ -200,10 +200,10 @@ fun TimelineScreen(
         if (index != null) {
             listState.scrollToItem(index)
             railDay = null
-        } else if (model.filter.anchor != day) {
-            model.applyFilter(model.filter.copy(anchor = day, anchorMedia = null))
-        } else {
-            railDay = null
+        } else if (!railHeld) {
+            if (model.filter.anchor != day) {
+                model.applyFilter(model.filter.copy(anchor = day, anchorMedia = null))
+            } else railDay = null
         }
     }
     LaunchedEffect(filter) {
@@ -250,8 +250,8 @@ fun TimelineScreen(
         filter.type.isNotBlank(), filter.restriction != null, filter.start.isNotBlank() || filter.end.isNotBlank(),
     ).count { it }
     Column(Modifier.fillMaxSize()) {
-        PageBar(
-            if (filter.byUpload) "刚上传的回忆" else "成长时间线",
+        CompactPageBar(
+            "成长时间线",
             actions = {
                 if (account.canWrite) TextButton({
                     selecting = !selecting
@@ -315,13 +315,26 @@ fun TimelineScreen(
                 modifier = Modifier.weight(1f).fillMaxHeight(),
                 contentPadding =
                     PaddingValues(
-                        start = if (railDays.size > 1) 0.dp else 16.dp,
+                        start = gridStart,
                         end = 16.dp,
-                        top = 16.dp,
-                        bottom = 16.dp,
+                        top = 10.dp,
+                        bottom = 20.dp,
                     ),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                item("timeline-summary") {
+                    if (!model.loading || groups.isNotEmpty()) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(if (filter.byUpload) "上传记录" else "所有回忆",
+                                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("${model.total} 项", style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
                 if (model.hasNewer)
                     item {
                         OutlinedButton(
@@ -337,41 +350,51 @@ fun TimelineScreen(
                     val month = day.take(7)
                     if (month != previousMonth) {
                         item("month-$month") {
-                            TextButton({
-                                collapsedMonths =
-                                    if (month in collapsedMonths) collapsedMonths - month
-                                    else collapsedMonths + month
+                            val collapsed = month in collapsedMonths
+                            Column(Modifier.fillMaxWidth().semantics {
+                                heading()
+                                stateDescription = if (collapsed) "已收起" else "已展开"
+                            }.clickable(enabled = !selecting) {
+                                collapsedMonths = if (collapsed) collapsedMonths - month else collapsedMonths + month
                             }) {
-                                Text(
-                                    month.replace("-", " 年 ") + if (month.length == 7) " 月" else "",
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                Icon(
-                                    if (month in collapsedMonths) Icons.Outlined.ExpandMore
-                                    else Icons.Outlined.ExpandLess,
-                                    "折叠月份",
-                                )
+                                Row(Modifier.heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(if (collapsed) Icons.Outlined.ChevronRight else Icons.Outlined.ExpandMore,
+                                        null, Modifier.size(17.dp), tint = MaterialTheme.colorScheme.primary)
+                                    Spacer(Modifier.width(7.dp))
+                                    Text(
+                                        if (month.length == 7 && month[4] == '-') "${month.take(4)}年${month.takeLast(2).trimStart('0')}月"
+                                        else "拍摄时间未知",
+                                        Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text("${monthCounts[month]} 天", style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             }
                         }
                         previousMonth = month
                     }
                     if (month !in collapsedMonths) {
                         item("day-$day") {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(Modifier.heightIn(min = 38.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.size(7.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
+                                Spacer(Modifier.width(9.dp))
                                 Text(
-                                    day,
+                                    day.replace('-', '.'),
                                     fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.weight(1f),
+                                    fontFamily = FontFamily.Serif,
+                                    modifier = Modifier.weight(1f).semantics { heading() },
                                 )
                                 Text(
                                     "${memories.size} 项",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 if (account.canWrite && !model.filter.byUpload && day != "日期未知") {
                                     Box {
-                                        IconButton({ dayMenu = day }) {
-                                            Icon(Icons.Outlined.MoreHoriz, "$day 的操作")
+                                        IconButton({ dayMenu = day }, Modifier.size(44.dp)) {
+                                            Icon(Icons.Outlined.MoreHoriz, "$day 的操作", Modifier.size(18.dp),
+                                                tint = MaterialTheme.colorScheme.primary)
                                         }
                                         DropdownMenu(dayMenu == day, { dayMenu = null }) {
                                             DropdownMenuItem({ Text("上传到这一天") }, {
@@ -436,13 +459,13 @@ fun TimelineScreen(
                         }
                         val visible =
                             if (expandedDays[day] ?: expandAllDays) memories else memories.take(8)
-                        visible.chunked(2).forEach { row ->
+                        visible.chunked(columns).forEach { row ->
                             item("row-${row.first().key}") {
-                                val swipe = if (selecting) Modifier.pointerInput(row.map { it.key }, account) {
+                                val swipe = if (selecting) Modifier.pointerInput(row.map { it.key }, account, columns) {
                                     var initialIDs: Set<Int> = emptySet()
                                     var start = 0
                                     var x = 0f
-                                    fun cellAt(value: Float) = if (value < size.width / 2f) 0 else 1
+                                    fun cellAt(value: Float) = (value * columns / size.width).toInt().coerceIn(0, columns - 1)
                                     detectHorizontalDragGestures(
                                         onDragStart = {
                                             initialIDs = swipeSelection
@@ -502,79 +525,10 @@ fun TimelineScreen(
                                                     },
                                                 )
                                         ) {
-                                            Box {
-                                                if (memory.kind == "event")
-                                                    Surface(
-                                                        Modifier.fillMaxWidth().aspectRatio(1f),
-                                                        color = MaterialTheme.colorScheme.surfaceVariant,
-                                                        shape = MaterialTheme.shapes.small,
-                                                    ) {
-                                                        Column(
-                                                            Modifier.padding(16.dp),
-                                                            verticalArrangement =
-                                                                Arrangement.spacedBy(8.dp),
-                                                        ) {
-                                                            Icon(
-                                                                Icons.AutoMirrored.Outlined
-                                                                    .MenuBook,
-                                                                null,
-                                                                tint =
-                                                                    MaterialTheme.colorScheme
-                                                                        .primary,
-                                                            )
-                                                            Text(
-                                                                memory.label,
-                                                                fontWeight = FontWeight.SemiBold,
-                                                                maxLines = 2,
-                                                            )
-                                                            Text(
-                                                                memory.raw.text("content"),
-                                                                style =
-                                                                    MaterialTheme.typography
-                                                                        .bodySmall,
-                                                                maxLines = 3,
-                                                            )
-                                                        }
-                                                    }
-                                                else
-                                                    PreviewImage(
-                                                        model.api,
-                                                        memory,
-                                                        Modifier.fillMaxWidth().aspectRatio(1f).clip(MaterialTheme.shapes.small),
-                                                    )
-                                                if (memory.id in selected && memory.kind == "media")
-                                                    Icon(
-                                                        Icons.Outlined.CheckCircle,
-                                                        "已选择",
-                                                        Modifier.align(Alignment.TopEnd)
-                                                            .padding(8.dp),
-                                                        tint = MaterialTheme.colorScheme.primary,
-                                                    )
-                                            }
-                                            if (memory.title.isNotBlank() && memory.kind == "media")
-                                                Text(
-                                                    memory.title,
-                                                    Modifier.padding(top = 6.dp),
-                                                    maxLines = 2,
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                )
-                                            val ages =
-                                                memory.children
-                                                    .map { profile ->
-                                                        "${profile.label} ${profile.age(memory.day)}"
-                                                    }
-                                                    .filter(String::isNotBlank)
-                                            if (ages.isNotEmpty())
-                                                Text(
-                                                    ages.joinToString(" · "),
-                                                    Modifier.padding(top = 4.dp),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color =
-                                                        MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
+                                            TimelineCard(model.api, memory, memory.id in selected, filter.byUpload)
                                         }
                                     }
-                                    if (row.size == 1) Spacer(Modifier.weight(1f))
+                                    repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
                                 }
                             }
                         }
@@ -670,7 +624,7 @@ fun TimelineScreen(
                 if (model.dates.isEmpty()) Text("当前范围内没有可定位的日期。")
                 else {
                     var position by remember { mutableFloatStateOf(0f) }
-                    val scale = remember(model.dates) { TimelineScale(model.dates) }
+                    val scale = remember(railDays) { TimelineScale(railDays) }
                     val selectedDay = scale.nearest(position.toDouble())
                     Text(selectedDay, style = MaterialTheme.typography.headlineSmall)
                     Slider(position, { position = it }, valueRange = 0f..1f)
@@ -717,6 +671,94 @@ fun TimelineScreen(
 }
 
 @Composable
+private fun TimelineCard(api: YearlyApi, memory: Memory, selected: Boolean, byUpload: Boolean) {
+    val colors = MaterialTheme.colorScheme
+    val typography = MaterialTheme.typography
+    val live = memory.type == "live_photo"
+    val video = memory.type == "video"
+    val title = memory.title.trim()
+    Box(Modifier.fillMaxWidth().aspectRatio(4f / 3f).clip(RoundedCornerShape(14.dp))) {
+        if (memory.kind == "event") {
+            Column(
+                Modifier.fillMaxSize().background(colors.primary.copy(alpha = .07f)).padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Text("成长日记", color = colors.primary, style = typography.labelSmall)
+                Text(memory.label, style = typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(memory.raw.text("content"), color = colors.onSurfaceVariant, style = typography.bodySmall,
+                    maxLines = 3, overflow = TextOverflow.Ellipsis)
+            }
+        } else {
+            PreviewImage(api, memory, Modifier.matchParentSize(), showBadge = false, contentScale = ContentScale.Fit,
+                backdrop = thumbnailBackdrop())
+            if (title.isNotEmpty() || video) {
+                Row(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().then(
+                        if (title.isNotEmpty()) Modifier.background(
+                            Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .70f)))
+                        ).padding(top = 20.dp) else Modifier
+                    ).padding(start = if (live) 62.dp else 9.dp, end = 8.dp, bottom = 7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(title, Modifier.weight(1f), color = Color.White, style = typography.labelMedium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (video) {
+                        Row(Modifier.background(Color.Black.copy(alpha = .75f), CircleShape)
+                            .padding(horizontal = 7.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Outlined.PlayArrow, "视频", Modifier.size(13.dp), tint = Color.White)
+                            memory.videoDuration?.let { Text(it, color = Color.White, style = typography.labelSmall) }
+                        }
+                    }
+                }
+            }
+            if (live) {
+                Row(Modifier.align(Alignment.BottomStart).padding(7.dp)
+                    .background(colors.surface.copy(alpha = .90f), CircleShape).padding(horizontal = 5.dp, vertical = 3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Outlined.MotionPhotosOn, null, Modifier.size(12.dp), tint = colors.onSurface)
+                    Text("LIVE", style = typography.labelSmall, color = colors.onSurface)
+                }
+            }
+            if (memory.kind == "media" && (selected || memory.sharingLocked)) {
+                Column(Modifier.align(Alignment.TopEnd).padding(7.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (memory.sharingLocked) Icon(Icons.Outlined.Lock, "禁止分享",
+                        Modifier.size(25.dp).background(colors.surface.copy(alpha = .90f), CircleShape).padding(5.dp),
+                        tint = colors.onSurface)
+                    if (selected) Icon(Icons.Outlined.CheckCircle, "已选择",
+                        Modifier.size(28.dp).background(colors.surface, CircleShape).padding(3.dp), tint = colors.primary)
+                }
+            }
+        }
+    }
+    if (memory.kind == "media") {
+        Column(Modifier.padding(top = 5.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            memory.children.filter { it.type == "child" }.forEach { child ->
+                val age = child.raw.text("age")
+                if (age.isNotEmpty()) Text("${child.label} · $age", style = typography.bodySmall, color = colors.onSurfaceVariant)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Icon(Icons.Outlined.AccountCircle, null, Modifier.size(13.dp), tint = colors.onSurfaceVariant)
+                Text("上传人 · ${memory.uploader}", style = typography.labelSmall, color = colors.onSurfaceVariant,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            if (byUpload) {
+                memory.uploadedAt?.let {
+                    Text("上传于 ${it.toLocalTime().format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))}",
+                        style = typography.labelSmall, color = colors.onSurfaceVariant)
+                }
+                Text("归档到 ${memory.day}", style = typography.labelSmall, color = colors.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun thumbnailBackdrop() = if (MaterialTheme.colorScheme.background.luminance() < .2f)
+    Color(0xFF1C1C1E) else Color(0xFFF2F2F7)
+
+@Composable
 private fun TimelineTools(
     filter: TimelineFilter,
     count: Int,
@@ -726,8 +768,12 @@ private fun TimelineTools(
     sort: (TimelineFilter) -> Unit,
 ) {
     var sorting by remember { mutableStateOf(false) }
+    val quiet = ButtonDefaults.filledTonalButtonColors(
+        containerColor = MaterialTheme.colorScheme.primary.copy(alpha = .09f),
+        contentColor = MaterialTheme.colorScheme.primary,
+    )
     val searchButton: @Composable (Modifier) -> Unit = { modifier ->
-        FilledTonalButton(search, modifier.heightIn(min = 48.dp), shape = MaterialTheme.shapes.small,
+        FilledTonalButton(search, modifier.heightIn(min = 44.dp), colors = quiet, shape = MaterialTheme.shapes.small,
             contentPadding = PaddingValues(horizontal = 12.dp)) {
             Icon(Icons.Outlined.Search, null, Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
@@ -735,23 +781,23 @@ private fun TimelineTools(
         }
     }
     val actions: @Composable RowScope.() -> Unit = {
-        val colors = if (count == 0) ButtonDefaults.filledTonalButtonColors() else ButtonDefaults.buttonColors()
-        Button(filterAction, Modifier.heightIn(min = 48.dp), shape = MaterialTheme.shapes.small,
+        val colors = if (count == 0) quiet else ButtonDefaults.buttonColors()
+        Button(filterAction, Modifier.heightIn(min = 44.dp), shape = MaterialTheme.shapes.small,
             colors = colors, contentPadding = PaddingValues(horizontal = 10.dp)) {
             Icon(Icons.Outlined.Tune, null, Modifier.size(16.dp))
             Spacer(Modifier.width(4.dp))
             Text(if (count == 0) "筛选" else "筛选 $count")
         }
-        FilledTonalButton(map, Modifier.heightIn(min = 48.dp), shape = MaterialTheme.shapes.small,
+        FilledTonalButton(map, Modifier.heightIn(min = 44.dp), colors = quiet, shape = MaterialTheme.shapes.small,
             contentPadding = PaddingValues(horizontal = 10.dp)) {
             Icon(Icons.Outlined.Map, null, Modifier.size(16.dp))
             Spacer(Modifier.width(4.dp))
             Text("地图")
         }
         Box {
-            FilledTonalButton({ sorting = true }, Modifier.heightIn(min = 48.dp).semantics {
+            FilledTonalButton({ sorting = true }, Modifier.heightIn(min = 44.dp).semantics {
                 contentDescription = "排序，${if (filter.byUpload) "按上传时间" else "按归档日期"}，${if (filter.ascending) "从旧到新" else "从新到旧"}"
-            }, shape = MaterialTheme.shapes.small, contentPadding = PaddingValues(horizontal = 10.dp)) {
+            }, colors = quiet, shape = MaterialTheme.shapes.small, contentPadding = PaddingValues(horizontal = 10.dp)) {
                 Icon(if (filter.ascending) Icons.Outlined.ArrowUpward else Icons.Outlined.ArrowDownward, null, Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
                 Text(if (filter.byUpload) "上传" else "归档")
@@ -769,23 +815,30 @@ private fun TimelineTools(
             }
         }
     }
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
-        if (maxWidth >= (336 * LocalDensity.current.fontScale).dp) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        if (maxWidth >= (390 * LocalDensity.current.fontScale).dp) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 searchButton(Modifier.weight(1f))
                 actions()
             }
-        } else Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        } else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             searchButton(Modifier.fillMaxWidth())
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), content = actions)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), content = actions)
         }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun FilterSheet(model: AppModel, isAdmin: Boolean, close: () -> Unit) {
-    var filter by remember { mutableStateOf(model.filter.copy(anchor = "", anchorMedia = null)) }
+fun FilterSheet(
+    model: AppModel,
+    isAdmin: Boolean,
+    initial: TimelineFilter = model.filter,
+    map: Boolean = false,
+    apply: (TimelineFilter) -> Unit = model::applyFilter,
+    close: () -> Unit,
+) {
+    var filter by remember { mutableStateOf(initial.copy(anchor = "", anchorMedia = null)) }
     var error by remember { mutableStateOf("") }
     MotionBottomSheet(onDismissRequest = close) { dismissSheet ->
         Column(Modifier.fillMaxWidth().fillMaxHeight(.85f).padding(horizontal = 16.dp)) {
@@ -796,7 +849,7 @@ fun FilterSheet(model: AppModel, isAdmin: Boolean, close: () -> Unit) {
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 SettingsGroup("影像") {
-                    Field("关键词", filter.search) { filter = filter.copy(search = it) }
+                    if (!map) Field("关键词", filter.search) { filter = filter.copy(search = it) }
                     Choice("影像类型", filter.type, listOf("" to "全部", "photo" to "照片", "video" to "视频", "live_photo" to "实况")) {
                         filter = filter.copy(type = it)
                     }
@@ -824,7 +877,7 @@ fun FilterSheet(model: AppModel, isAdmin: Boolean, close: () -> Unit) {
                     Modifier.weight(1f).heightIn(min = 48.dp)) { Text("清除筛选") }
                 Button({
                     if (filter.start.isNotBlank() && filter.end.isNotBlank() && filter.start > filter.end) error = "结束日期不能早于开始日期"
-                    else { model.applyFilter(filter); dismissSheet {} }
+                    else { apply(filter); dismissSheet {} }
                 }, Modifier.weight(1.5f).heightIn(min = 48.dp), shape = MaterialTheme.shapes.small) { Text("应用筛选") }
             }
         }

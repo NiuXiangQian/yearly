@@ -6,8 +6,10 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -21,9 +23,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
@@ -113,6 +118,7 @@ data class Destination(
     val day: String = "",
     val resource: String = "",
     val collection: List<Memory> = emptyList(),
+    val mapPreview: MapPreview? = null,
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -269,6 +275,7 @@ fun YearlyApp(model: AppModel) {
                                                     navigate,
                                                     locate,
                                                     destination.collection,
+                                                    destination.mapPreview,
                                                 )
                                             "media-edit" ->
                                                 MediaEditor(
@@ -417,4 +424,51 @@ fun PageBar(
                 actionIconContentColor = foreground,
             ),
     )
+}
+
+@Composable
+internal fun CompactPageBar(
+    title: String,
+    back: (() -> Unit)? = null,
+    immersive: Boolean = false,
+    closeText: Boolean = immersive,
+    actions: @Composable RowScope.() -> Unit = {},
+) {
+    val tint = if (immersive) Color(0xFFA6CCF0) else MaterialTheme.colorScheme.primary
+    val pill = when {
+        immersive -> Modifier.background(Color.White.copy(alpha = .12f), CircleShape)
+        closeText -> Modifier.background(tint.copy(alpha = .12f), CircleShape)
+        else -> Modifier
+    }
+    CompositionLocalProvider(LocalContentColor provides tint) {
+        Layout(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp),
+            content = {
+                Box {
+                    if (back != null && closeText) {
+                        TextButton(back, pill, colors = ButtonDefaults.textButtonColors(contentColor = tint)) { Text("关闭") }
+                    } else if (back != null) {
+                        IconButton(back) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回") }
+                    }
+                }
+                Row(pill, verticalAlignment = Alignment.CenterVertically, content = actions)
+                Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    color = if (immersive) Color.White else MaterialTheme.colorScheme.onBackground,
+                    style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            },
+        ) { slots, constraints ->
+            val loose = constraints.copy(minWidth = 0, minHeight = 0)
+            val start = slots[0].measure(loose)
+            val end = slots[1].measure(loose.copy(maxWidth = constraints.maxWidth - start.width))
+            val label = slots[2].measure(loose.copy(maxWidth = (constraints.maxWidth - start.width - end.width).coerceAtLeast(0)))
+            val height = constraints.constrainHeight(maxOf(start.height, end.height, label.height))
+            val width = constraints.maxWidth
+            layout(width, height) {
+                start.placeRelative(0, (height - start.height) / 2)
+                end.placeRelative(width - end.width, (height - end.height) / 2)
+                val x = ((width - label.width) / 2).coerceIn(start.width, width - end.width - label.width)
+                label.placeRelative(x, (height - label.height) / 2)
+            }
+        }
+    }
 }

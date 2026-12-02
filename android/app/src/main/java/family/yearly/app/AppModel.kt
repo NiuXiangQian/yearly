@@ -44,7 +44,7 @@ data class TimelineFilter(
     val anchor: String = "",
     val anchorMedia: Int? = null,
     val trash: Boolean = false,
-) {
+) : java.io.Serializable {
     val anchored get() = anchor.isNotEmpty() || anchorMedia != null
 
     fun parameters(): MutableList<Pair<String, String>> {

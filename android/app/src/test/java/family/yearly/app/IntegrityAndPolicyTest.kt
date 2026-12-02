@@ -130,9 +130,12 @@ class IntegrityAndPolicyTest {
     }
 
     @Test
-    fun dateRailUsesCalendarDistanceInsteadOfImageCount() {
+    fun dateRailSpacesExistingDatesEvenlyAcrossCalendarGaps() {
         val scale = TimelineScale(listOf("2026-11-10", "2026-11-09", "2020-01-01"))
-        assertTrue(scale.ratio("2026-11-09") < 0.001)
+        assertEquals(0.5, scale.ratio("2026-11-09"), 0.0)
+        assertEquals("2026-11-09", scale.nearest(0.41))
+        assertEquals(listOf("2026-11-10", "2020-01-01"), scale.markers(50f))
+        assertEquals(scale.days, scale.markers(180f))
         assertEquals("2020-01-01", scale.nearest(0.9))
         assertEquals("2026-11-10", scale.nearest(0.0))
         val oldestFirst = TimelineScale(listOf("2020-01-01", "2026-11-09", "2026-11-10"))

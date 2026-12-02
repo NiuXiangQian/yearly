@@ -311,8 +311,15 @@ class YearlyApi(private val context: Context, transport: OkHttpClient? = null) {
         file: MediaFile,
         purpose: String = "preview",
         waitForReady: Boolean = false,
+    ): MediaResource = resource(memory.id, file.id, purpose, waitForReady)
+
+    suspend fun resource(
+        mediaId: Int,
+        fileId: Int,
+        purpose: String,
+        waitForReady: Boolean,
     ): MediaResource {
-        val path = "/media/${memory.id}/files/${file.id}/url?purpose=$purpose"
+        val path = "/media/$mediaId/files/$fileId/url?purpose=$purpose"
         var resource = MediaResource.parse(getObject(path, true))
         while (waitForReady && resource.url == null && resource.status in listOf("pending", "processing")) {
             delay(15_000)

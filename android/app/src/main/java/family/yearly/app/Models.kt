@@ -1,7 +1,12 @@
 package family.yearly.app
 
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.Period
+import java.time.ZoneId
+import java.time.ZoneOffset
+import kotlin.math.ceil
+import kotlin.math.roundToInt
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -138,6 +143,7 @@ data class Memory(val raw: JSONObject) {
     val key = "$kind-$id"
     val title = raw.text("title")
     val label = title.ifBlank { raw.text("batch_name").ifBlank { "珍藏的瞬间" } }
+    val uploader = raw.text("owner_name").ifBlank { "未记录" }
     val type = raw.text("media_type", "photo")
     val videoDuration = if (type == "video" && !raw.isNull("duration_ms")) {
         val seconds = raw.getLong("duration_ms") / 1000
@@ -150,14 +156,16 @@ data class Memory(val raw: JSONObject) {
         listOf("timeline_day", "timeline_date", "taken_at_local", "start_at")
             .firstNotNullOfOrNull { raw.text(it).takeIf(String::isNotBlank) }
             ?.take(10) ?: "日期未知"
-    val uploadedDay =
+    val uploadedAt =
         raw.text("uploaded_at").takeIf(String::isNotBlank)?.let { timestamp ->
-            java.time.LocalDateTime.parse(timestamp.removeSuffix("Z"))
-                .atOffset(java.time.ZoneOffset.UTC)
-                .atZoneSameInstant(java.time.ZoneId.systemDefault())
-                .toLocalDate()
-                .toString()
-        } ?: "日期未知"
+            LocalDateTime.parse(timestamp.removeSuffix("Z"))
+                .atOffset(ZoneOffset.UTC)
+                .atZoneSameInstant(ZoneId.systemDefault())
+        }
+    val uploadedDay = uploadedAt?.toLocalDate()?.toString() ?: "日期未知"
+    val previewDateTime = raw.text("corrected_taken_at_local").ifBlank { raw.text("taken_at_local") }
+        .takeIf { !raw.optBoolean("time_unknown") && it.length >= 19 }
+        ?.take(19)?.replace('T', ' ') ?: day
     val files = raw.objects("files").map(MediaFile::parse)
     val primary = files.firstOrNull { it.role == "original" }
     val motion = files.firstOrNull { it.role == "live_video" }
@@ -209,24 +217,19 @@ data class MediaResource(
 fun byteLabel(bytes: Long): String =
     android.text.format.Formatter.formatShortFileSize(YearlyApplication.instance, bytes)
 
-/** Calendar spacing is independent of how many images happen to fall on a day. */
+/** Space the days with memories evenly, including when their calendar dates are far apart. */
 class TimelineScale(val days: List<String>) {
-    private val epochs = days.map { LocalDate.parse(it).toEpochDay().toDouble() }
-    private val span = (epochs.lastOrNull() ?: 0.0) - (epochs.firstOrNull() ?: 0.0)
-    private val positions = epochs.map { if (span == 0.0) 0.0 else (it - epochs.first()) / span }
-    private val byDay = days.zip(positions).toMap()
+    private val indices = days.withIndex().associate { (index, day) -> day to index }
+    private val span = days.lastIndex.coerceAtLeast(1).toDouble()
 
-    fun ratio(day: String): Double = byDay[day] ?: 0.0
+    fun ratio(day: String): Double = (indices[day] ?: 0) / span
 
-    fun nearest(ratio: Double): String {
-        val target = ratio.coerceIn(0.0, 1.0)
-        var lower = 0
-        var upper = days.lastIndex
-        while (lower < upper) {
-            val middle = (lower + upper) / 2
-            if (positions[middle] < target) lower = middle + 1 else upper = middle
-        }
-        if (lower > 0 && target - positions[lower - 1] <= positions[lower] - target) lower--
-        return days[lower]
+    fun nearest(ratio: Double): String = days[ceil(ratio.coerceIn(0.0, 1.0) * span - .5).toInt().coerceIn(days.indices)]
+
+    fun markers(heightDp: Float): List<String> {
+        if (days.size <= 2) return days
+        val step = ceil(44 * span / heightDp.coerceAtLeast(1f)).toInt().coerceAtLeast(1)
+        val count = (days.lastIndex / step + 1).coerceIn(2, days.size)
+        return List(count) { days[(it * span / (count - 1)).roundToInt()] }
     }
 }
