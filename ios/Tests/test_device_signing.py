@@ -10,6 +10,7 @@ import plistlib
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -51,7 +52,10 @@ def decode_profile(command, *, input, **kwargs):
 
 
 class DeviceSigningTests(unittest.TestCase):
-    settings = signing.Settings(TEAM, BUNDLE, DEVICES, FINGERPRINT, 'oss://private/ios-signing', 'yearly-ios-signing')
+    settings = signing.Settings(
+        TEAM, BUNDLE, DEVICES, FINGERPRINT, 'cos://private-1250000000/ios-signing',
+        'ap-beijing', 'test-secret-id', 'test-secret-key',
+    )
 
     def test_newer_profile_for_one_phone_or_other_certificate_does_not_replace_shared_set(self):
         sources = [profile(target, 3) for target in signing.TARGETS]
@@ -83,31 +87,30 @@ class DeviceSigningTests(unittest.TestCase):
         self.assertEqual(build.call_args.args[1].devices, frozenset({'DEVICE-A'}))
         self.assertEqual(set(build.call_args.args[2]), set(signing.TARGETS))
 
-    def test_oss_profiles_are_read_as_one_complete_object(self):
+    def test_cos_profiles_are_read_as_one_complete_object(self):
         packet = io.BytesIO()
         sources = {target: profile(target, 3) for target in signing.TARGETS}
         with zipfile.ZipFile(packet, 'w') as archive:
             for target, data in sources.items():
                 archive.writestr(f'{target}.mobileprovision', data)
-        with patch.object(signing, 'oss_read', return_value=packet.getvalue()) as read:
+        with patch.object(signing, 'cos_read', return_value=packet.getvalue()) as read:
             self.assertCountEqual(signing.shared_profiles(self.settings), sources.values())
             read.assert_called_once_with(self.settings, 'profiles.zip')
         with zipfile.ZipFile(packet, 'a') as archive:
             archive.writestr('identity.p12', b'not a profile')
-        with patch.object(signing, 'oss_read', return_value=packet.getvalue()):
+        with patch.object(signing, 'cos_read', return_value=packet.getvalue()):
             with self.assertRaises(signing.SigningError):
                 signing.shared_profiles(self.settings)
 
-    def test_oss_download_reads_binary_file_instead_of_cli_output(self):
+    def test_cos_download_reads_binary_response_body(self):
         data = b'\x00\x01\xff'
-
-        def download(command, *, check):
-            self.assertEqual(command[:3], ['ossutil', 'cp', signing.oss_object(self.settings, 'identity.p12')])
-            Path(command[3]).write_bytes(data)
-            return subprocess.CompletedProcess(command, 0, stdout=b'0.1(s) elapsed\n')
-
-        with patch.object(signing.subprocess, 'run', side_effect=download):
-            self.assertEqual(signing.oss_read(self.settings, 'identity.p12'), data)
+        body = SimpleNamespace(get_raw_stream=lambda: io.BytesIO(data))
+        with patch.object(signing, 'cos_request', return_value={'Body': body}) as request:
+            self.assertEqual(signing.cos_read(self.settings, 'identity.p12'), data)
+        request.assert_called_once_with(
+            self.settings, 'get_object', Bucket='private-1250000000',
+            Key=f'ios-signing/{TEAM}/{BUNDLE}/{FINGERPRINT}/identity.p12',
+        )
 
     def test_revoked_identity_is_never_selected(self):
         output = f'  1) {FINGERPRINT} "Apple Development: test" (CSSMERR_TP_CERT_REVOKED)\n'
@@ -124,11 +127,10 @@ class DeviceSigningTests(unittest.TestCase):
         for build_status, upload_status in ((0, 0), (65, 0), (0, 1)):
             with self.subTest(build_status=build_status, upload_status=upload_status), tempfile.TemporaryDirectory() as directory:
                 commands = []
+                uploads = []
 
                 def run(command, *, check):
                     commands.append(command)
-                    if command[0] == 'ossutil' and upload_status:
-                        raise subprocess.CalledProcessError(upload_status, command)
                     if command[0] != 'xcodebuild':
                         return
                     if build_status:
@@ -143,15 +145,24 @@ class DeviceSigningTests(unittest.TestCase):
                         'CFBundleVersion': '345',
                     }))
 
+                def request(settings, action, **params):
+                    self.assertEqual(settings, self.settings)
+                    self.assertEqual(action, 'put_object')
+                    uploads.append(params)
+                    if upload_status:
+                        raise signing.SigningError('COS upload failed')
+
                 root = Path(directory)
                 stdout = io.StringIO()
                 with (patch.object(signing, 'BUILD_ROOT', root),
                       patch.object(signing.subprocess, 'run', side_effect=run),
                       patch.object(signing.subprocess, 'check_output', side_effect=['a' * 40 + '\n', '']),
+                      patch.object(signing, 'cos_request', side_effect=request),
                       patch.dict(os.environ, {'YEARLY_DEVICE_CONFIGURATION': 'Debug'}),
                       redirect_stdout(stdout)):
                     if build_status or upload_status:
-                        with self.assertRaises(subprocess.CalledProcessError):
+                        failure = subprocess.CalledProcessError if build_status else signing.SigningError
+                        with self.assertRaises(failure):
                             signing.build_device('DEVICE-A', self.settings, profiles, FINGERPRINT, root)
                         self.assertNotIn('Built:', stdout.getvalue())
                         self.assertEqual(list(root.glob('Debug-*')), [])
@@ -167,14 +178,17 @@ class DeviceSigningTests(unittest.TestCase):
                 self.assertNotIn('-allowProvisioningDeviceRegistration', build)
                 if build_status:
                     self.assertEqual(len(commands), 1)
+                    self.assertEqual(uploads, [])
                     continue
-                verify, upload = commands[-2:]
+                verify = commands[-1]
                 self.assertEqual(verify[1:4], ['--verify', '--deep', '--strict'])
-                self.assertEqual(upload[:3], ['ossutil', 'api', 'put-object'])
-                key = upload[upload.index('--key') + 1]
-                self.assertRegex(key, rf'ios-signing/{TEAM}/{BUNDLE}/{FINGERPRINT}/builds/.+\.zip$')
-                self.assertEqual(upload[upload.index('--object-acl') + 1], 'private')
-                self.assertEqual(upload[upload.index('--forbid-overwrite') + 1], 'true')
+                upload, = uploads
+                self.assertEqual(upload['Bucket'], 'private-1250000000')
+                self.assertRegex(upload['Key'], rf'ios-signing/{TEAM}/{BUNDLE}/{FINGERPRINT}/builds/.+\.zip$')
+                self.assertEqual(upload['ACL'], 'private')
+                self.assertEqual(upload['ServerSideEncryption'], 'AES256')
+                self.assertEqual(upload['ForbidOverwrite'], 'true')
+                self.assertTrue(upload['EnableMD5'])
                 if upload_status:
                     continue
                 signs = commands[1:4]
@@ -184,8 +198,7 @@ class DeviceSigningTests(unittest.TestCase):
                     self.assertEqual((Path(cmd[-1]) / 'embedded.mobileprovision').read_bytes(), profiles[target].data)
                     entitlements = plistlib.loads(Path(cmd[cmd.index('--entitlements') + 1]).read_bytes())
                     self.assertEqual(entitlements['keychain-access-groups'], [f'{TEAM}.{BUNDLE}'])
-                path = upload[upload.index('--body') + 1].removeprefix('file://')
-                with zipfile.ZipFile(path) as archive:
+                with zipfile.ZipFile(io.BytesIO(upload['Body'])) as archive:
                     self.assertCountEqual(archive.namelist(), ['build.json', *(f'{t}.mobileprovision' for t in profiles)])
                     for target, selected in profiles.items():
                         self.assertEqual(archive.read(f'{target}.mobileprovision'), selected.data)
@@ -194,7 +207,7 @@ class DeviceSigningTests(unittest.TestCase):
                     self.assertEqual(build['build_number'], '345')
                     self.assertEqual(build['destination'], 'DEVICE-A')
                     self.assertEqual(build['certificate_sha1'], FINGERPRINT)
-                    self.assertEqual(build['identity'], signing.oss_object(self.settings, 'identity.p12'))
+                    self.assertEqual(build['identity'], signing.cos_object(self.settings, 'identity.p12'))
                     self.assertEqual(build['profiles']['YearlyAction']['uuid'], profiles['YearlyAction'].uuid)
                 self.assertIn('Built:', stdout.getvalue())
 

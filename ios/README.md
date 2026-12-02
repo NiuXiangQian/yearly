@@ -60,9 +60,9 @@ xcrun devicectl device process launch --device "$YEARLY_DEVICE_ID" family.yearly
 
 ## 两台 Mac 共用真机签名
 
-两台 Mac 的钥匙串导入同一份 Apple Development `.p12`，每次运行 `device` 从私有 OSS 读取同一份描述文件包。`profiles.zip` 包含主 App、分享扩展和操作扩展的三个描述文件，单台安装时三个文件都要覆盖 `YEARLY_DEVICE_ID` 指定的 iPhone。每次构建将本次嵌入的描述文件和 `build.json` 写入独立的 `builds/` 对象。同一证书的加密 `.p12` 备份复用已有对象，构建记录会关联该对象。签名 Mac 续签后主动更新共用描述文件，另一台 Mac 下次构建会自动读到。
+两台 Mac 的钥匙串导入同一份 Apple Development `.p12`，每次运行 `device` 从腾讯云私有 COS 读取同一份描述文件包。`profiles.zip` 包含主 App、分享扩展和操作扩展的三个描述文件，单台安装时三个文件都要覆盖 `YEARLY_DEVICE_ID` 指定的 iPhone。每次构建将本次嵌入的描述文件和 `build.json` 写入独立的 `builds/` 对象。同一证书的加密 `.p12` 备份复用已有对象，构建记录会关联该对象。签名 Mac 续签后主动更新共用描述文件，另一台 Mac 下次构建会自动读到。
 
-1. 在两台 Mac 安装 ossutil 2.x，使用名为 `yearly-ios-signing` 的 profile（`ossutil config --profile yearly-ios-signing`）。可以沿用部署配置里的现有私有 OSS bucket，使用独立的签名前缀。两台 Mac 都需要读取共用签名、写入 `builds/` 子路径。首次发布和续签的 Mac 另外需要写入共用签名对象。凭据保存在本机 ossutil 配置中。[ossutil 2.x 安装说明](https://help.aliyun.com/zh/oss/developer-reference/ossutil-overview/)
+1. 在两台 Mac 安装 uv，签名脚本会使用固定版本的腾讯云 COS Python SDK。可以沿用未开启版本控制的私有 COS 桶，使用独立的 `ios-signing/` 前缀。两台 Mac 都需要读取共用签名、写入 `builds/` 子路径。首次发布和续签的 Mac 另外需要写入共用签名对象。从密码管理器向运行命令的环境提供 `COS_SECRET_ID` 和 `COS_SECRET_KEY`。[uv 安装说明](https://docs.astral.sh/uv/getting-started/installation/)
 2. 在两台 Mac 的 `~/.config/yearly/ios-signing.json` 写入同一配置。设备用 `xcrun xctrace list devices` 或 Xcode 的硬件 UDID，证书用 `security find-identity -v -p codesigning` 显示的指纹。环境变量可覆盖对应配置。
 
    ```json
@@ -71,15 +71,16 @@ xcrun devicectl device process launch --device "$YEARLY_DEVICE_ID" family.yearly
      "YEARLY_BUNDLE_ID": "family.yearly.app",
      "YEARLY_SIGNING_DEVICES": "第一台硬件UDID,第二台硬件UDID",
      "YEARLY_SIGNING_SHA1": "有效开发证书的40位SHA1指纹",
-     "YEARLY_SIGNING_OSS_PREFIX": "oss://your-private-bucket/ios-signing"
+     "YEARLY_SIGNING_COS_PREFIX": "cos://your-private-bucket-1250000000/ios-signing",
+     "COS_REGION": "ap-beijing"
    }
    ```
 
-3. 首次启用或更换共用证书时，在指定签名 Mac 的 Xcode → Settings → Accounts → Manage Certificates 导出包含证书和私钥的 `.p12`，使用至少 24 个字符的随机密码，并将密码存入密码管理器。必须运行 `./scripts/ios.sh signing-publish /安全路径/Yearly.p12`，先将 `identity.p12` 上传到私有 OSS 对应的证书指纹目录，再发布 `profiles.zip`。两个对象都开启服务端加密，密码通过独立渠道交接。
-4. 发布后运行 `./scripts/ios.sh signing-fetch-key /安全路径/Yearly-readback.p12`，确认备份能用保存的密码恢复同一证书和私钥，再用 `./scripts/ios.sh signing-check` 核对 OSS 描述文件。另一台 Mac 首次构建或接手续签时，使用同一命令下载 `.p12`，双击文件并输入密码，将证书和私钥导入登录钥匙串，然后运行 `./scripts/ios.sh signing-check`，确认指纹、三个到期时间和设备覆盖。日常按上面的 `device` 命令构建。需要 Release 时设置 `YEARLY_DEVICE_CONFIGURATION=Release`。
-5. 同一张证书续签时，先核验 OSS 上的 `identity.p12` 可下载、密码可取得，再由指定签名 Mac 更新三个覆盖本次续签目标的描述文件。将 `YEARLY_SIGNING_DEVICES` 设为本次发布的目标设备，运行 `./scripts/ios.sh signing-publish` 更新描述文件包，复用现有私钥备份。随后在目标 iPhone 上覆盖安装并逐台启动验收。需要更换证书时，先确认两台 iPhone 上的安装受影响范围，再按第 3、4 步发布和恢复新证书的签名材料。
+3. 首次启用或更换共用证书时，在指定签名 Mac 的 Xcode → Settings → Accounts → Manage Certificates 导出包含证书和私钥的 `.p12`，使用至少 24 个字符的随机密码，并将密码存入密码管理器。必须运行 `./scripts/ios.sh signing-publish /安全路径/Yearly.p12`，先将 `identity.p12` 上传到私有 COS 对应的证书指纹目录，再发布 `profiles.zip`。两个对象都开启 AES256 服务端加密，密码通过独立渠道交接。
+4. 发布后运行 `./scripts/ios.sh signing-fetch-key /安全路径/Yearly-readback.p12`，确认备份能用保存的密码恢复同一证书和私钥，再用 `./scripts/ios.sh signing-check` 核对 COS 描述文件。另一台 Mac 首次构建或接手续签时，使用同一命令下载 `.p12`，双击文件并输入密码，将证书和私钥导入登录钥匙串，然后运行 `./scripts/ios.sh signing-check`，确认指纹、三个到期时间和设备覆盖。日常按上面的 `device` 命令构建。需要 Release 时设置 `YEARLY_DEVICE_CONFIGURATION=Release`。
+5. 同一张证书续签时，先核验 COS 上的 `identity.p12` 可下载、密码可取得，再由指定签名 Mac 更新三个覆盖本次续签目标的描述文件。将 `YEARLY_SIGNING_DEVICES` 设为本次发布的目标设备，运行 `./scripts/ios.sh signing-publish` 更新描述文件包，复用现有私钥备份。随后在目标 iPhone 上覆盖安装并逐台启动验收。需要更换证书时，先确认两台 iPhone 上的安装受影响范围，再按第 3、4 步发布和恢复新证书的签名材料。
 
-OSS 路径包含 Team ID、主 Bundle ID 和证书 SHA-1。共用签名配置缺失、证书过期或被吊销、任一描述文件过期或未覆盖本次目标 iPhone、OSS 读取失败时，`device` 会在构建前报错。签名记录上传失败时，修复后重跑构建再安装。`signing-check` 在设置 `YEARLY_DEVICE_ID` 时检查该设备，省略时检查配置的所有目标设备。
+COS 路径包含 Team ID、主 Bundle ID 和证书 SHA-1。共用签名配置缺失、证书过期或被吊销、任一描述文件过期或未覆盖本次目标 iPhone、COS 读取失败时，`device` 会在构建前报错。签名记录上传失败时，修复后重跑构建再安装。`signing-check` 在设置 `YEARLY_DEVICE_ID` 时检查该设备，省略时检查配置的所有目标设备。
 
 一台手机安装新版本后，其他手机继续使用各自已内嵌的有效描述文件。描述文件到期前，用续签后的描述文件重新签名并覆盖安装；同一张仍有效的证书可继续使用。
 
