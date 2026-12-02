@@ -17,6 +17,8 @@ struct NativeCaptureSettings: Decodable {
     let exposureBias: Double?
     let exposureTime: Double?
     let swapsPixelAxes: Bool
+    let photographicStyle: String?
+    let appleStyle: [String: Double]?
 
     private enum Key: String, CodingKey {
         case original, exif = "{Exif}", lens = "LensModel", videoLens = "com.apple.quicktime.camera.lens_model"
@@ -24,6 +26,9 @@ struct NativeCaptureSettings: Decodable {
         case focal = "FocalLength", film = "FocalLenIn35mmFilm", equivalent = "FocalLengthIn35mmFormat"
         case aperture = "FNumber", bias = "ExposureBiasValue", compensation = "ExposureCompensation"
         case exposure = "ExposureTime", orientation = "Orientation"
+        case photographicStyle = "PhotographicStyle", videoStyle = "com.refblogs.yearly.photographic-style"
+        case xmp = "XMP", exportedStyle = "yearly:PhotographicStyle", cameraProfile = "CameraProfile", xmpProfile = "crs:CameraProfile"
+        case makerApple = "{MakerApple}", semanticStyle = "64"
     }
 
     init(from decoder: Decoder) throws {
@@ -63,6 +68,19 @@ struct NativeCaptureSettings: Decodable {
             let orientation = (try? original.decode(String.self, forKey: .orientation))?.lowercased() ?? ""
             swapsPixelAxes = orientation.hasSuffix("rotate 90 cw") || orientation.hasSuffix("rotate 270 cw")
         }
+        let maker = try? original.nestedContainer(keyedBy: Key.self, forKey: .makerApple)
+        let style = try? maker?.decode([String: Double].self, forKey: .semanticStyle)
+        appleStyle = style
+        let xmp = try? original.nestedContainer(keyedBy: Key.self, forKey: .xmp)
+        let presets: [Double: String] = [1: "标准", 2: "鲜明", 3: "高对比度", 4: "暖色", 5: "冷色"]
+        photographicStyle = [
+            try? original.decode(String.self, forKey: .photographicStyle),
+            try? original.decode(String.self, forKey: .videoStyle),
+            try? xmp?.decode(String.self, forKey: .exportedStyle),
+            style?["_3"].flatMap { presets[$0] },
+            try? xmp?.decode(String.self, forKey: .xmpProfile),
+            try? original.decode(String.self, forKey: .cameraProfile),
+        ].compactMap { $0 }.first { !$0.isEmpty }
     }
 }
 struct NativeMediaPosition: Decodable {
@@ -117,6 +135,7 @@ struct NativeTimelineItem: Decodable, Identifiable {
     var capture_location: String?
     var latitude: Double?
     var longitude: Double?
+    var altitude: Double?
     var corrected_taken_at_local: String?
     var corrected_offset_minutes: Int?
     var time_unknown: Bool?

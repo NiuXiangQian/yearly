@@ -1296,10 +1296,12 @@ struct NativeMediaDetail: View {
     @State private var confirmingDelete = false
     @State private var showingPeople = false
     @State private var savingToPhotos = false
+    @State private var previewSaveTask: Task<Void, Never>?
     @State private var deleting = false
     @State private var restoring = false
     private var item: NativeTimelineItem { detail.flatMap { $0.id == initial.id ? $0 : nil } ?? initial }
     private var inTrash: Bool { restoreFromTrash != nil }
+    private var canSavePreview: Bool { !inTrash && item.primary != nil && !savingToPhotos && !deleting }
     var body: some View {
         NavigationStack {
             ZStack {
@@ -1358,8 +1360,7 @@ struct NativeMediaDetail: View {
                                 if session.isAdmin {
                                     Button("确认人物与宠物", systemImage: "person.crop.rectangle") { stop(); showingPeople = true }
                                 }
-                                Button("保存到相册", systemImage: "square.and.arrow.down") { Task { await saveToPhotos() } }
-                                    .disabled(savingToPhotos || deleting)
+                                savePreviewButton
                                 if item.editable(by: session.account) {
                                     Button("移到回收站", systemImage: "trash", role: .destructive) { confirmingDelete = true }
                                         .disabled(savingToPhotos || deleting)
@@ -1422,7 +1423,7 @@ struct NativeMediaDetail: View {
                 playback?.phase = .ended
                 releasePlaybackAudio()
             }
-            .onDisappear { stop() }
+            .onDisappear { stop(); previewSaveTask?.cancel() }
             .onChange(of: scenePhase) { if $0 != .active { stop() } }
         }
     }
@@ -1574,6 +1575,9 @@ struct NativeMediaDetail: View {
                     .allowsHitTesting(false)
                 }
             }
+            .contextMenu {
+                if active && canSavePreview { savePreviewButton }
+            }
     }
 
     private func openMovedArchive() {
@@ -1590,16 +1594,31 @@ struct NativeMediaDetail: View {
         dragOrigin = .zero
     }
 
-    private func saveToPhotos() async {
-        guard !savingToPhotos, !deleting else { return }
+    private var savePreviewButton: some View {
+        Button("保存预览到相册", systemImage: "square.and.arrow.down") {
+            previewSaveTask = Task { await savePreviewToPhotos() }
+        }
+        .disabled(!canSavePreview)
+    }
+
+    private func savePreviewToPhotos() async {
+        guard canSavePreview else { return }
         stop()
         savingToPhotos = true
-        message = "正在下载原件并保存到相册…"
-        defer { savingToPhotos = false }
+        message = "正在保存预览到相册…"
+        defer { savingToPhotos = false; previewSaveTask = nil }
         do {
-            try await NativePhotoExport.save(item, session: session)
-            message = item.media_type == "live_photo" ? "实况照片已保存到系统相册。" : "原件已保存到系统相册。"
-        } catch { message = friendly(error) }
+            let current: NativeTimelineItem
+            if let detail, detail.id == initial.id {
+                current = detail
+            } else {
+                current = try await session.get("/media/\(initial.id)")
+            }
+            try await NativePhotoExport.save(current, session: session)
+            message = current.media_type == "live_photo" ? "实况照片预览已保存到系统相册。" : "预览已保存到系统相册。"
+        } catch {
+            if !Task.isCancelled { message = friendly(error) }
+        }
     }
 
     private func trash() async {

@@ -51,6 +51,9 @@ struct NativeMediaDetailsPanel: View {
                     if let lens = settings?.lens, !lens.isEmpty {
                         Text(lens).foregroundStyle(.secondary)
                     }
+                    if let style = settings?.photographicStyle {
+                        LabeledContent("摄影风格", value: style).foregroundStyle(.secondary)
+                    }
                     let facts = fileFacts
                     if !facts.isEmpty { Text(facts).foregroundStyle(.secondary) }
                 }

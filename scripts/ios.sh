@@ -76,6 +76,11 @@ verify() {
     "$IOS_ROOT/Yearly/OriginalMetadata.swift" "$IOS_ROOT/Yearly/PhotoOriginals.swift" "$IOS_ROOT/Yearly/SharedPhotoImport.swift" \
     "$IOS_ROOT/Tests/SharedMediaFixtures.swift" "$IOS_ROOT/Tests/SharedPhotoImportTests.swift" -o "$BUILD_ROOT/shared-photo-tests"
   "$BUILD_ROOT/shared-photo-tests"
+  swiftc "$IOS_ROOT/Yearly/UploadCore.swift" "$IOS_ROOT/Yearly/SiteOrigin.swift" \
+    "$IOS_ROOT/Yearly/UploadAPI.swift" "$IOS_ROOT/Yearly/NativeSession.swift" "$IOS_ROOT/Yearly/NativeTimelineStore.swift" "$IOS_ROOT/Yearly/NativeSharingStore.swift" \
+    "$IOS_ROOT/Yearly/OriginalMetadata.swift" "$IOS_ROOT/Yearly/NativePreviewEncoder.swift" \
+    "$IOS_ROOT/Tests/SharedMediaFixtures.swift" "$IOS_ROOT/Tests/NativePreviewExportTests.swift" -o "$BUILD_ROOT/preview-export-tests"
+  "$BUILD_ROOT/preview-export-tests"
   swiftc -parse-as-library "$IOS_ROOT/Tests/ShareActivationTests.swift" -o "$BUILD_ROOT/share-activation-tests"
   "$BUILD_ROOT/share-activation-tests" "$IOS_ROOT/YearlyShare/Info.plist" "$IOS_ROOT/YearlyAction/Info.plist"
 }
