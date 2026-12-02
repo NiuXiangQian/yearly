@@ -32,7 +32,7 @@ private final class MockHTTP: URLProtocol {
             body = "{\"media_id\":43,\"tasks\":[] }"
         case "/expired-part": status = 403
         case "/yearly/api/uploads/test-task/sign":
-            body = #"{"url":"https://cos.invalid/part"}"#
+            body = #"{"url":"https://cos.invalid/part","headers":{"Content-Type":"image/jpeg","x-cos-meta-sha256":"synthetic"}}"#
         default: break
         }
         let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
@@ -94,20 +94,27 @@ private final class MockHTTP: URLProtocol {
             if let bytes { precondition(bytes >= 0 && bytes <= payload.count) }
             progress.append(bytes)
         }
-        try await api.put(payload, to: URL(string: "https://cos.invalid/part")!, progress: report)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try payload.write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let signed = SignedUpload(url: URL(string: "https://cos.invalid/part")!,
+                                  headers: ["Content-Type": "image/jpeg", "x-cos-meta-sha256": "synthetic"])
+        try await api.put(file, offset: 0, length: Int64(payload.count), to: signed, progress: report)
         precondition(progress.first == 0 && progress.last == Int64(payload.count))
         let put = MockHTTP.captured().last!
         precondition(put.httpMethod == "PUT")
+        precondition(put.value(forHTTPHeaderField: "x-cos-meta-sha256") == "synthetic")
         for header in ["Cookie", "Origin", "Authorization", "X-CSRF-Token", "Idempotency-Key"] {
             precondition(put.value(forHTTPHeaderField: header) == nil)
         }
         let task = RemoteUpload(id: "test-task", media_id: 42, sha256: "hash", file_size: Int64(payload.count),
                                 file_role: "original", part_size: 1024, status: "uploading")
         let directURL = try await api.sign(task, number: 1)
-        precondition(directURL.host == "cos.invalid" && MockHTTP.captured().last?.url?.query == "number=1")
+        precondition(directURL.url.host == "cos.invalid" && MockHTTP.captured().last?.url?.query == "number=1")
         progress.removeAll()
         do {
-            try await api.put(payload, to: URL(string: "https://cos.invalid/expired-part")!, progress: report)
+            let expired = SignedUpload(url: URL(string: "https://cos.invalid/expired-part")!, headers: [:])
+            try await api.put(file, offset: 0, length: Int64(payload.count), to: expired, progress: report)
             fatalError("Expired PUT must fail")
         } catch let error as UploadHTTPError {
             precondition(error.status == 403 && progress.first == 0 && progress.last == .some(nil),

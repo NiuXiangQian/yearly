@@ -83,6 +83,11 @@ struct RemotePart: Codable { let number: Int; let size: Int64 }
 struct RemoteStatus: Decodable {
     let status: String
     let parts: [RemotePart]
+    var uploaded: Bool? = nil
+}
+struct SignedUpload: Decodable {
+    let url: URL
+    let headers: [String: String]
 }
 struct UploadCreation: Decodable {
     let media_id: Int
@@ -428,14 +433,16 @@ enum PhotoResourcePolicy {
 @MainActor protocol UploadService {
     func create(body: Data, key: UUID, withPermissions: Bool) async throws -> UploadCreation
     func status(_ task: RemoteUpload) async throws -> RemoteStatus
-    func sign(_ task: RemoteUpload, number: Int) async throws -> URL
-    func put(_ data: Data, to url: URL, progress: @escaping @MainActor (Int64?) -> Void) async throws
+    func sign(_ task: RemoteUpload, number: Int) async throws -> SignedUpload
+    func put(_ file: URL, offset: Int64, length: Int64, to signed: SignedUpload,
+             progress: @escaping @MainActor (Int64?) -> Void) async throws
     func complete(_ task: RemoteUpload) async throws
 }
 
 enum UploadActivity: String, CaseIterable {
     case checkingOriginal = "正在校验本机原件"
     case creatingUpload = "正在创建上传任务"
+    case checkingUpload = "正在核对上传状态"
     case checkingParts = "正在核对已传分片"
     case preparingPart = "正在准备文件分片"
     case requestingPartURL = "正在获取分片上传地址"
@@ -505,15 +512,42 @@ enum UploadActivity: String, CaseIterable {
                        checkpoint: (Int64, Bool) throws -> Void) async throws {
         guard let task = resource.task,
               task.sha256 == resource.sha256, task.file_size == resource.size, task.file_role == resource.role,
-              task.part_size > 0, task.part_size <= 64 * 1024 * 1024 else {
+              (0...(128 * 1024 * 1024)).contains(task.part_size) else {
             throw UploadFailure(message: "服务端任务与本机原件不匹配。")
         }
+        let direct = task.part_size == 0
         let status = try await retry(onRetry: { activity([.retrying]) }) {
-            activity([.checkingParts])
+            activity([direct ? .checkingUpload : .checkingParts])
             return try await service.status(task)
         }
         if status.status == "complete" { try checkpoint(resource.size, true); return }
         guard ["pending", "uploading"].contains(status.status) else { throw UploadFailure(message: "任务当前不可续传。") }
+        if direct {
+            if status.uploaded != true {
+                try await retry(onRetry: { activity([.retrying]) }) {
+                    activity([.transferring])
+                    let signed = try await service.sign(task, number: 1)
+                    var previous: Int64 = 0
+                    do {
+                        try await service.put(file, offset: 0, length: resource.size, to: signed) { bytes in
+                            if let bytes, bytes > 0 && bytes < previous { return }
+                            progress(bytes ?? 0, max(0, (bytes ?? 0) - previous))
+                            previous = bytes ?? 0
+                        }
+                    } catch let error as UploadHTTPError where error.isCloudPart && error.status == 409 {
+                        // The upload may have succeeded before a response was lost. Verify the object below.
+                    }
+                }
+            }
+            try checkpoint(resource.size, false)
+            progress(0, 0)
+            try await retry(onRetry: { activity([.retrying]) }) {
+                activity([.verifyingFile])
+                try await service.complete(task)
+            }
+            try checkpoint(resource.size, true)
+            return
+        }
         let size = Int64(task.part_size)
         let count = Int((resource.size + size - 1) / size)
         guard count <= 10000 else { throw UploadFailure(message: "分片数超出协议限制。") }
@@ -536,23 +570,21 @@ enum UploadActivity: String, CaseIterable {
         @MainActor func sendPart(_ number: Int) async throws -> (Int, Int64) {
             try Task.checkCancellation()
             let offset = Int64(number - 1) * size
-            let length = Int(min(size, resource.size - offset))
-            updatePart(number, .preparingPart)
-            let data = try await Task.detached(priority: .utility) { try FileIntegrity.block(file, offset: offset, count: length) }.value
+            let length = min(size, resource.size - offset)
             try await retry(onRetry: { updatePart(number, .retrying) }) {
                 updatePart(number, .requestingPartURL)
-                let url = try await service.sign(task, number: number)
+                let signed = try await service.sign(task, number: number)
                 updatePart(number, .preparingPart)
-                try await service.put(data, to: url) { bytes in
+                try await service.put(file, offset: offset, length: length, to: signed) { bytes in
                     let previous = inFlight[number] ?? 0
                     if let bytes, bytes > 0 && bytes < previous { return }
                     inFlight[number] = bytes
                     progress(inFlight.values.reduce(0, +), max(0, (bytes ?? 0) - previous))
-                    let stage: UploadActivity = bytes.map { $0 == Int64(length) ? .confirmingPart : .transferring } ?? .preparingPart
+                    let stage: UploadActivity = bytes.map { $0 == length ? .confirmingPart : .transferring } ?? .preparingPart
                     updatePart(number, stage)
                 }
             }
-            return (number, Int64(length))
+            return (number, length)
         }
 
         let pending = (1...count).filter { !uploaded.contains($0) }

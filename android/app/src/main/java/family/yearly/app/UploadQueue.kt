@@ -578,7 +578,7 @@ class UploadQueue(
                                 check(
                                     task.getLong("file_size") == resource.size &&
                                         task.getString("sha256") == resource.sha &&
-                                        task.getInt("part_size") in 1..(64 * 1024 * 1024)
+                                        task.getInt("part_size") in 0..(128 * 1024 * 1024)
                                 ) {
                                     "上传任务与原件不匹配"
                                 }
@@ -644,7 +644,9 @@ class UploadQueue(
             FileIntegrity.verify(file, resource.size, resource.sha, resource.crc)
         }
         val partSize = task.getInt("part_size").toLong()
-        val count = ((resource.size + partSize - 1) / partSize).toInt()
+        val direct = partSize == 0L
+        val span = if (direct) resource.size else partSize
+        val count = ((resource.size + span - 1) / span).toInt()
         check(count in 1..10000) { "分片数量超出上传协议限制" }
         val parts = status.objects("parts")
         val numbers = parts.map { it.getInt("number") }.toSet()
@@ -654,34 +656,34 @@ class UploadQueue(
                     val number = part.getInt("number")
                     number in 1..count &&
                         part.getLong("size") ==
-                            minOf(partSize, resource.size - (number - 1) * partSize)
+                            minOf(span, resource.size - (number - 1) * span)
                 }
         ) {
             "服务端分片记录不匹配"
         }
-        var completed = parts.sumOf { it.getLong("size") }
+        val objectUploaded = direct && status.getBoolean("uploaded")
+        var completed = if (objectUploaded) resource.size else parts.sumOf { it.getLong("size") }
         checkpoint(completed, false)
         for (number in 1..count) {
-            if (number in numbers) continue
+            if (objectUploaded || number in numbers) continue
             currentCoroutineContext().ensureActive()
-            val length = minOf(partSize, resource.size - (number - 1) * partSize)
+            val length = minOf(span, resource.size - (number - 1) * span)
             retryUpload {
-                val signed =
-                    api.write("/uploads/$taskId/sign?number=$number", "POST").getString("url")
+                val signed = api.write("/uploads/$taskId/sign?number=$number", "POST")
                 val completedBefore = completed
                 val started = System.nanoTime()
                 withContext(Dispatchers.IO) {
                     val coroutine = currentCoroutineContext()
                     val requestBody =
                         object : RequestBody() {
-                            // The multipart PUT signature uses the host header.
+                            // The request carries the exact Content-Type from the COS signature.
                             override fun contentType(): okhttp3.MediaType? = null
 
                             override fun contentLength() = length
 
                             override fun writeTo(sink: BufferedSink) {
                                 RandomAccessFile(file, "r").use { source ->
-                                    source.seek((number - 1) * partSize)
+                                    source.seek((number - 1) * span)
                                     val buffer = ByteArray(256 * 1024)
                                     var sent = 0L
                                     var lastReport = 0L
@@ -715,14 +717,19 @@ class UploadQueue(
                                 }
                             }
                         }
-                    val url = signed.toHttpUrl()
+                    val url = signed.getString("url").toHttpUrl()
                     check(url.isHttps) { "上传地址必须使用 HTTPS" }
-                    val call =
-                        api.client.newCall(Request.Builder().url(url).put(requestBody).build())
+                    val request = Request.Builder().url(url).put(requestBody)
+                    val headers = signed.getJSONObject("headers")
+                    for (name in listOf("Content-Type", "x-cos-meta-sha256", "x-cos-forbid-overwrite")) {
+                        if (headers.has(name)) request.header(name, headers.getString(name))
+                    }
+                    val call = api.client.newCall(request.build())
                     activeCalls[id] = call
                     try {
                         call.execute().use { response ->
-                            if (!response.isSuccessful) {
+                            // A lost response can lead to an overwrite conflict. Complete still checks the object.
+                            if (!response.isSuccessful && !(direct && response.code == 409)) {
                                 val code =
                                     Regex("<Code>([A-Za-z0-9]+)</Code>")
                                         .find(response.peekBody(4096).string())
@@ -730,7 +737,7 @@ class UploadQueue(
                                         ?.get(1)
                                 throw ApiFailure(
                                     response.code,
-                                    "原件上传失败（${response.code}${code?.let { "/$it" }.orEmpty()}），已保留分片，可重试。",
+                                    "原件上传失败（${response.code}${code?.let { "/$it" }.orEmpty()}），可重试。",
                                     objectStore = true,
                                 )
                             }

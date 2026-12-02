@@ -26,7 +26,7 @@ def test_repeat_upload_reuses_original_and_unions_children(context):
     assert item["timeline_day"] == "2024-03-31"
     assert context.client.get(f"/api/timeline?child_id={b['id']}").json()["total"] == 1
     assert context.storage.objects == before
-    assert context.storage.initiations == 1
+    assert context.storage.initiations == 0
     with context.db() as db:
         assert db.scalar(select(func.count()).select_from(MediaFile)) == 1
 

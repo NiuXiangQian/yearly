@@ -85,7 +85,7 @@ private final class BackgroundHTTP: URLProtocol {
         } else if path.hasSuffix("/sign") {
             let number = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!.queryItems!.first!.value!
             let id = request.url!.pathComponents[4]
-            body = ["url": "https://cos.invalid/parts/\(id)/\(number)"]
+            body = ["url": "https://cos.invalid/parts/\(id)/\(number)", "headers": [:]]
         } else if path.hasSuffix("/complete") {
             let id = request.url!.pathComponents[4]
             let size = Self.tasks[id]!["file_size"] as! Int

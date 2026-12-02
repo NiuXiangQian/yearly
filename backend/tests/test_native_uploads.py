@@ -26,8 +26,8 @@ def finish(context, task, content):
     client = context.client
     assert client.post(f"/api/uploads/{task['id']}/sign?number=1").status_code == 200
     with context.db() as db:
-        uid = db.get(UploadTask, task["id"]).oss_upload_id
-    context.storage.uploads[uid]["parts"][1] = content
+        key = db.get(MediaFile, task["file_id"]).oss_object_key
+    context.storage.objects[key] = content
     return client.post(f"/api/uploads/{task['id']}/complete")
 
 
@@ -131,9 +131,9 @@ def test_live_photo_does_not_publish_until_mov_verified_then_resumes(context):
         media = db.get(Media, result["media_id"])
         assert media.original_taken_at_local.isoformat() == "2020-01-02T03:04:05"
         assert media.original_offset_minutes == 480
-    assert context.storage.completions == 2
+    assert context.storage.completions == 0
     assert context.client.post("/api/uploads", json=body, headers={"Idempotency-Key": str(uuid4())}).json()["duplicate"] is True
-    assert context.storage.initiations == 2
+    assert context.storage.initiations == 0
 
 
 def test_native_key_is_owner_scoped_and_cannot_be_injected(context):

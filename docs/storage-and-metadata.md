@@ -14,7 +14,7 @@ COS_SECRET_KEY=
 COS_CUSTOM_DOMAIN=
 ```
 
-浏览器和 App 用短期分片签名直传 COS。签名默认使用桶的公网域名，`COS_CUSTOM_DOMAIN` 可指定已绑定 COS 的 HTTPS 域名。API、预览、搜索及备份访问 `<BucketName-APPID>.cos-internal.<Region>.tencentcos.cn`。客户端从站点同源链接获取预览和原件。部署前在 CVM 验证内网域名可解析并可访问。 [COS 内网域名](https://cloud.tencent.com/document/product/436/67768)
+浏览器和 App 用短期上传签名直传 COS。签名默认使用桶的公网域名，`COS_CUSTOM_DOMAIN` 可指定已绑定 COS 的 HTTPS 域名。API、预览、搜索及备份访问 `<BucketName-APPID>.cos-internal.<Region>.tencentcos.cn`。客户端从站点同源链接获取预览和原件。部署前在 CVM 验证内网域名可解析并可访问。 [COS 内网域名](https://cloud.tencent.com/document/product/436/67768)
 
 已有站点切换时，复制对象需保留数据库记录的原键和文件内容，以及原件的 `x-cos-meta-sha256` 元数据。已复制的预览可以独立浏览。缺失原件会显示暂不可下载，复制到对应键后可重新请求。`verify-cos` 核对原件的大小、CRC64 和 SHA-256 元数据。
 
@@ -24,9 +24,9 @@ COS_CUSTOM_DOMAIN=
 
 ## 数据流与完整性
 
-客户端流式计算 SHA-256 与 CRC64/XZ。API 创建上传任务，返回短期签名，客户端直接向 COS PUT。API 查询已上传分片、合并并经内网验证对象大小和 CRC64。全部资源完成后发布影像。新原件使用 `originals/YYYY/MM/UUID.ext`，上传的预览使用 `previews/YYYY/MM/UUID.ext`，头像使用 `avatars/`。合并时禁止覆盖。完整备份会重新计算原件字节的 SHA-256。 [COS CRC64 校验](https://intl.cloud.tencent.com/document/product/436/44906)
+客户端流式计算 SHA-256 与 CRC64/XZ。API 创建上传任务，返回短期签名，客户端直接向 COS PUT。不超过 128 MiB 的单个资源通过一次 PUT 直接上传，超过 128 MiB 则每片 128 MiB（末片可更小）。API 在分片模式下查询并合并分片，两种模式都经内网 HEAD 验证对象大小、CRC64 和 SHA-256 元数据。全部资源完成后发布影像。新原件使用 `originals/YYYY/MM/UUID.ext`，上传的预览使用 `previews/YYYY/MM/UUID.ext`，头像使用 `avatars/`。直传和分片合并均要求 COS 禁止覆盖。完整备份会重新计算原件字节的 SHA-256。 [COS CRC64 校验](https://intl.cloud.tencent.com/document/product/436/44906)
 
-客户端按任务返回的分片大小续传，查询 COS 已确认的分片。签名有效 15 分钟，任务有效 7 天。iOS 后台 URLSession 继续从本机文件发送分片。
+任务的 `part_size=0` 表示整文件 PUT，正数表示该任务的分片大小。客户端在 PUT 时携带签名接口返回的 `headers`。恢复直传时查询对象是否已落盘，恢复分片时查询 COS 已确认的分片；随后调用完成接口校验。签名有效 15 分钟，任务有效 7 天。iOS 后台 URLSession 从本机文件发送。
 
 列表、头像和日记封面使用最长边 480px 的 WebP，详情使用最长边 1600px 的 WebP，视频列表加载封面。预览生成后，API 首次从 COS 内网读取并边传输边缓存。原件由 API 从 COS 内网流式读取。`/media/{mid}/files/{fid}/url` 返回 5 分钟有效的同源地址。查看原件使用 `purpose=original`，下载使用 `download=true`。预览和原件支持 `HEAD` 与单个 HTTP `Range`。回收站的 `status=deleted` 仅授权预览可见的已删除影像。
 
@@ -47,7 +47,7 @@ iOS 提交限制性权限使用 `POST /api/uploads/with-permissions`，其余分
 ## Bucket 权限与网页 CORS
 
 - 使用私有 Bucket。应用账号按需授予 `originals/`、`previews/` 和 `avatars/` 的读写与分片权限。原件启用归档时需恢复对象权限。
-- 按 [CORS 模板](../deploy/cos-cors.xml) 将网页实际来源加入 COS CORS，允许签名 PUT 和 Content-Type。Nginx CSP 的 `connect-src` 添加上传签名域名，图片和视频保持同源。 [COS CORS](https://cloud.tencent.com/document/product/436/13318)
+- 按 [CORS 模板](../deploy/cos-cors.xml) 将网页实际来源加入 COS CORS，允许签名 PUT 和 `Content-Type`、`x-cos-meta-sha256`、`x-cos-forbid-overwrite` 请求头。Nginx CSP 的 `connect-src` 添加上传签名域名，图片和视频保持同源。 [COS CORS](https://cloud.tencent.com/document/product/436/13318)
 - 验收时检查浏览器 PUT 的目标及完整性校验结果，再验证同源预览和原件下载。
 
 ## 照片解析
@@ -117,7 +117,7 @@ Mac「照片」App 直接拖拽到浏览器通常只交付静态导出副本。�
 
 PhotoKit 读取 PHAsset 的未修改 `.photo` / `.video`，Live Photo 同组 `.photo + .pairedVideo`；只有完整尺寸编辑后资源可用时会明确提示，不混用不同版本。原始字节直接写入私有缓存，不转 HEIC/JPEG、不转码 MOV。使用可取消的 PHAssetResourceManager 字节流，以支持 iCloud 下载进度、取消和磁盘预算。
 
-原生端按 4 MiB 流式计算 SHA-256 与 CRC64/XZ，上传按 API 任务实际返回的 `part_size`（当前代码默认 **16 MiB**，与上文历史 4 MiB 文案不同）。复用 `/uploads`、`/{id}`、`/{id}/sign`、`/{id}/complete` 及现有去重、关联和 HEAD 校验。一次创建 Live Photo 两份资源，全部完成才发布。原生请求可选携带 `Idempotency-Key`，服务端用原有元数据 JSON 保存回执，避免创建响应丢失后重复创建；无需数据库迁移。创建阶段锁定当前读，阻止不同账号并发创建相同原件；重复未完成任务返回 409，同一幂等请求仍能恢复。已完成重复跳过 COS 上传并合并关联。
+原生端按 4 MiB 流式计算 SHA-256 与 CRC64/XZ，上传根据 API 返回的 `part_size` 选择整文件 PUT 或分片续传。复用 `/uploads`、`/{id}`、`/{id}/sign`、`/{id}/complete` 及现有去重、关联和 HEAD 校验。一次创建 Live Photo 两份资源，全部完成才发布。原生请求可选携带 `Idempotency-Key`，服务端用原有元数据 JSON 保存回执，避免创建响应丢失后重复创建；无需数据库迁移。创建阶段锁定当前读，阻止不同账号并发创建相同原件；重复未完成任务返回 409，同一幂等请求仍能恢复。已完成重复跳过 COS 上传并合并关联。
 
 任务和缓存跨启动保存；进入后台暂停，前台续传；强制结束后需继续任务，不承诺无限后台运行。缓存上限 8 GiB，预留 512 MiB。原生元数据中 PhotoKit 辅助日期/GPS 与原始嵌入值分开，不把导入时间当拍摄时间。详见[中文 iOS 开发、使用、免费安装与续签说明](../ios/README.md)，包含实际测试范围和未完成的真机验收项。免费 Personal Team 的签名需按 Apple 的 7 天有效期重新安装续签。
 
@@ -157,7 +157,7 @@ WebKit 已登记[多选照片准备期间没有反馈的问题](https://bugs.web
 
 孩子档案支持直接选择 JPG、PNG、WebP、HEIC / HEIF 图片（最大 20 MB），本地预览后随档案保存上传。浏览器按中心裁出正方形并压缩到不超过 512×512 的 JPEG，不携带原图 EXIF / GPS。独立头像仅保存压缩副本，原始家庭影像仍需从正常上传入口收藏。
 
-头像沿用私有 COS、分片完整性校验和短期签名读取，按 `purpose=avatar` 与普通影像隔离；不会出现在媒体列表、日历 / 年龄时间线或回忆数量中。头像对象保存在 `avatars/` 下，计入实际存储用量并包含在原有完整备份 / 恢复流程中。已有照片仍可直接设为头像。更换或清除只改变档案引用，不删除家庭原件。
+头像沿用私有 COS、整文件完整性校验和短期签名读取，按 `purpose=avatar` 与普通影像隔离；不会出现在媒体列表、日历 / 年龄时间线或回忆数量中。头像对象保存在 `avatars/` 下，计入实际存储用量并包含在原有完整备份 / 恢复流程中。已有照片仍可直接设为头像。更换或清除只改变档案引用，不删除家庭原件。
 
 
 ## 拖动整理与恢复默认排序

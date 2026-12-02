@@ -14,7 +14,7 @@ from .accounts import require_editable, can_edit
 from .services import pin_manual_people, require_row, set_children, apply_time, validate_children
 from .models import MediaChild
 from .storage import get_storage, verify_object
-from .cos_storage import COS_MIN_PART_SIZE
+from .cos_storage import UPLOAD_PART_SIZE
 from .config import settings
 from .visibility import visible_query
 
@@ -240,7 +240,6 @@ def create_upload(
             "notice": notice,
         }
     created_at = now()
-    minimum_part_size = max(cfg.upload_part_size, COS_MIN_PART_SIZE)
     fields = data.model_dump(exclude={"files", "metadata", "child_ids", "time_source"} | permission_fields)
     media = Media(**fields, **permissions, owner_id=user.id, original_time_source=data.time_source)
     apply_time(media)
@@ -292,7 +291,7 @@ def create_upload(
             owner_id=user.id,
             media_id=media.id,
             file_id=file.id,
-            part_size=max(minimum_part_size, math.ceil(f.file_size / 9999)),
+            part_size=0 if f.file_size <= UPLOAD_PART_SIZE else UPLOAD_PART_SIZE,
             expires_at=created_at + timedelta(days=7),
         )
         db.add(task)
@@ -334,6 +333,7 @@ def upload_status(
     )
     return {
         **task_data(task, file),
+        "uploaded": task.part_size == 0 and task.status == "uploading" and storage.head(file) is not None,
         "parts": [{"number": p.part_number, "size": p.size} for p in parts],
     }
 
@@ -349,9 +349,10 @@ def sign_part(
     task, file = owned_task(db, tid, user)
     if task.status not in ("pending", "uploading"):
         raise HTTPException(409, "任务当前不可上传")
-    if number > math.ceil(file.file_size / task.part_size):
-        raise HTTPException(422, "分片序号超过文件大小")
-    # Lock the task while creating its single multipart upload ID.
+    count = math.ceil(file.file_size / task.part_size) if task.part_size else 1
+    if number > count:
+        raise HTTPException(422, "上传序号超过文件大小")
+    # Lock the task while opening its upload, including concurrent signing requests.
     task = db.scalar(
         select(UploadTask)
         .where(UploadTask.id == tid)
@@ -360,12 +361,17 @@ def sign_part(
     )
     if task.status not in ("pending", "uploading"):
         raise HTTPException(409, "任务当前不可上传")
-    if not task.oss_upload_id:
-        task.oss_upload_id = storage.initiate(file)
+    if task.status == "pending":
+        if task.part_size:
+            task.oss_upload_id = storage.initiate(file)
         task.status = "uploading"
         db.commit()
-    url = storage.sign_part(file, task.oss_upload_id, number)
-    return {"url": url, "expires_in": 900}
+    if task.part_size:
+        url = storage.sign_part(file, task.oss_upload_id, number)
+        headers = {}
+    else:
+        url, headers = storage.sign_object(file)
+    return {"url": url, "headers": headers, "expires_in": 900}
 
 
 @router.post("/{tid}/complete")
@@ -383,9 +389,11 @@ def complete_upload(
     if task.status == "complete":
         return {"status": "complete", "media_id": task.media_id}
     if task.status != "uploading":
-        raise HTTPException(409, "请先上传文件分片")
+        raise HTTPException(409, "请先上传文件")
     # HEAD recovers a completion whose cloud response or following DB commit was interrupted.
     info = storage.head(file)
+    if info is None and not task.part_size:
+        raise HTTPException(409, "COS 尚未收到完整文件")
     if info is None:
         parts = storage.parts(file, task.oss_upload_id)
         count = math.ceil(file.file_size / task.part_size)

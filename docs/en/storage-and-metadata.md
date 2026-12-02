@@ -16,7 +16,7 @@ Profiles support all people and pets, who can share the same media or journal. T
 
 ## Data flow and integrity
 
-Clients calculate SHA-256 and CRC64/XZ and PUT signed parts directly to COS. The API completes the upload and verifies the size and CRC64 over the private endpoint. Media appears after all resources are complete. New originals use `originals/YYYY/MM/UUID.ext`, uploaded previews use `previews/YYYY/MM/UUID.ext`, and avatars use `avatars/`. COS completion forbids overwriting. A full backup rehashes the original bytes. [COS CRC64](https://intl.cloud.tencent.com/document/product/436/44906)
+Clients calculate SHA-256 and CRC64/XZ and upload directly to COS. Resources up to 128 MiB use one signed PUT. Larger resources use 128 MiB parts, with a shorter final part allowed. A task with `part_size=0` uses whole-file PUT. Clients send the headers returned by the signing endpoint. The status endpoint reports whether a direct object already exists or lists uploaded parts. The API merges multipart uploads and verifies size, CRC64, and SHA-256 metadata over the private endpoint for both methods. Media appears after all resources are complete. New originals use `originals/YYYY/MM/UUID.ext`, uploaded previews use `previews/YYYY/MM/UUID.ext`, and avatars use `avatars/`. Direct PUT and multipart completion both request overwrite protection. A full backup rehashes the original bytes. [COS CRC64](https://intl.cloud.tencent.com/document/product/436/44906)
 
 Clients resume using the parts confirmed by COS. Signatures last 15 minutes and tasks last seven days. The iOS background URLSession continues to send locally stored parts.
 
@@ -39,7 +39,7 @@ iOS submits restrictive choices to `POST /api/uploads/with-permissions` and uses
 ## Bucket permissions and browser CORS
 
 - Use a private bucket. Scope the application's object and multipart permissions to `originals/`, `previews/`, and `avatars/`. Add restore permission if originals are archived.
-- Use [the CORS template](../../deploy/cos-cors.xml) to allow PUT with Content-Type from the site's exact browser origin. Add the upload signing domain to Nginx CSP's `connect-src`. Media reads stay on the site origin. [COS CORS](https://cloud.tencent.com/document/product/436/13318)
+- Use [the CORS template](../../deploy/cos-cors.xml) to allow PUT with `Content-Type`, `x-cos-meta-sha256`, and `x-cos-forbid-overwrite` from the site's exact browser origin. Add the upload signing domain to Nginx CSP's `connect-src`. Media reads stay on the site origin. [COS CORS](https://cloud.tencent.com/document/product/436/13318)
 - Verify the browser's PUT destination and integrity check, then verify same-origin previews and original downloads.
 
 ## Photo metadata parsing
@@ -104,7 +104,7 @@ Use the Upload tab in the native SwiftUI app (native login, timeline, profile fi
 
 Confirm filenames, sizes, original capture dates, people/pets, batch name and optional archive date before upload. The native queue persists resource/task identities, pauses in background, and resumes from authoritative server parts. It does not guarantee continued execution after force-quit. Photos metadata is kept separate from PhotoKit auxiliary values and archive dates.
 
-The client reuses the existing upload, signing, completion, verification and deduplication API. An optional UUID `Idempotency-Key` uses receipts in existing media metadata to recover lost create responses without duplicating media. The client checks the existing upload-list endpoint's capability header before creating tasks; update the backend first. No database migration is required. Hashing uses 4 MiB blocks; upload uses the task's returned part size (current backend defaults to 16 MiB, despite the historical 4 MiB description).
+The client reuses the existing upload, signing, completion, verification and deduplication API. An optional UUID `Idempotency-Key` uses receipts in existing media metadata to recover lost create responses without duplicating media. The client checks the existing upload-list endpoint's capability header before creating tasks; update the backend first. No database migration is required. Hashing uses 4 MiB blocks; upload uses the task's returned part size to choose whole-file PUT or multipart upload.
 
 See the [Chinese iOS guide](../../ios/README.md) for architecture, tests, free Apple Personal Team installation and 7-day re-signing. See the guide and delivery report for actual build/install results; real iCloud and private-library acceptance still requires device testing. Automated checks use synthetic files and mocks only.
 
@@ -130,7 +130,7 @@ Deleting a folder removes only its classification. Its media, including recycled
 
 Child profiles can upload JPG, PNG, WebP, or HEIC / HEIF images up to 20 MB. The selection is previewed locally and uploaded when saving the profile. The browser center-crops a square and compresses it to a JPEG no larger than 512×512, without original EXIF / GPS. Independent avatars retain only the compressed copy. Preserve the original family image through the normal media upload flow.
 
-Avatars use private COS, multipart integrity checks, and short-lived signed reads, isolated from regular media by `purpose=avatar`. They do not appear in media lists, calendar / age timelines, or memory counts. Objects are stored under `avatars/`, count toward actual storage, and are included in full backup / restore. An existing photo can also be used as an avatar. Replacing or clearing an avatar changes the profile reference without deleting family originals.
+Avatars use private COS, whole-file integrity checks, and short-lived signed reads, isolated from regular media by `purpose=avatar`. They do not appear in media lists, calendar / age timelines, or memory counts. Objects are stored under `avatars/`, count toward actual storage, and are included in full backup / restore. An existing photo can also be used as an avatar. Replacing or clearing an avatar changes the profile reference without deleting family originals.
 
 ## Drag-and-drop organization and default ordering
 

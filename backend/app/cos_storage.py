@@ -11,7 +11,7 @@ from requests.structures import CaseInsensitiveDict
 from .config import settings
 
 
-COS_MIN_PART_SIZE = 1024 * 1024
+UPLOAD_PART_SIZE = 128 * 1024 * 1024
 
 
 @dataclass
@@ -73,6 +73,18 @@ class COSStorage:
             if page["IsTruncated"] != "true":
                 return parts
             marker = int(page["NextPartNumberMarker"])
+
+    def sign_object(self, file):
+        headers = {
+            "Content-Type": file.mime_type,
+            "x-cos-meta-sha256": file.sha256,
+            "x-cos-forbid-overwrite": "true",
+        }
+        url = self.signer.get_presigned_url(
+            Bucket=self.bucket_name, Key=file.oss_object_key, Method="PUT",
+            Expired=900, Headers=headers,
+        )
+        return url, headers
 
     def sign_part(self, file, upload_id, number):
         return self.signer.get_presigned_url(

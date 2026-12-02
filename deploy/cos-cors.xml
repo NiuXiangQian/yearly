@@ -4,6 +4,8 @@
     <AllowedOrigin>https://yearly.example.com</AllowedOrigin>
     <AllowedMethod>PUT</AllowedMethod>
     <AllowedHeader>content-type</AllowedHeader>
+    <AllowedHeader>x-cos-meta-sha256</AllowedHeader>
+    <AllowedHeader>x-cos-forbid-overwrite</AllowedHeader>
     <ExposeHeader>ETag</ExposeHeader>
     <ExposeHeader>x-cos-hash-crc64ecma</ExposeHeader>
     <ExposeHeader>x-cos-request-id</ExposeHeader>

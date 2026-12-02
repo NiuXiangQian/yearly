@@ -203,24 +203,34 @@ final class UploadRedirectPolicy: NSObject, URLSessionTaskDelegate {
     func status(_ task: RemoteUpload) async throws -> RemoteStatus {
         try JSONDecoder().decode(RemoteStatus.self, from: await request("/uploads/\(task.id)"))
     }
-    func sign(_ task: RemoteUpload, number: Int) async throws -> URL {
-        struct Signed: Decodable { let url: String }
+    func sign(_ task: RemoteUpload, number: Int) async throws -> SignedUpload {
         let path = "/uploads/\(task.id)/sign?number=\(number)"
-        let signed = try JSONDecoder().decode(Signed.self, from: await request(path, body: Data("{}".utf8)))
-        guard let url = AppConfiguration.httpsURL(signed.url), !site.contains(url) else {
+        let signed = try JSONDecoder().decode(SignedUpload.self, from: await request(path, body: Data("{}".utf8)))
+        guard AppConfiguration.httpsURL(signed.url.absoluteString) != nil, !site.contains(signed.url) else {
             throw UploadFailure(message: "家庭站点未返回有效的云存储直传地址。")
         }
-        return url
+        return signed
     }
-    func put(_ data: Data, to url: URL, progress report: @escaping @MainActor (Int64?) -> Void) async throws {
-        guard AppConfiguration.httpsURL(url.absoluteString) != nil else { throw UploadFailure(message: "无效上传地址。") }
-        var request = URLRequest(url: url)
+
+    func put(_ file: URL, offset: Int64, length: Int64, to signed: SignedUpload,
+             progress report: @escaping @MainActor (Int64?) -> Void) async throws {
+        guard AppConfiguration.httpsURL(signed.url.absoluteString) != nil else {
+            throw UploadFailure(message: "无效上传地址。")
+        }
+        var request = URLRequest(url: signed.url)
         request.httpMethod = "PUT"
-        // Signed PUTs carry no session credentials.
-        let stagedFile = try await backgroundTransport?.stage(data)
+        // Send only the COS headers covered by the signature.
+        for name in ["Content-Type", "x-cos-meta-sha256", "x-cos-forbid-overwrite"] {
+            request.setValue(signed.headers[name], forHTTPHeaderField: name)
+        }
+        let fileSize = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        let stagedFile = offset == 0 && fileSize == Int(length) ? nil :
+            try await BackgroundUploadTransport.stage(file, offset: offset, length: length,
+                directory: backgroundTransport?.directory ?? FileManager.default.temporaryDirectory)
+        let bodyFile = stagedFile ?? file
         var handedOff: BackgroundUploadTransport.Transfer?
         let part = UUID()
-        let partSize = Int64(data.count)
+        let partSize = length
         let wake = onBackgroundWake
         var generation = 0
         var lastProgress: ContinuousClock.Instant?
@@ -250,19 +260,19 @@ final class UploadRedirectPolicy: NSObject, URLSessionTaskDelegate {
             lastProgress = nil
             report(0)
             let attempt: Task<URLResponse, Error>
-            if usesBackgroundSession, let backgroundTransport, let stagedFile {
-                let transfer = handedOff ?? backgroundTransport.schedule(request, file: stagedFile,
+            if usesBackgroundSession, let backgroundTransport {
+                let transfer = handedOff ?? backgroundTransport.schedule(request, file: bodyFile,
                                                                         progress: backgroundProgress, wake: wake)
                 handedOff = nil
                 attempt = Task { try await transfer.response() }
                 routeChanges[part] = { _ in attempt.cancel() }
             } else {
                 let delegate = UploadRedirectPolicy(progress: foregroundProgress)
-                attempt = Task { try await session.upload(for: request, from: data, delegate: delegate).1 }
+                attempt = Task { try await session.upload(for: request, fromFile: bodyFile, delegate: delegate).1 }
                 routeChanges[part] = { [backgroundTransport] background in
-                    if background, let backgroundTransport, let stagedFile {
+                    if background, let backgroundTransport {
                         // Submit the file to iOS while the scene is still deactivating.
-                        handedOff = backgroundTransport.schedule(request, file: stagedFile,
+                        handedOff = backgroundTransport.schedule(request, file: bodyFile,
                                                                   progress: backgroundProgress, wake: wake)
                     } else {
                         handedOff?.cancel()
@@ -332,7 +342,7 @@ final class BackgroundUploadTransport: NSObject, URLSessionTaskDelegate {
     private let lock = NSLock()
     private var pending: [Int: Pending] = [:]
     private var eventsCompletion: (() -> Void)?
-    private let directory: URL
+    fileprivate let directory: URL
     private var session: URLSession!
     var hasPendingTransfers: Bool { lock.lock(); defer { lock.unlock() }; return !pending.isEmpty }
 
@@ -370,17 +380,41 @@ final class BackgroundUploadTransport: NSObject, URLSessionTaskDelegate {
         }
     }
 
-    func stage(_ data: Data) async throws -> URL {
+    static func stage(_ source: URL, offset: Int64, length: Int64, directory: URL) async throws -> URL {
         let file = directory.appendingPathComponent(UUID().uuidString + ".part")
-        try await Task.detached(priority: .utility) { [directory] in
+        let copy = Task.detached(priority: .utility) {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             #if os(iOS)
-            try data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            try Data().write(to: file, options: [.completeFileProtectionUntilFirstUserAuthentication])
             #else
-            try data.write(to: file, options: .atomic)
+            try Data().write(to: file)
             #endif
-        }.value
-        return file
+            let input = try FileHandle(forReadingFrom: source)
+            defer { try? input.close() }
+            let output = try FileHandle(forWritingTo: file)
+            defer { try? output.close() }
+            try input.seek(toOffset: UInt64(offset))
+            var remaining = length
+            while remaining > 0 {
+                try Task.checkCancellation()
+                try autoreleasepool {
+                    let size = Int(min(remaining, Int64(FileIntegrity.blockSize)))
+                    guard let data = try input.read(upToCount: size), !data.isEmpty else {
+                        throw UploadFailure(message: "本机原件缓存不完整；请重新提取原件。")
+                    }
+                    try output.write(contentsOf: data)
+                    remaining -= Int64(data.count)
+                }
+            }
+        }
+        do {
+            try await withTaskCancellationHandler { try await copy.value } onCancel: { copy.cancel() }
+            try Task.checkCancellation()
+            return file
+        } catch {
+            try? FileManager.default.removeItem(at: file)
+            throw error
+        }
     }
 
     func schedule(_ request: URLRequest, file: URL, progress: @escaping @Sendable (Int64) -> Void,

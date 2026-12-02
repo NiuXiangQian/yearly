@@ -16,6 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from argon2.exceptions import VerificationError
 from qcloud_cos.cos_exception import CosException, CosServiceError
 from .config import settings
+from .cos_storage import UPLOAD_PART_SIZE
 from .db import get_db, now
 from .models import (
     User,
@@ -1013,7 +1014,7 @@ def system_settings(user=Depends(admin)):
         "region": cfg.cos_region,
         "custom_domain": cfg.cos_custom_domain,
         "max_file_size": cfg.max_file_size,
-        "part_size": cfg.upload_part_size,
+        "part_size": UPLOAD_PART_SIZE,
         "registration": False,
         "preview_policy": "浏览预览和原件通过家庭站点读取",
         "yearly_permissions": "管理员拥有全部管理权限，普通账户只能编辑自己添加的内容，历史访客只读",

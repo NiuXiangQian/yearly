@@ -66,6 +66,9 @@ class FakeStorage:
         self.uploads[uid] = {"file": file, "parts": {}}
         return uid
 
+    def sign_object(self, file):
+        return "https://private.invalid/object", {"x-cos-meta-sha256": file.sha256}
+
     def sign_part(self, file, uid, number):
         return "https://private.invalid/part"
 
@@ -240,10 +243,10 @@ def upload(
         response = client.post(f"/api/uploads/{task['id']}/sign?number=1", json={})
         assert response.status_code == 200, response.text
         with context.db() as db:
-            from app.models import UploadTask
+            from app.models import MediaFile
 
-            uid = db.get(UploadTask, task["id"]).oss_upload_id
-        context.storage.uploads[uid]["parts"][1] = content
+            key = db.get(MediaFile, task["file_id"]).oss_object_key
+        context.storage.objects[key] = content
         response = client.post(f"/api/uploads/{task['id']}/complete", json={})
         assert response.status_code == 200, response.text
     return result

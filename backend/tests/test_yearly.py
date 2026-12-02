@@ -30,7 +30,6 @@ def test_shared_media_one_object_and_dynamic_ages(context):
     shared_row = client.get("/api/media/" + str(shared["media_id"])).json()
     assert shared_row["children"][0]["age"] != shared_row["children"][1]["age"]
     assert len(context.storage.objects) == 2
-    assert context.storage.completions == 2
     with context.db() as db:
         assert (
             db.scalar(

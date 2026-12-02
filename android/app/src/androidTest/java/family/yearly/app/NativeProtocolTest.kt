@@ -170,7 +170,8 @@ class NativeProtocolTest {
                                             .url(
                                                 "/part?number=${request.requestUrl!!.queryParameter("number")}"
                                             )
-                                            .toString()
+                                            .toString(),
+                                    "headers" to JSONObject(),
                                 )
                             )
                         "/family/api/uploads/task-1/complete" -> {

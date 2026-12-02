@@ -23,15 +23,18 @@ import UniformTypeIdentifiers
     func status(_ task: RemoteUpload) async throws -> RemoteStatus {
         RemoteStatus(status: completed ? "complete" : "uploading", parts: knownParts ?? remoteParts.sorted { $0.key < $1.key }.map { RemotePart(number: $0.key, size: Int64($0.value.count)) })
     }
-    func sign(_ task: RemoteUpload, number: Int) async throws -> URL {
+    func sign(_ task: RemoteUpload, number: Int) async throws -> SignedUpload {
         signed.append(number)
-        return URL(string: "https://cos.invalid/part?number=\(number)&generation=\(signed.count)")!
+        return SignedUpload(url: URL(string: "https://cos.invalid/part?number=\(number)&generation=\(signed.count)")!,
+                            headers: [:])
     }
-    func put(_ data: Data, to url: URL, progress: @escaping @MainActor (Int64?) -> Void) async throws {
+    func put(_ file: URL, offset: Int64, length: Int64, to signed: SignedUpload,
+             progress: @escaping @MainActor (Int64?) -> Void) async throws {
+        let data = try FileIntegrity.block(file, offset: offset, count: Int(length))
         putCount += 1
         largestBlock = max(largestBlock, data.count)
         if !putErrors.isEmpty { throw putErrors.removeFirst() }
-        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems!
+        let query = URLComponents(url: signed.url, resolvingAgainstBaseURL: false)!.queryItems!
         let number = Int(query.first { $0.name == "number" }!.value!)!
         progress(0)
         try await beforeAcknowledging?(number, progress)
@@ -70,6 +73,13 @@ import UniformTypeIdentifiers
         let digest = try FileIntegrity.fingerprint(vector)
         expect(digest.crc64 == "11051210869376104954", "CRC64/XZ independent check vector")
         expect(digest.sha256 == "15e2b0d3c33891ebb0f1ef609ec419420c20e320ce94c65fbc8c3312448eb225", "SHA-256 check vector")
+        let direct = MockUploadService()
+        let directResource = try resource(vector, partSize: 0)
+        var directStages: [Set<UploadActivity>] = []
+        try await MultipartUploader.upload(directResource, file: vector, service: direct,
+                                           activity: { directStages.append($0) }) { _, _ in }
+        expect(direct.putCount == 1 && direct.completed, "direct upload uses one PUT and verifies the file")
+        expect(directStages == [[.checkingUpload], [.transferring], [.verifyingFile]], "direct progress has no multipart stage")
         let blocks = root.appendingPathComponent("hash-progress")
         try Data(repeating: 0x5a, count: FileIntegrity.blockSize + 11).write(to: blocks)
         var bytesRead: [Int64] = []

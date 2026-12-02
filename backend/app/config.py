@@ -26,7 +26,6 @@ class Settings(BaseSettings):
     cos_custom_domain: str = ""
     media_transfer_directory: Path = PROJECT_ROOT / ".local" / "media-transfer"
     preview_cache_max_bytes: int = Field(default=8 * 1024**3, gt=0)
-    upload_part_size: int = 16 * 1024 * 1024
     max_file_size: int = 50 * 1024**3
     session_hours: int = 30 * 24
     ai_search_enabled: bool = False
