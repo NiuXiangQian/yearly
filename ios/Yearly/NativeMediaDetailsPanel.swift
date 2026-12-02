@@ -147,9 +147,8 @@ struct NativeMediaDetailsPanel: View {
             }
             parts.append("\(rotated ? h : w) × \(rotated ? w : h)")
         }
-        if item.media_type == "video", let ms = item.duration_ms {
-            let duration = Duration.milliseconds(ms)
-            parts.append(duration.formatted(.time(pattern: ms >= 3_600_000 ? .hourMinuteSecond : .minuteSecond)))
+        if let duration = item.videoDuration {
+            parts.append(duration)
         }
         if let file = item.primary {
             parts.append(ByteCountFormatter.string(fromByteCount: file.file_size, countStyle: .file))

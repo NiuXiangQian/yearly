@@ -337,14 +337,17 @@ struct NativeAISearch: View {
                         if item.sharingLocked { NativeShareLockBadge().padding(6).accessibilityHidden(true) }
                     }
                     .overlay(alignment: .bottomTrailing) {
-                        if item.media_type == "video" || item.media_type == "live_photo" {
-                            Image(systemName: item.media_type == "video" ? "play.fill" : "livephoto")
+                        if item.media_type == "video" {
+                            NativeVideoBadge(duration: item.videoDuration).padding(6)
+                        } else if item.media_type == "live_photo" {
+                            Image(systemName: "livephoto")
                                 .font(.caption).foregroundStyle(.white).padding(7)
                                 .background(.black.opacity(0.55), in: Circle()).padding(6).accessibilityHidden(true)
                         }
                     }
             }
             .buttonStyle(.borderless).accessibilityLabel("查看\(Self.mediaNames[item.media_type ?? ""] ?? "影像") \(item.label)")
+            .accessibilityValue(item.videoDuration.map { "视频时长 \($0)" } ?? "")
             .accessibilityHint(item.day)
             if let title = item.title, !title.isEmpty {
                 Text(title).font(.subheadline.weight(.medium)).lineLimit(1).padding(.top, 6)

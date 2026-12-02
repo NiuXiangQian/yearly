@@ -247,10 +247,7 @@ struct NativeDiaryPreview: View {
                 }
                 .overlay(alignment: .bottomTrailing) {
                     if linked.media_type == "video" && linked.primary != nil {
-                        Image(systemName: "play.fill").font(.caption.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .padding(8).background(.black.opacity(0.75), in: Circle())
-                            .padding(8)
+                        NativeVideoBadge(duration: linked.videoDuration).padding(8)
                     }
                 }
                 .background(NativeTheme.background)
@@ -259,6 +256,7 @@ struct NativeDiaryPreview: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(linked.primary?.original_filename ?? linked.label)
+        .accessibilityValue(linked.videoDuration.map { "视频时长 \($0)" } ?? "")
         .accessibilityHint("打开关联影像")
     }
 

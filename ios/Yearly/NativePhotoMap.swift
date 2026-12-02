@@ -781,7 +781,8 @@ struct NativePhotoMap: View {
     }
 
     private func mediaTile(_ item: NativeTimelineItem) -> some View {
-        Button {
+        let duration = item.videoDuration
+        return Button {
             preview = NativeMapPreviewSource(id: item.id, page: results.gallerySnapshot, request: galleryRequest)
         } label: {
             VStack(alignment: .leading, spacing: 4) {
@@ -800,8 +801,10 @@ struct NativePhotoMap: View {
                         if item.sharingLocked { NativeShareLockBadge().padding(7).accessibilityHidden(true) }
                     }
                     .overlay(alignment: .bottomTrailing) {
-                        if item.media_type == "video" || item.media_type == "live_photo" {
-                            Image(systemName: item.media_type == "video" ? "play.fill" : "livephoto")
+                        if item.media_type == "video" {
+                            NativeVideoBadge(duration: duration).padding(5)
+                        } else if item.media_type == "live_photo" {
+                            Image(systemName: "livephoto")
                                 .font(.caption).foregroundStyle(.white).padding(5)
                                 .background(.black.opacity(0.6), in: Capsule()).padding(5)
                         }
@@ -813,7 +816,8 @@ struct NativePhotoMap: View {
                 }
             }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityLabel("查看 \(item.label)，\(item.day)")
-            .accessibilityValue(item.sharingLocked ? "禁止分享" : "")
+            .accessibilityValue([duration.map { "视频时长 \($0)" }, item.sharingLocked ? "禁止分享" : nil]
+                .compactMap { $0 }.joined(separator: "，"))
     }
 
     private func exploreMap() {

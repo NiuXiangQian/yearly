@@ -2,6 +2,26 @@ import SwiftUI
 import AVFoundation
 import UniformTypeIdentifiers
 
+struct NativeVideoBadge: View {
+    let duration: String?
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "play.fill")
+            if let duration {
+                Text(duration).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+            }
+        }
+        .font(.caption2.weight(.semibold))
+        .foregroundStyle(.white)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 5)
+        .background(.black.opacity(0.75), in: Capsule())
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 struct NativeMediaImage: View {
     private struct LoadedImage {
         let source: String
@@ -425,6 +445,9 @@ struct NativeTimelineView: View {
                 ForEach(visibleItems, id: \.stableID) { item in
                     let canSelect = selecting && isSelectableMedia(item)
                     let selected = canSelect && chosen.contains { $0.id == item.id }
+                    let title = item.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let isVideo = item.media_type == "video"
+                    let duration = item.videoDuration
                     VStack(alignment: .leading, spacing: 5) {
                         Button {
                             if canSelect { toggleSelection(item) }
@@ -435,27 +458,35 @@ struct NativeTimelineView: View {
                                     NativeMediaImage(session: store.session, mediaID: item.id, fileID: file.id)
                                         .aspectRatio(4 / 3, contentMode: .fit)
                                         .clipShape(RoundedRectangle(cornerRadius: 14))
-                                        .overlay(alignment: .bottomLeading) {
-                                            if let title = item.title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                                Text(title).font(.caption).foregroundStyle(.white).lineLimit(1)
-                                                    .padding(.leading, item.media_type == "live_photo" ? 68 : 10)
-                                                    .padding(.trailing, item.media_type == "video" ? 44 : 10)
-                                                    .padding(.bottom, 10).padding(.top, 24)
-                                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                                    .background(LinearGradient(colors: [.clear, .black.opacity(0.7)], startPoint: .top, endPoint: .bottom))
-                                                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                                        .overlay(alignment: .bottom) {
+                                            if !title.isEmpty || isVideo {
+                                                HStack(spacing: 6) {
+                                                    if !title.isEmpty {
+                                                        Text(title).font(.caption).foregroundStyle(.white).lineLimit(1)
+                                                            .padding(.leading, item.media_type == "live_photo" ? 58 : 0)
+                                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                                    } else {
+                                                        Spacer(minLength: 0)
+                                                    }
+                                                    if isVideo {
+                                                        NativeVideoBadge(duration: duration).layoutPriority(1)
+                                                    }
+                                                }
+                                                .padding(.horizontal, 10)
+                                                .padding(.bottom, isVideo ? 7 : 10)
+                                                .padding(.top, title.isEmpty ? 0 : 24)
+                                                .background {
+                                                    if !title.isEmpty {
+                                                        LinearGradient(colors: [.clear, .black.opacity(0.7)], startPoint: .top, endPoint: .bottom)
+                                                    }
+                                                }
+                                                .clipShape(RoundedRectangle(cornerRadius: 14))
                                             }
                                         }
                                         .overlay(alignment: .bottomLeading) {
                                             if item.media_type == "live_photo" {
                                                 Label("LIVE", systemImage: "livephoto").font(.caption2.bold())
                                                     .padding(5).background(.regularMaterial, in: Capsule()).padding(7)
-                                            }
-                                        }
-                                        .overlay(alignment: .bottomTrailing) {
-                                            if item.media_type == "video" {
-                                                Image(systemName: "play.fill").padding(8)
-                                                    .background(.regularMaterial, in: Circle()).padding(7)
                                             }
                                         }
                                 } else {
@@ -475,7 +506,9 @@ struct NativeTimelineView: View {
                             }
                         }.buttonStyle(.plain)
                         .accessibilityLabel(item.label)
-                        .accessibilityValue(item.sharingLocked && item.kind == "media" ? "禁止分享" : "")
+                        .accessibilityValue([duration.map { "视频时长 \($0)" },
+                                             item.sharingLocked && item.kind == "media" ? "禁止分享" : nil]
+                            .compactMap { $0 }.joined(separator: "，"))
                         .accessibilityAddTraits(selected ? .isSelected : [])
                         .disabled(selecting && item.kind != "media")
                         .background {

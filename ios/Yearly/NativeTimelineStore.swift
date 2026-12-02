@@ -133,6 +133,11 @@ struct NativeTimelineItem: Decodable, Identifiable {
     var media_position: NativeMediaPosition?
     var stableID: String { "\(kind ?? "media")-\(id)" }
     var label: String { [title, batch_name].compactMap { $0 }.first(where: { !$0.isEmpty }) ?? "珍藏的瞬间" }
+    var videoDuration: String? {
+        guard media_type == "video", let duration_ms else { return nil }
+        return Duration.milliseconds(duration_ms)
+            .formatted(.time(pattern: duration_ms >= 3_600_000 ? .hourMinuteSecond : .minuteSecond))
+    }
     var childAgeCaption: String {
         return (children ?? []).compactMap { child in
             guard child.isChild, let age = child.age else { return nil }
