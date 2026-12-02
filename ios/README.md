@@ -31,7 +31,7 @@
 
 Apple 官方依据：[Personal Team 与 7 天有效期](https://developer.apple.com/help/account/basics/about-your-developer-account)、[连接设备并运行](https://help.apple.com/xcode/mac/current/en.lproj/dev5a825a1ca.html)。免费账号还受 Apple 当时的 App/设备额度限制，Xcode 会显示具体错误。
 
-日常使用下面的脚本复用 OSS 描述文件与钥匙串里的开发证书。`device` 会先检查开发证书的有效性和三份描述文件对本次目标 iPhone 的覆盖，随后编译、签名并上传本次的签名记录。上传完成后才输出可安装的 App 路径。首次配置和续签由一台指定 Mac 在 Xcode 处理。吊销证书会使关联描述文件失效，可能导致其他手机上的旧包无法启动。
+日常使用下面的脚本复用签名服务器上的描述文件与钥匙串里的开发证书。`device` 会先检查开发证书的有效性和三份描述文件对本次目标 iPhone 的覆盖，随后编译、签名并上传本次的签名记录。上传完成后才输出可安装的 App 路径。首次配置和续签由一台指定 Mac 在 Xcode 处理。吊销证书会使关联描述文件失效，可能导致其他手机上的旧包无法启动。
 
 不启用 Push Notifications、App Groups、iCloud Container、Background Processing 等能力。访问用户 iCloud 照片由 Photos 框架与系统照片账户完成，不需要 App 的 iCloud entitlement。没有 AltStore 前置条件。
 
@@ -43,7 +43,7 @@ Apple 官方依据：[Personal Team 与 7 天有效期](https://developer.apple.
 # 完整 Xcode：iPhone 15 模拟器 Debug / Release 编译，不签名
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ./scripts/ios.sh build
 
-# 配好共用 OSS 签名后，拉取最新代码并构建
+# 配好共用服务器签名后，拉取最新代码并构建
 git pull --ff-only
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 export YEARLY_DEVICE_ID='Xcode设备窗口显示的设备标识'
@@ -62,10 +62,10 @@ xcrun devicectl device process launch --device "$YEARLY_DEVICE_ID" family.yearly
 
 ## 两台 Mac 共用真机签名
 
-两台 Mac 的钥匙串导入同一份 Apple Development `.p12`，每次运行 `device` 从腾讯云私有 COS 读取同一份描述文件包。`profiles.zip` 包含主 App、分享扩展和操作扩展的三个描述文件，单台安装时三个文件都要覆盖 `YEARLY_DEVICE_ID` 指定的 iPhone。每次构建将本次嵌入的描述文件和 `build.json` 写入独立的 `builds/` 对象。同一证书的加密 `.p12` 备份复用已有对象，构建记录会关联该对象。签名 Mac 续签后主动更新共用描述文件，另一台 Mac 下次构建会自动读到。
+两台 Mac 的钥匙串导入同一份 Apple Development `.p12`，每次运行 `device` 通过 SSH 从签名服务器读取 `profiles.zip`。该文件包含主 App、分享扩展和操作扩展的描述文件。构建将实际嵌入的三份描述文件和 `build.json` 保存到独立的 `builds/` 文件，记录中的 `identity` 是相对于签名存储根目录的备份路径。禁止将 iOS 构建签名材料和记录上传到 COS。
 
-1. 在两台 Mac 安装 uv，签名脚本会使用固定版本的腾讯云 COS Python SDK。可以沿用未开启版本控制的私有 COS 桶，使用独立的 `ios-signing/` 前缀。两台 Mac 都需要读取共用签名、写入 `builds/` 子路径。首次发布和续签的 Mac 另外需要写入共用签名对象。从密码管理器向运行命令的环境提供 `COS_SECRET_ID` 和 `COS_SECRET_KEY`。[uv 安装说明](https://docs.astral.sh/uv/getting-started/installation/)
-2. 在两台 Mac 的 `~/.config/yearly/ios-signing.json` 写入同一配置。设备用 `xcrun xctrace list devices` 或 Xcode 的硬件 UDID，证书用 `security find-identity -v -p codesigning` 显示的指纹。环境变量可覆盖对应配置。
+1. 管理员在服务器准备仅供签名使用的 SSH 账号，签名目录置于站点发布目录之外，权限为 `0700`。将 [签名存储脚本](scripts/signing-store.py) 安装为管理员所有的文件，并对每台 Mac 的 SSH 公钥设定 `restrict,command="/usr/bin/python3 /usr/local/libexec/yearly-ios-signing.py /var/lib/yearly-ios-signing"`。每台 Mac 使用自己的公钥，保留严格的 SSH 主机密钥校验。私钥留在各自 Mac 的钥匙串或 SSH 密钥目录。
+2. 在两台 Mac 的 `~/.config/yearly/ios-signing.json` 配置相同的 Team、Bundle ID、目标设备和证书指纹，以及各自能连接签名服务器的 SSH 别名。设备 ID 使用 Xcode 的硬件 UDID，指纹用 `security find-identity -v -p codesigning` 查看。环境变量可覆盖配置。独立 SSH 配置文件可通过可选的 `YEARLY_SIGNING_SSH_CONFIG` 指定。
 
    ```json
    {
@@ -73,16 +73,15 @@ xcrun devicectl device process launch --device "$YEARLY_DEVICE_ID" family.yearly
      "YEARLY_BUNDLE_ID": "family.yearly.app",
      "YEARLY_SIGNING_DEVICES": "第一台硬件UDID,第二台硬件UDID",
      "YEARLY_SIGNING_SHA1": "有效开发证书的40位SHA1指纹",
-     "YEARLY_SIGNING_COS_PREFIX": "cos://your-private-bucket-1250000000/ios-signing",
-     "COS_REGION": "ap-beijing"
+     "YEARLY_SIGNING_SSH_HOST": "yearly-ios-signing"
    }
    ```
 
-3. 首次启用或更换共用证书时，在指定签名 Mac 的 Xcode → Settings → Accounts → Manage Certificates 导出包含证书和私钥的 `.p12`，使用至少 24 个字符的随机密码，并将密码存入密码管理器。必须运行 `./scripts/ios.sh signing-publish /安全路径/Yearly.p12`，先将 `identity.p12` 上传到私有 COS 对应的证书指纹目录，再发布 `profiles.zip`。两个对象都开启 AES256 服务端加密，密码通过独立渠道交接。
-4. 发布后运行 `./scripts/ios.sh signing-fetch-key /安全路径/Yearly-readback.p12`，确认备份能用保存的密码恢复同一证书和私钥，再用 `./scripts/ios.sh signing-check` 核对 COS 描述文件。另一台 Mac 首次构建或接手续签时，使用同一命令下载 `.p12`，双击文件并输入密码，将证书和私钥导入登录钥匙串，然后运行 `./scripts/ios.sh signing-check`，确认指纹、三个到期时间和设备覆盖。日常按上面的 `device` 命令构建。需要 Release 时设置 `YEARLY_DEVICE_CONFIGURATION=Release`。
-5. 同一张证书续签时，先核验 COS 上的 `identity.p12` 可下载、密码可取得，再由指定签名 Mac 更新三个覆盖本次续签目标的描述文件。将 `YEARLY_SIGNING_DEVICES` 设为本次发布的目标设备，运行 `./scripts/ios.sh signing-publish` 更新描述文件包，复用现有私钥备份。随后在目标 iPhone 上覆盖安装并逐台启动验收。需要更换证书时，先确认两台 iPhone 上的安装受影响范围，再按第 3、4 步发布和恢复新证书的签名材料。
+3. 首次启用或换证时，在指定签名 Mac 的 Xcode → Settings → Accounts → Manage Certificates 导出包含证书和私钥的 `.p12`，用至少 24 个字符的随机密码加密，并把密码存入密码管理器。运行 `./scripts/ios.sh signing-publish /安全路径/Yearly.p12`，先备份 `identity.p12`，再发布 `profiles.zip`。通过独立渠道交接密码。
+4. 运行 `./scripts/ios.sh signing-fetch-key /安全路径/Yearly-readback.p12`，确认备份可恢复同一证书和私钥。另一台 Mac 下载后导入登录钥匙串，运行 `./scripts/ios.sh signing-check` 核验指纹、三个到期时间和设备覆盖。日常用 `device` 构建。需要 Release 时设置 `YEARLY_DEVICE_CONFIGURATION=Release`。
+5. 同一证书续签前，确认服务器备份可下载且密码可取得。由指定签名 Mac 准备覆盖目标设备的三个描述文件，运行 `./scripts/ios.sh signing-publish` 更新描述文件包，复用已有私钥备份。随后逐台覆盖安装并启动验收。
 
-COS 路径包含 Team ID、主 Bundle ID 和证书 SHA-1。共用签名配置缺失、证书过期或被吊销、任一描述文件过期或未覆盖本次目标 iPhone、COS 读取失败时，`device` 会在构建前报错。签名记录上传失败时，修复后重跑构建再安装。`signing-check` 在设置 `YEARLY_DEVICE_ID` 时检查该设备，省略时检查配置的所有目标设备。
+服务器按 Team ID、主 Bundle ID 和证书 SHA-1 分目录。缺少服务器备份、无法通过 SSH 读取文件、证书过期或被吊销、任一描述文件过期或未覆盖目标 iPhone 时，构建前会报错。签名记录保存成功后才输出可安装的 App 路径。`signing-check` 在设置 `YEARLY_DEVICE_ID` 时检查该设备，省略时检查配置的所有目标设备。
 
 一台手机安装新版本后，其他手机继续使用各自已内嵌的有效描述文件。描述文件到期前，用续签后的描述文件重新签名并覆盖安装；同一张仍有效的证书可继续使用。
 

@@ -1,14 +1,8 @@
-# /// script
-# requires-python = ">=3.10"
-# dependencies = ["cos-python-sdk-v5==1.9.46"]
-# ///
-
 import argparse
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import fcntl
 import fnmatch
-from functools import cached_property
 import getpass
 import hashlib
 import io
@@ -17,6 +11,7 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import shlex
 import shutil
 import ssl
 import subprocess
@@ -49,10 +44,8 @@ class Settings:
     bundle: str
     devices: frozenset[str]
     certificate: str
-    cos_prefix: str
-    cos_region: str
-    cos_secret_id: str = field(repr=False)
-    cos_secret_key: str = field(repr=False)
+    ssh_host: str
+    ssh_config: str = ""
 
     @classmethod
     def load(cls, destination):
@@ -67,30 +60,17 @@ class Settings:
         bundle = setting('YEARLY_BUNDLE_ID', 'family.yearly.app')
         devices = frozenset(setting('YEARLY_SIGNING_DEVICES', destination or '').upper().replace(',', ' ').split())
         certificate = setting('YEARLY_SIGNING_SHA1').upper()
-        cos_prefix = setting('YEARLY_SIGNING_COS_PREFIX').rstrip('/')
-        cos_region = setting('COS_REGION')
-        cos_secret_id = setting('COS_SECRET_ID')
-        cos_secret_key = setting('COS_SECRET_KEY')
+        ssh_host = setting('YEARLY_SIGNING_SSH_HOST')
+        ssh_config = setting('YEARLY_SIGNING_SSH_CONFIG')
         if not re.fullmatch(r'[A-Z0-9]+', team) or not re.fullmatch(r'[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+', bundle):
             raise SigningError('请配置 YEARLY_TEAM_ID 和有效的 YEARLY_BUNDLE_ID。')
-        if certificate and not re.fullmatch(SHA1, certificate):
+        if not re.fullmatch(SHA1, certificate):
             raise SigningError('YEARLY_SIGNING_SHA1 必须是开发证书的 40 位 SHA-1 指纹。')
-        if not devices or (destination and destination.upper() not in devices):
+        if not setting('YEARLY_SIGNING_DEVICES') or not devices or (destination and destination.upper() not in devices):
             raise SigningError('请在 YEARLY_SIGNING_DEVICES 中配置全部目标 iPhone 的硬件 UDID。')
-        if cos_prefix and (not re.fullmatch(r'cos://[a-z0-9-]+-[0-9]+(?:/[A-Za-z0-9_-]+)+', cos_prefix)
-                           or not certificate or not setting('YEARLY_SIGNING_DEVICES')):
-            raise SigningError('COS 签名需要私有 cos://bucket-appid/prefix、固定的 YEARLY_SIGNING_SHA1 和完整设备列表。')
-        if cos_prefix and not (cos_region and cos_secret_id and cos_secret_key):
-            raise SigningError('请配置 COS_REGION、COS_SECRET_ID 和 COS_SECRET_KEY。')
-        return cls(team, bundle, devices, certificate, cos_prefix, cos_region, cos_secret_id, cos_secret_key)
-
-    @cached_property
-    def cos_client(self):
-        from qcloud_cos import CosConfig, CosS3Client
-
-        return CosS3Client(CosConfig(
-            Region=self.cos_region, SecretId=self.cos_secret_id, SecretKey=self.cos_secret_key, Scheme='https',
-        ))
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.@-]*', ssh_host):
+            raise SigningError('请配置 YEARLY_SIGNING_SSH_HOST 和两台 Mac 的 SSH 公钥访问。')
+        return cls(team, bundle, devices, certificate, ssh_host, ssh_config)
 
 
 @dataclass(frozen=True)
@@ -156,46 +136,33 @@ def local_profiles():
             yield path.read_bytes()
 
 
-def cos_object(settings, name):
-    if not settings.cos_prefix:
-        raise SigningError('请先配置 YEARLY_SIGNING_COS_PREFIX。')
-    return f'{settings.cos_prefix}/{settings.team}/{settings.bundle}/{settings.certificate}/{name}'
+def server_key(settings, name):
+    return f'{settings.team}/{settings.bundle}/{settings.certificate}/{name}'
 
 
-def cos_request(settings, action, **params):
-    from qcloud_cos.cos_exception import CosClientError, CosServiceError
-
+def server_exchange(settings, action, name, data=None):
+    command = ['ssh', '-T', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
+               '-o', 'ConnectTimeout=10']
+    if settings.ssh_config:
+        command.extend(['-F', str(Path(settings.ssh_config).expanduser())])
+    command.extend([settings.ssh_host, shlex.join([action, server_key(settings, name)])])
     try:
-        return getattr(settings.cos_client, action)(**params)
-    except CosServiceError as error:
-        raise SigningError(f'腾讯云 COS {action} 失败（HTTP {error.get_status_code()}）。') from None
-    except CosClientError:
-        raise SigningError(f'腾讯云 COS {action} 失败，请检查签名配置和网络。') from None
-
-
-def cos_read(settings, name):
-    bucket, key = cos_object(settings, name).removeprefix('cos://').split('/', 1)
-    response = cos_request(settings, 'get_object', Bucket=bucket, Key=key)
-    with response['Body'].get_raw_stream() as stream:
-        return stream.read()
-
-
-def cos_publish(settings, name, path, *, immutable=False):
-    bucket, key = cos_object(settings, name).removeprefix('cos://').split('/', 1)
-    protection = {'ForbidOverwrite': 'true'} if immutable else {}
-    cos_request(settings, 'put_object', Bucket=bucket, Key=key, Body=path.read_bytes(),
-                EnableMD5=True, StorageClass='STANDARD', ACL='private',
-                ServerSideEncryption='AES256', **protection)
+        result = subprocess.run(command, input=data if data is not None else b'',
+                                capture_output=True, check=True, timeout=45)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+        detail = (error.stderr or b'').decode(errors='replace').strip()
+        raise SigningError(f'签名服务器 {action} {name} 失败。{detail}') from None
+    return result.stdout
 
 
 def shared_profiles(settings):
-    with zipfile.ZipFile(io.BytesIO(cos_read(settings, 'profiles.zip'))) as archive:
+    with zipfile.ZipFile(io.BytesIO(server_exchange(settings, 'get', 'profiles.zip'))) as archive:
         names = {f'{target}.mobileprovision' for target in TARGETS}
         entries = archive.infolist()
         if len(entries) != len(names) or {entry.filename for entry in entries} != names:
-            raise SigningError('COS 描述文件包必须包含主 App、分享扩展和操作扩展各一个描述文件。')
+            raise SigningError('服务器描述文件包必须包含主 App、分享扩展和操作扩展各一个描述文件。')
         if any(entry.file_size > 1024 * 1024 for entry in entries):
-            raise SigningError('COS 描述文件包大小超出预期。')
+            raise SigningError('服务器描述文件包大小超出预期。')
         return [archive.read(entry) for entry in entries]
 
 
@@ -238,16 +205,13 @@ def publish(settings, profiles, p12, work):
         key = work / 'identity.p12'
         key.write_bytes(p12.read_bytes())
         validate_p12(key, settings.certificate)
-        try:
-            cos_publish(settings, 'identity.p12', key, immutable=True)
-        except SigningError:
-            # A prior attempt may already have uploaded this key before the profile upload failed.
-            if cos_read(settings, 'identity.p12') != key.read_bytes():
-                raise
+        server_exchange(settings, 'put', 'identity.p12', key.read_bytes())
+    else:
+        server_exchange(settings, 'has', 'identity.p12')
     path = work / 'profiles.zip'
     write_profiles_zip(path, profiles)
-    cos_publish(settings, 'profiles.zip', path)
-    print(f'已发布描述文件：{cos_object(settings, "profiles.zip")}', flush=True)
+    server_exchange(settings, 'put', 'profiles.zip', path.read_bytes())
+    print(f'已发布描述文件：{server_key(settings, "profiles.zip")}', flush=True)
 
 
 def signing_entitlements(target, profile, settings):
@@ -312,7 +276,7 @@ def build_device(destination, settings, profiles, fingerprint, work):
             'build_number': info['CFBundleVersion'],
             'destination': destination,
             'certificate_sha1': fingerprint,
-            'identity': cos_object(settings, 'identity.p12'),
+            'identity': server_key(settings, 'identity.p12'),
             'profiles': {
                 target: {'uuid': profile.uuid, 'expires_at': profile.expires.isoformat()}
                 for target, profile in profiles.items()
@@ -321,11 +285,11 @@ def build_device(destination, settings, profiles, fingerprint, work):
         path = work / 'build-signing.zip'
         write_profiles_zip(path, profiles, build)
         name = f'builds/{now:%Y%m%dT%H%M%SZ}-{uuid4().hex}.zip'
-        cos_publish(settings, name, path, immutable=True)
+        server_exchange(settings, 'put', name, path.read_bytes())
     except BaseException:
         shutil.rmtree(products, ignore_errors=True)
         raise
-    print(f'签名记录已上传：{cos_object(settings, name)}', flush=True)
+    print(f'签名记录已保存到服务器：{server_key(settings, name)}', flush=True)
     print(f'Built: {app}', flush=True)
 
 
@@ -343,17 +307,17 @@ def main():
         if destination and args.command in ('device', 'check'):
             settings = replace(settings, devices=frozenset({destination.upper()}))
         if args.command == 'fetch-key':
-            data = cos_read(settings, 'identity.p12')
+            data = server_exchange(settings, 'get', 'identity.p12')
             with tempfile.NamedTemporaryFile(dir=args.destination.parent) as file:
                 file.write(data)
                 file.flush()
                 os.link(file.name, args.destination)
             print(f'已下载 .p12：{args.destination}', flush=True)
             return 0
-        if args.command in ('device', 'publish'):
-            cos_object(settings, 'profiles.zip')
+        if args.command in ('device', 'check'):
+            server_exchange(settings, 'has', 'identity.p12')
         identities = installed_identities(settings)
-        sources = shared_profiles(settings) if settings.cos_prefix and args.command != 'publish' else local_profiles()
+        sources = local_profiles() if args.command == 'publish' else shared_profiles(settings)
         fingerprint, profiles = select_profiles(settings, identities, sources)
         with tempfile.TemporaryDirectory(prefix='yearly-signing-') as temp:
             work = Path(temp)
