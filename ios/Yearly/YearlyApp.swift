@@ -229,11 +229,11 @@ final class YearlyAppDelegate: NSObject, UIApplicationDelegate {
         if !progress.hasActiveUploads { return "上传已中断 · \(count)" }
         let sent = ByteCountFormatter.string(fromByteCount: progress.uploadedBytes, countStyle: .file)
         let total = ByteCountFormatter.string(fromByteCount: progress.totalBytes, countStyle: .file)
-        if progress.remainingBytes == 0 { return "\(count) · \(sent) / \(total)" }
-        let remaining = ByteProgress(processed: 0, total: progress.remainingBytes)
         let estimate: String
-        if let rate = queue.uploadRate, let seconds = remaining.remainingTime(bytesPerSecond: rate) {
+        if let seconds = queue.uploadRemainingTime(bytes: progress.remainingBytes, for: batch) {
             estimate = "约剩 \(ByteProgress.remainingTimeLabel(seconds))"
+        } else if progress.remainingBytes == 0 {
+            return "\(count) · \(sent) / \(total)"
         } else {
             estimate = "估算中"
         }

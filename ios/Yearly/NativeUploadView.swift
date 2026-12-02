@@ -189,8 +189,8 @@ struct NativeUploadView: View {
         let group = active + completed
         let progress = ByteProgress(processed: group.reduce(0) { $0 + queue.bytesSent($1) },
                                     total: group.reduce(0) { $0 + $1.size })
-        let activeProgress = ByteProgress(processed: active.reduce(0) { $0 + queue.bytesSent($1) },
-                                          total: active.reduce(0) { $0 + $1.size })
+        let remainingBytes = active.reduce(0) { $0 + $1.size - queue.bytesSent($1) }
+        let activeIDs = Set(active.map(\.id))
         let sending = active.filter { $0.phase == .uploading }.count
         let retrying = active.filter { $0.phase == .queued && $0.retry != nil }.count
         let percent = progress.fraction?.formatted(.percent.precision(.fractionLength(0...1)))
@@ -213,19 +213,13 @@ struct NativeUploadView: View {
                     .font(.caption).foregroundStyle(NativeTheme.secondaryText)
                 if sending > 0 {
                     let activity = queue.uploadActivity(for: active)
-                    Group {
-                        if activity == .transferring {
-                            TimelineView(.periodic(from: .now, by: 1)) { _ in
-                                if let rate = queue.uploadRate, let seconds = activeProgress.remainingTime(bytesPerSecond: rate) {
-                                    Text("\(bytesLabel(Int64(rate)))/秒 · 预计剩余 \(ByteProgress.remainingTimeLabel(seconds))")
-                                        .monospacedDigit()
-                                } else {
-                                    Text(UploadActivity.transferring.rawValue)
-                                }
-                            }
-                        } else {
-                            Text(activity?.rawValue ?? "正在启动上传任务")
-                        }
+                    TimelineView(.periodic(from: .now, by: 1)) { _ in
+                        let rate = activity == .transferring ? queue.uploadRate.map { "\(bytesLabel(Int64($0)))/秒" } : nil
+                        let estimate = queue.uploadRemainingTime(bytes: remainingBytes, for: activeIDs)
+                            .map { "预计剩余 \(ByteProgress.remainingTimeLabel($0))" }
+                        let stage = rate == nil ? (activity?.rawValue ?? "正在启动上传任务") : nil
+                        Text([rate, stage, estimate].compactMap { $0 }.joined(separator: " · "))
+                            .monospacedDigit()
                     }
                     .font(.caption)
                     .foregroundStyle(NativeTheme.secondaryText)

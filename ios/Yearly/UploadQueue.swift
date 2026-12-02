@@ -28,6 +28,7 @@ import Photos
         let work: Work
         let task: Task<Void, Never>
         var verifyingFinalResource = false
+        var verificationStartedAt: ContinuousClock.Instant?
     }
     struct Preparation {
         let itemID: UUID
@@ -62,8 +63,8 @@ import Photos
     @Published private var inFlightBytes: [UUID: Int64] = [:]
     @Published private var checkedBytes: [UUID: Int64] = [:]
     @Published private var uploadActivities: [UUID: Set<UploadActivity>] = [:]
-    private var uploadSpeed = UploadSpeed()
-    var uploadRate: Double? { uploadSpeed.bytesPerSecond() }
+    private var uploadTiming = UploadTiming()
+    var uploadRate: Double? { uploadTiming.bytesPerSecond() }
     @Published private(set) var preparation: Preparation?
     @Published private(set) var uploadGroup: Set<UUID> = []
     private var hasContinuedExecution = false
@@ -207,6 +208,26 @@ import Photos
         let stages = Set(items.flatMap { uploadActivities[$0.id] ?? [] })
         if stages.contains(.transferring) { return .transferring }
         return UploadActivity.allCases.first(where: stages.contains)
+    }
+
+    func uploadRemainingTime(bytes: Int64, for ids: Set<UUID>, at now: ContinuousClock.Instant = .now) -> Double? {
+        if bytes > 0 { return uploadTiming.remainingTime(bytes: bytes, at: now) }
+        let active = activeConfirmedUploadIDs.intersection(ids)
+        let verificationStarts = active.compactMap { id in
+            workers[id]?.verifyingFinalResource == true ? workers[id]?.verificationStartedAt : nil
+        }
+        guard verificationStarts.count == active.count, let latest = verificationStarts.max() else { return nil }
+        return uploadTiming.remainingVerificationTime(since: latest, at: now)
+    }
+
+    private func setUploadActivity(_ stages: Set<UploadActivity>?, for id: UUID) {
+        guard uploadActivities[id] != stages else { return }
+        let now = ContinuousClock.now
+        if stages?.contains(.verifyingFile) == true, workers[id]?.verificationStartedAt == nil {
+            workers[id]?.verificationStartedAt = now
+        }
+        uploadActivities[id] = stages
+        uploadTiming.setTransferring(uploadActivities.values.contains { $0.contains(.transferring) }, at: now)
     }
 
     func bytesSent(_ item: UploadItem) -> Int64 {
@@ -413,7 +434,7 @@ import Photos
     private func beginBatchIfNeeded() {
         if !items.contains(where: { uploadGroup.contains($0.id) && ($0.phase.canPause || $0.phase == .paused) }) {
             uploadGroup = []
-            uploadSpeed = UploadSpeed()
+            uploadTiming = UploadTiming()
         }
     }
     func pause(_ id: UUID) {
@@ -438,7 +459,7 @@ import Photos
         }
         for id in ids { workers[id]?.task.cancel() }
         inFlightBytes.removeAll()
-        uploadSpeed = UploadSpeed()
+        uploadTiming = UploadTiming()
         do { try persist() } catch { }
         start()
     }
@@ -449,7 +470,7 @@ import Photos
         suspended = true
         workers.values.forEach { $0.task.cancel() }
         inFlightBytes.removeAll()
-        uploadSpeed = UploadSpeed()
+        uploadTiming = UploadTiming()
         preparation = nil
         for i in items.indices where items[i].phase.canPause {
             items[i].phase = .paused
@@ -587,6 +608,7 @@ import Photos
         }
         workers.values.forEach { $0.task.cancel() }
         inFlightBytes.removeAll()
+        uploadTiming = UploadTiming()
         preparation = nil
         do { try persist() } catch { deferredForBackgroundExecution = false; return }
         updateBackgroundWake()
@@ -672,11 +694,11 @@ import Photos
                 activeServices[id] = nil
                 inFlightBytes[id] = nil
                 checkedBytes[id] = nil
-                uploadActivities[id] = nil
+                setUploadActivity(nil, for: id)
                 reportBackgroundResult()
             }
             start()
-            if uploadWorkerCount == 0 { uploadSpeed = UploadSpeed() }
+            if work == .upload, uploadWorkerCount == 0, activeConfirmedUploadIDs.isEmpty { uploadTiming = UploadTiming() }
             if !running { backgroundExecution?.end() }
         }
         guard !Task.isCancelled, !suspended, session.canEdit, session.account?.id == items[index].ownerID,
@@ -764,6 +786,7 @@ import Photos
     private func uploadItem(at index: Int, session: NativeSession, store: UploadStore) async throws {
         let id = items[index].id
         uploadGroup.insert(id)
+        uploadTiming.begin()
         if recoveredTransferCleanup == nil, let backgroundTransport, !inBackground {
             // All files must wait for the same cleanup before reconciling COS state.
             recoveredTransferCleanup = Task { await backgroundTransport.cancelRecoveredTransfers() }
@@ -776,11 +799,11 @@ import Photos
         service.onBackgroundWake = { [weak self] in self?.beginBackgroundExecution() }
         let reportProgress: @MainActor (Int64, Int64) -> Void = { [weak self] inFlight, sent in
             guard let self, self.activeServices[id] === service, self.items[index].phase == .uploading else { return }
-            self.uploadSpeed.record(sent)
+            self.uploadTiming.record(sent)
             self.inFlightBytes[id] = inFlight
         }
         let reportActivity: @MainActor (Set<UploadActivity>) -> Void = { stages in
-            if self.uploadActivities[id] != stages { self.uploadActivities[id] = stages }
+            self.setUploadActivity(stages, for: id)
         }
         items[index].phase = .uploading
         reportActivity([.checkingOriginal])
@@ -853,6 +876,10 @@ import Photos
                         self.start()
                     }
                 }) { bytes, complete in
+                    if complete, let startedAt = self.workers[id]?.verificationStartedAt {
+                        self.uploadTiming.recordVerification(since: startedAt)
+                        self.workers[id]?.verificationStartedAt = nil
+                    }
                     self.items[index].resources[r].uploadedBytes = bytes
                     self.items[index].resources[r].complete = complete
                     self.inFlightBytes[id] = nil

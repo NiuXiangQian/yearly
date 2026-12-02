@@ -33,7 +33,9 @@ import UniformTypeIdentifiers
         if !putErrors.isEmpty { throw putErrors.removeFirst() }
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems!
         let number = Int(query.first { $0.name == "number" }!.value!)!
+        progress(0)
         try await beforeAcknowledging?(number, progress)
+        progress(Int64(data.count))
         if !discardBytes { remoteParts[number] = data }
         expectedSize += Int64(data.count)
     }
@@ -215,19 +217,29 @@ import UniformTypeIdentifiers
         expect(mixed.remainingTime(bytesPerSecond: 8) == 49.5, "ETA uses remaining bytes")
         let unknown = ByteProgress(processed: 4, total: nil)
         expect(unknown.fraction == nil && unknown.remainingTime(bytesPerSecond: 8) == nil, "unknown original size never becomes a fabricated percent")
-        var speed = UploadSpeed()
+        var timing = UploadTiming()
         let start = ContinuousClock.now
-        speed.record(0, at: start)
-        speed.record(300, at: start + .milliseconds(500))
-        expect(speed.bytesPerSecond(at: start + .milliseconds(500)) == nil, "ETA waits for enough sampling time")
-        speed.record(900, at: start + .seconds(1))
-        speed.record(0, at: start + .milliseconds(1500)) // Start of the next PUT.
-        speed.record(600, at: start + .seconds(2))
-        expect(speed.bytesPerSecond(at: start + .seconds(2)) == 900, "PUT boundaries retain the rate window")
-        speed.record(120, at: start + .seconds(4))
-        expect(speed.bytesPerSecond(at: start + .seconds(4)) == 240, "ETA uses only the bytes in the trailing three seconds")
-        expect(speed.bytesPerSecond(at: start + .seconds(6)) == 40, "idle time reduces the estimate speed")
-        expect(speed.bytesPerSecond(at: start + .seconds(7)) == nil, "a stalled upload stops reporting an ETA")
+        timing.begin(at: start)
+        timing.setTransferring(true, at: start + .seconds(3))
+        timing.record(300, at: start + .milliseconds(3500))
+        expect(timing.bytesPerSecond(at: start + .milliseconds(3500)) == nil, "wait for a measured second of actual transfer")
+        timing.record(900, at: start + .seconds(4))
+        timing.setTransferring(false, at: start + .seconds(4))
+        expect(timing.bytesPerSecond(at: start + .seconds(6)) == 1200, "preparation and confirmation do not lower the network speed")
+        expect(timing.remainingTime(bytes: 1200, at: start + .seconds(6)) == 6, "ETA includes time spent outside the transfer")
+        timing.setTransferring(true, at: start + .seconds(6))
+        timing.setTransferring(true, at: start + .milliseconds(6500))
+        timing.record(600, at: start + .seconds(7))
+        expect(timing.bytesPerSecond(at: start + .seconds(7)) == 900, "retain the rate across parts and count overlapping transfers once")
+        timing.record(120, at: start + .seconds(9))
+        expect(timing.bytesPerSecond(at: start + .seconds(9)) == 240, "use the latest three seconds of transfer")
+        expect(timing.bytesPerSecond(at: start + .milliseconds(9500)) == 140, "include only the portion of a sample inside the window")
+        expect(timing.bytesPerSecond(at: start + .seconds(12)) == nil, "a stalled PUT loses its stale rate")
+        expect(timing.remainingVerificationTime(since: start, at: start) == nil, "no completion estimate before a verification has been measured")
+        timing.recordVerification(since: start, at: start + .seconds(2))
+        timing.recordVerification(since: start, at: start + .seconds(4))
+        expect(timing.remainingVerificationTime(since: start, at: start + .seconds(1)) == 2, "estimate the final wait after all bytes are sent")
+        expect(timing.remainingVerificationTime(since: start, at: start + .seconds(4)) == nil, "a longer verification shows the current stage")
         let invalidParts = MockUploadService()
         invalidParts.knownParts = [RemotePart(number: 1, size: 1)]
         await rejects("malformed resume part") { try await MultipartUploader.upload(multipart, file: multi, service: invalidParts) { _, _ in } }

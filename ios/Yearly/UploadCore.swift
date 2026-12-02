@@ -228,25 +228,73 @@ struct ByteProgress {
     }
 }
 
-struct UploadSpeed {
+struct UploadTiming {
     private static let window: Duration = .seconds(3)
     private var startedAt: ContinuousClock.Instant?
-    private var samples: [(time: ContinuousClock.Instant, bytes: Int64)] = []
+    private var transferStartedAt: ContinuousClock.Instant?
+    private var transferred: Duration = .zero
+    private var sampledAt: Duration = .zero
+    private var samples: [(start: Duration, end: Duration, bytes: Int64)] = []
+    private var verificationSeconds: Double = 0
+    private var verifications = 0
+
+    mutating func begin(at now: ContinuousClock.Instant = .now) {
+        if startedAt == nil { startedAt = now }
+    }
+
+    mutating func setTransferring(_ transferring: Bool, at now: ContinuousClock.Instant = .now) {
+        guard startedAt != nil else { return }
+        if transferring, transferStartedAt == nil {
+            transferStartedAt = now
+            sampledAt = transferred
+        } else if !transferring, let transferStartedAt {
+            transferred += transferStartedAt.duration(to: now)
+            self.transferStartedAt = nil
+        }
+    }
+
+    private func transferTime(at now: ContinuousClock.Instant) -> Duration {
+        transferred + (transferStartedAt?.duration(to: now) ?? .zero)
+    }
 
     mutating func record(_ bytes: Int64, at now: ContinuousClock.Instant = .now) {
-        if startedAt == nil { startedAt = now }
-        samples.removeAll { $0.time <= now - Self.window }
-        if bytes > 0 { samples.append((now, bytes)) }
+        guard bytes > 0 else { return }
+        let end = transferTime(at: now)
+        samples.removeAll { $0.end <= end - Self.window }
+        samples.append((sampledAt, end, bytes))
+        sampledAt = end
     }
 
     func bytesPerSecond(at now: ContinuousClock.Instant = .now) -> Double? {
-        guard let startedAt else { return nil }
-        let cutoff = now - Self.window
-        let duration = max(startedAt, cutoff).duration(to: now)
+        let end = transferTime(at: now)
+        let duration = min(end, Self.window)
         guard duration >= .seconds(1) else { return nil }
-        let bytes = samples.lazy.filter { $0.time > cutoff }.reduce(Int64(0)) { $0 + $1.bytes }
+        let cutoff = end - duration
+        let bytes = samples.lazy.filter { $0.end > cutoff }.reduce(0.0) { bytes, sample in
+            guard sample.start < cutoff else { return bytes + Double(sample.bytes) }
+            let fraction = (sample.end - cutoff) / (sample.end - sample.start)
+            return bytes + Double(sample.bytes) * fraction
+        }
         guard bytes > 0 else { return nil }
-        return Double(bytes) / (duration / .seconds(1))
+        return bytes / (duration / .seconds(1))
+    }
+
+    func remainingTime(bytes: Int64, at now: ContinuousClock.Instant) -> Double? {
+        guard let startedAt, let rate = bytesPerSecond(at: now) else { return nil }
+        // Scale the latest transfer rate by the batch's observed time in all upload stages.
+        // The transfer clock advances once even when several PUTs overlap.
+        return Double(bytes) / rate * (startedAt.duration(to: now) / transferTime(at: now))
+    }
+
+    mutating func recordVerification(since start: ContinuousClock.Instant, at now: ContinuousClock.Instant = .now) {
+        verificationSeconds += start.duration(to: now) / .seconds(1)
+        verifications += 1
+    }
+
+    func remainingVerificationTime(since start: ContinuousClock.Instant, at now: ContinuousClock.Instant) -> Double? {
+        guard verifications > 0 else { return nil }
+        let remaining = verificationSeconds / Double(verifications) - start.duration(to: now) / .seconds(1)
+        return remaining > 0 ? remaining : nil
     }
 }
 
@@ -494,13 +542,14 @@ enum UploadActivity: String, CaseIterable {
             try await retry(onRetry: { updatePart(number, .retrying) }) {
                 updatePart(number, .requestingPartURL)
                 let url = try await service.sign(task, number: number)
-                updatePart(number, .transferring)
+                updatePart(number, .preparingPart)
                 try await service.put(data, to: url) { bytes in
                     let previous = inFlight[number] ?? 0
                     if let bytes, bytes > 0 && bytes < previous { return }
-                    if let bytes { updatePart(number, bytes == Int64(length) ? .confirmingPart : .transferring) }
                     inFlight[number] = bytes
                     progress(inFlight.values.reduce(0, +), max(0, (bytes ?? 0) - previous))
+                    let stage: UploadActivity = bytes.map { $0 == Int64(length) ? .confirmingPart : .transferring } ?? .preparingPart
+                    updatePart(number, stage)
                 }
             }
             return (number, Int64(length))
