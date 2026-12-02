@@ -95,6 +95,7 @@ data class Profile(val raw: JSONObject) {
                     if (raw.text("status") == "archived") "已归档" else "",
                 )
                 .filter { it.isNotBlank() }
+                .distinct()
                 .joinToString(" · ")
 
     fun age(day: String): String {

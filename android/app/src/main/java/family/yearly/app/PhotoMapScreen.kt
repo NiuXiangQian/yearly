@@ -62,7 +62,7 @@ private data class MapCamera(
             return MapCamera(
                 (north + south) / 2,
                 center,
-                (max(span, (north - south) * 1.5f) * 1.4f).coerceIn(.1f, 360f),
+                (max(span, (north - south) * 1.5f) * 1.4f).coerceIn(12f, 360f),
             )
         }
     }
@@ -216,31 +216,28 @@ internal fun PhotoMapCanvas(
     select: (PhotoMapGroup) -> Unit,
 ) {
     val context = LocalContext.current
-    val outline by
-        produceState<List<FloatArray>>(emptyList()) {
+    val outlines by
+        produceState<Pair<Path, Path>?>(null) {
             value =
                 withContext(Dispatchers.IO) {
-                    // The bundled Natural Earth country outlines use WGS-84 and hundredths of a
-                    // degree.
-                    val polygons =
+                    // The bundled Natural Earth outlines use WGS-84 and hundredths of a degree.
+                    val map =
                         context.assets.open("world-map.json").bufferedReader().use {
-                            JSONArray(it.readText())
+                            JSONObject(it.readText())
                         }
-                    List(polygons.length()) { index ->
-                        val ring = polygons.getJSONArray(index)
-                        FloatArray(ring.length()) { ring.getInt(it) / 100f }
-                    }
+                    fun JSONArray.toPath() =
+                        Path().apply {
+                            for (index in 0 until length()) {
+                                val ring = getJSONArray(index)
+                                moveTo(ring.getInt(0) / 100f, -ring.getInt(1) / 100f)
+                                for (i in 2 until ring.length() step 2) {
+                                    lineTo(ring.getInt(i) / 100f, -ring.getInt(i + 1) / 100f)
+                                }
+                                close()
+                            }
+                        }
+                    map.getJSONArray("countries").toPath() to map.getJSONArray("regions").toPath()
                 }
-        }
-    val world =
-        remember(outline) {
-            Path().apply {
-                for (ring in outline) {
-                    moveTo(ring[0], -ring[1])
-                    for (i in 2 until ring.size step 2) lineTo(ring[i], -ring[i + 1])
-                    close()
-                }
-            }
         }
     val fit = remember(bounds) { MapCamera.fit(bounds) }
     var camera by remember(fit) { mutableStateOf(fit) }
@@ -306,8 +303,12 @@ internal fun PhotoMapCanvas(
                 for (wrap in -1..1) {
                     drawContext.canvas.save()
                     drawContext.canvas.translate(wrap * 360f, 0f)
-                    drawPath(world, land)
-                    drawPath(world, border, style = Stroke(.8.dp.toPx() / scale))
+                    outlines?.let { (countries, regions) ->
+                        drawPath(countries, land)
+                        if (camera.width <= 45f)
+                            drawPath(regions, border, style = Stroke(.55.dp.toPx() / scale))
+                        drawPath(countries, border, style = Stroke(.8.dp.toPx() / scale))
+                    }
                     drawContext.canvas.restore()
                 }
                 drawContext.canvas.restore()
