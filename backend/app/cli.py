@@ -58,6 +58,7 @@ def main():
         print("已同步向量:" if args.sync_only else "已处理索引:", count)
     elif args.command == "generate-previews":
         import signal
+        from .cos_storage import COSStorage
         from .previews import generate_previews
 
         logging.basicConfig(level=logging.INFO)
@@ -67,7 +68,7 @@ def main():
 
         signal.signal(signal.SIGTERM, stop_worker)
         try:
-            generate_previews(get_storage(), args.watch, args.retry_failed)
+            generate_previews(COSStorage, args.watch, args.retry_failed)
         except KeyboardInterrupt:
             pass
     elif args.command == "create-admin":

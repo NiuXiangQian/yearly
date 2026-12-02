@@ -30,7 +30,9 @@ COS_CUSTOM_DOMAIN=
 
 列表、头像和日记封面使用最长边 480px 的 WebP，详情使用最长边 1600px 的 WebP，视频列表加载封面。预览生成后，API 首次从 COS 内网读取并边传输边缓存。原件由 API 从 COS 内网流式读取。`/media/{mid}/files/{fid}/url` 返回 5 分钟有效的同源地址。查看原件使用 `purpose=original`，下载使用 `download=true`。预览和原件支持 `HEAD` 与单个 HTTP `Range`。回收站的 `status=deleted` 仅授权预览可见的已删除影像。
 
-视频由独立 `generate-previews` 工作进程生成 H.264 / AAC MP4，最长边不超过 1280px、短边不超过 720px，最高 30fps，CRF 28、码率上限 2.2 Mbps、faststart。HLG / PQ 输入通过 FFmpeg tone mapping 转为 SDR。按 SHA-256 去重，每个唯一视频只需读取一次原件，生成 `previews/video-v1/{sha256}.mp4`，完成后播放只读取该副本。工作进程下载到临时目录，检查大小和实际 SHA-256，再转码上传；结束清理临时文件。缓存状态保存在 MySQL `video_preview`，不计入原件清单和备份，丢失后可重新生成。MySQL 命名锁确保同一个库只有一个生成进程，异常退出的 processing 任务下次启动重试；failed 任务通过 `generate-previews --retry-failed` 重试。新增已完成上传和历史视频都由工作进程自动发现。
+服务器上的预览进程分线程处理图片和视频封面、完整视频转码。新视频先尝试从原件提取封面，再进入转码队列。iOS 播放普通视频或实况照片时显示「转码中」，压缩预览就绪后自动播放。
+
+视频由独立 `generate-previews` 工作进程生成 H.264 / AAC MP4，最长边不超过 1280px、短边不超过 720px，最高 30fps，CRF 28、码率上限 2.2 Mbps、faststart。HLG / PQ 输入通过 FFmpeg tone mapping 转为 SDR。按 SHA-256 去重，生成 `previews/video-v1/{sha256}.mp4`，完成后播放只读取该副本。工作进程下载到临时目录，检查大小和实际 SHA-256，再转码上传；结束清理临时文件。缓存状态保存在 MySQL `video_preview`，不计入原件清单和备份，丢失后可重新生成。MySQL 命名锁确保同一个库只有一个生成进程，异常退出的 processing 任务下次启动重试；failed 任务通过 `generate-previews --retry-failed` 重试。新增已完成上传和历史视频都由工作进程自动发现。
 
 图片支持按钮、滚轮、双指缩放与放大后拖动。视频播放器提供进度、音量、倍速和全屏，点击播放才加载视频数据；Live Photo 默认使用照片和视频叠放预览，电脑悬停、手机长按或点击 LIVE 时播放，结束、松手或滑动取消后淡回静态照片。原文件按钮标注原件大小，HEIC 原件仅在用户主动查看时使用 heic-to 兼容解码。生产 CSP 保留 `worker-src 'self' blob:`。预览不支持的格式显示提示，绝不自动回退下载原件；原始视频编码是否可播放仍取决于浏览器，可下载原件在系统播放器打开。
 

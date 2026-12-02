@@ -1,3 +1,6 @@
+from contextlib import nullcontext
+from threading import Event
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 from unittest.mock import Mock
 import subprocess
@@ -5,7 +8,7 @@ import imageio_ffmpeg
 from sqlalchemy import select
 
 from app.models import Media, MediaFile, VideoPreview
-from app.previews import generate_one, transcode
+from app.previews import generate_display_one, generate_one, generate_previews, transcode
 from conftest import add_display_preview, upload, file_payload
 
 
@@ -52,6 +55,7 @@ def test_worker_deduplicates_and_preserves_originals(context, monkeypatch):
         files=[file_payload(content, "clip.mov")],
         media_type="video",
     )
+    add_display_preview(context, result)
     # Historical duplicate rows can predate upload deduplication.
     with context.db() as db:
         file = db.get(MediaFile, result["tasks"][0]["file_id"])
@@ -99,11 +103,41 @@ def test_failed_transcode_keeps_original_and_marks_failure(context, monkeypatch)
     encoder = Mock()
     monkeypatch.setattr("app.previews.transcode", encoder)
     with context.db() as db:
+        assert generate_display_one(db, context.storage)
         assert generate_one(db, context.storage)
         assert db.scalar(select(VideoPreview)).status == "failed"
         assert not generate_one(db, context.storage)
     encoder.assert_not_called()
     assert context.storage.objects == {original_key: b"corrupted"}
+
+
+def test_cover_worker_can_progress_while_transcoding(monkeypatch):
+    started = Event()
+    covered = Event()
+    cover_clients = set()
+    video_clients = set()
+
+    def cover(db, storage):
+        cover_clients.add(storage)
+        assert started.wait(5)
+        covered.set()
+        return False
+
+    def video(db, storage):
+        video_clients.add(storage)
+        started.set()
+        assert covered.wait(5)
+        return False
+
+    lock = Mock()
+    lock.scalar.return_value = 1
+    monkeypatch.setattr("app.previews.engine", SimpleNamespace(connect=lambda: nullcontext(lock)))
+    monkeypatch.setattr("app.previews.SessionLocal", lambda: nullcontext(Mock()))
+    monkeypatch.setattr("app.previews.generate_display_one", cover)
+    monkeypatch.setattr("app.previews.generate_one", video)
+    generate_previews(object)
+    assert len(cover_clients) == len(video_clients) == 1
+    assert cover_clients.isdisjoint(video_clients)
 
 
 def test_real_ffmpeg_outputs_small_portrait_h264_and_faststart(tmp_path):

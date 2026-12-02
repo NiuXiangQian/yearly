@@ -1,8 +1,10 @@
 from io import BytesIO
 from pathlib import Path
+import subprocess
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import imageio_ffmpeg
 import pytest
 from PIL import Image
 from qcloud_cos.cos_exception import CosServiceError
@@ -10,7 +12,7 @@ from sqlalchemy import select
 
 from app.cos_storage import COSStorage
 from app.models import MediaFile, DisplayPreview, VideoPreview
-from app.previews import generate_display_one
+from app.previews import generate_display_one, generate_one
 from conftest import upload, file_payload
 
 
@@ -69,6 +71,40 @@ def test_video_poster_reuses_compressed_video(context, monkeypatch):
         assert generate_display_one(db, context.storage)
         assert db.scalar(select(DisplayPreview)).status == "ready"
     assert download.call_args.args[0] == compressed_key
+
+
+def test_video_cover_is_published_before_transcoding(context, tmp_path):
+    source = tmp_path / "original.mp4"
+    subprocess.run(
+        [
+            imageio_ffmpeg.get_ffmpeg_exe(), "-loglevel", "error", "-f", "lavfi",
+            "-i", "testsrc2=size=640x360:rate=10", "-t", "0.5", "-c:v", "libx264",
+            str(source),
+        ],
+        check=True,
+    )
+    data = source.read_bytes()
+    result = upload(
+        context, content=data, files=[file_payload(data, "clip.mp4")], media_type="video",
+    )
+    fid = result["tasks"][0]["file_id"]
+    route = f"/api/media/{result['media_id']}/files/{fid}/url"
+    with context.db() as db:
+        assert not generate_one(db, context.storage)
+        assert generate_display_one(db, context.storage)
+        file = db.get(MediaFile, fid)
+        display = db.get(DisplayPreview, file.sha256)
+        with Image.open(BytesIO(context.storage.objects[display.thumbnail_key])) as cover:
+            assert cover.format == "WEBP"
+            assert max(cover.size) == 480
+        assert db.get(VideoPreview, file.sha256) is None
+        assert context.client.get(route + "?purpose=thumbnail").json()["status"] == "ready"
+        assert context.client.get(route).json() == {"status": "pending", "url": None}
+        assert generate_one(db, context.storage)
+        preview = db.get(VideoPreview, file.sha256)
+        assert preview.status == "ready"
+        assert context.client.get(route).json()["mime_type"] == "video/mp4"
+        assert context.storage.objects[file.oss_object_key] == data
 
 
 def test_archive_original_api_requires_explicit_restore_and_authenticated_access(

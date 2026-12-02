@@ -1247,7 +1247,7 @@ struct NativeMediaDetail: View {
     private enum InfoAnchor { case preview, details }
 
     private struct Playback {
-        enum Phase { case preparing, visible, ended }
+        enum Phase { case preparing, transcoding, visible, ended }
 
         let mediaID: Int
         var player: AVPlayer?
@@ -1511,6 +1511,7 @@ struct NativeMediaDetail: View {
         let currentPlayback = active && playback?.mediaID == page.id ? playback : nil
         let showsPoster = currentPlayback?.phase != .visible
         let preparing = currentPlayback?.phase == .preparing
+        let transcoding = currentPlayback?.phase == .transcoding
         let ended = currentPlayback?.phase == .ended
 
         // Keep the last video frame behind the still if the photo preview is delayed.
@@ -1555,15 +1556,16 @@ struct NativeMediaDetail: View {
             .gesture(TapGesture().onEnded { play() }, including: active && live ? .all : .subviews)
             .clipped()
             .overlay {
-                if active && video && showsPoster { videoPlayControl(preparing: preparing) }
+                if active && video && showsPoster && !transcoding { videoPlayControl(preparing: preparing) }
             }
             .overlay(alignment: .topLeading) {
                 if active && live { liveBadge }
             }
             .overlay(alignment: .bottom) {
-                if active && (!playbackMessage.isEmpty || (live && preparing)) {
+                if active && (transcoding || !playbackMessage.isEmpty || (live && preparing)) {
                     Group {
-                        if !playbackMessage.isEmpty { Text(playbackMessage) }
+                        if transcoding { ProgressView("转码中") }
+                        else if !playbackMessage.isEmpty { Text(playbackMessage) }
                         else { ProgressView("正在准备预览…") }
                     }
                     .font(.caption).foregroundStyle(.white).tint(.white)
@@ -1676,7 +1678,7 @@ struct NativeMediaDetail: View {
             return
         }
         if playback?.mediaID == target.id {
-            if playback?.phase == .preparing { return }
+            if playback?.phase == .preparing || playback?.phase == .transcoding { return }
             if live, let player = playback?.player {
                 playbackTask?.cancel()
                 playbackTask = Task {
@@ -1691,17 +1693,17 @@ struct NativeMediaDetail: View {
         playbackTask = Task {
             do {
                 var resource = try await session.previewResource(mediaID: target.id, fileID: file.id, purpose: "preview", inTrash: inTrash)
-                while live && resource.url == nil && ["pending", "processing"].contains(resource.status) {
+                while resource.url == nil && ["pending", "processing"].contains(resource.status) {
                     try Task.checkCancellation()
-                    playbackMessage = "动态预览正在准备…"
-                    try await Task.sleep(nanoseconds: 15_000_000_000)
+                    playback?.phase = .transcoding
+                    try await Task.sleep(for: .seconds(5))
                     resource = try await session.previewResource(mediaID: target.id, fileID: file.id, purpose: "preview", inTrash: inTrash)
                 }
                 try Task.checkCancellation()
                 guard let raw = resource.url, let url = AppConfiguration.httpsURL(raw) else {
-                    throw UploadFailure(message: resource.status == "failed" ? "动态预览生成失败，请稍后重试。原件已安全保存。" : "动态预览正在生成，请稍后再试。")
+                    throw UploadFailure(message: resource.status == "failed" ? "转码失败，暂时无法播放。" : "视频预览暂时不可用。")
                 }
-                playbackMessage = ""
+                playback?.phase = .preparing
                 // AVPlayer receives only the backend's signed media URL, never login headers.
                 let value = AVPlayer(url: url)
                 value.actionAtItemEnd = .pause

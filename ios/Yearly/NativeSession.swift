@@ -339,8 +339,10 @@ struct LoginCaptcha: Decodable {
         var path = "/media/\(mediaID)/files/\(fileID)/url?purpose=\(purpose)"
         if inTrash { path += "&status=deleted" }
         var resource: NativeMediaResource = try await get(path)
+        var retryDelay = 2
         while waitForReady && resource.url == nil && ["pending", "processing"].contains(resource.status) {
-            try await Task.sleep(for: .seconds(15))
+            try await Task.sleep(for: .seconds(retryDelay))
+            retryDelay = min(15, retryDelay * 2)
             resource = try await get(path)
         }
         if let raw = resource.url {

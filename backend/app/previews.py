@@ -3,8 +3,9 @@
 import logging
 import subprocess
 import tempfile
-import time
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from pathlib import Path
+from threading import Event
 
 import imageio_ffmpeg
 from PIL import Image, ImageOps
@@ -20,25 +21,30 @@ log = logging.getLogger(__name__)
 register_heif_opener()
 
 
-def transcode(source: Path, output: Path):
-    ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+def tone_mapping_filters(ffmpeg, source):
+    # iPhone HLG/PQ recordings need tone mapping for portable SDR previews.
     info = subprocess.run(
         [ffmpeg, "-hide_banner", "-i", str(source)], capture_output=True, text=True
     ).stderr
-    filters = [
-        "scale=w='if(gte(iw,ih),min(1280,iw),min(720,iw))':"
-        "h='if(gte(iw,ih),min(720,ih),min(1280,ih))':"
-        "force_original_aspect_ratio=decrease:force_divisible_by=2",
-    ]
-    # iPhone HLG/PQ recordings need tone mapping for a portable SDR preview.
     if "arib-std-b67" in info or "smpte2084" in info:
-        filters += [
+        return [
             "zscale=t=linear:npl=100",
             "format=gbrpf32le",
             "zscale=p=bt709",
             "tonemap=tonemap=hable:desat=0",
             "zscale=t=bt709:m=bt709:r=tv",
         ]
+    return []
+
+
+def transcode(source: Path, output: Path):
+    ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+    filters = [
+        "scale=w='if(gte(iw,ih),min(1280,iw),min(720,iw))':"
+        "h='if(gte(iw,ih),min(720,ih),min(1280,ih))':"
+        "force_original_aspect_ratio=decrease:force_divisible_by=2",
+    ]
+    filters += tone_mapping_filters(ffmpeg, source)
     filters += ["fps=30", "format=yuv420p", "setsar=1"]
     result = subprocess.run(
         [
@@ -92,15 +98,23 @@ def transcode(source: Path, output: Path):
         raise RuntimeError("视频编码失败，请检查源文件编码和 FFmpeg 支持")
 
 
+def download_original(storage, file, source):
+    storage.download_object(file.oss_object_key, source)
+    if source.stat().st_size != file.file_size or hash_file(source) != file.sha256:
+        raise ValueError("原件完整性校验失败")
+
+
 def generate_one(db, storage):
     file = db.scalar(
         select(MediaFile)
         .join(Media, Media.id == MediaFile.media_id)
+        .join(DisplayPreview, DisplayPreview.sha256 == MediaFile.sha256)
         .outerjoin(VideoPreview, VideoPreview.sha256 == MediaFile.sha256)
         .where(
             Media.status.in_(["active", "deleted"]),
             MediaFile.upload_status == "complete",
             MediaFile.mime_type.like("video/%"),
+            DisplayPreview.status.in_(["ready", "failed"]),
             or_(VideoPreview.sha256.is_(None), VideoPreview.status == "processing"),
         )
         .order_by(MediaFile.file_size, MediaFile.id)
@@ -116,9 +130,7 @@ def generate_one(db, storage):
     try:
         with tempfile.TemporaryDirectory(prefix="yearly-preview-") as directory:
             source, output = Path(directory) / "source", Path(directory) / "preview.mp4"
-            storage.download_object(file.oss_object_key, source)
-            if source.stat().st_size != file.file_size or hash_file(source) != file.sha256:
-                raise ValueError("原件完整性校验失败")
+            download_original(storage, file, source)
             transcode(source, output)
             key = f"previews/video-v1/{file.sha256}.mp4"
             storage.write_preview(key, output, "video/mp4")
@@ -141,9 +153,7 @@ def generate_one(db, storage):
 
 
 def render_photo_previews(storage, file, source, outputs):
-    storage.download_object(file.oss_object_key, source)
-    if source.stat().st_size != file.file_size or hash_file(source) != file.sha256:
-        raise ValueError("原件完整性校验失败")
+    download_original(storage, file, source)
     with Image.open(source) as original:
         original.draft("RGB", (1600, 1600))
         with ImageOps.exif_transpose(original) as oriented:
@@ -164,15 +174,13 @@ def generate_display_one(db, storage):
         select(MediaFile)
         .join(Media, Media.id == MediaFile.media_id)
         .outerjoin(DisplayPreview, DisplayPreview.sha256 == MediaFile.sha256)
-        .outerjoin(VideoPreview, VideoPreview.sha256 == MediaFile.sha256)
         .where(
             Media.status.in_(["active", "deleted"]),
             MediaFile.upload_status == "complete",
             MediaFile.file_role.in_(["original", "live_video"]),
             or_(
                 MediaFile.mime_type.like("image/%"),
-                (MediaFile.mime_type.like("video/%"))
-                & (VideoPreview.status == "ready"),
+                MediaFile.mime_type.like("video/%"),
                 ~MediaFile.mime_type.like("video/%")
                 & (MediaFile.file_role == "original")
                 & select(compatible_image.id).where(
@@ -217,20 +225,33 @@ def generate_display_one(db, storage):
             outputs = [("thumbnail", thumbnail)]
             if file.mime_type.startswith("video/"):
                 video = db.get(VideoPreview, file.sha256)
-                source = directory / "preview.mp4"
-                storage.download_object(video.object_key, source)
+                source = directory / "video"
+                ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+                filters = ["scale=480:480:force_original_aspect_ratio=decrease:force_divisible_by=2"]
+                if video and video.status == "ready":
+                    storage.download_object(video.object_key, source)
+                else:
+                    download_original(storage, file, source)
+                    filters += tone_mapping_filters(ffmpeg, source)
+                filters.append("format=yuv420p")
                 subprocess.run(
                     [
-                        imageio_ffmpeg.get_ffmpeg_exe(),
+                        ffmpeg,
                         "-loglevel",
                         "error",
                         "-y",
+                        "-threads",
+                        "1",
+                        "-filter_threads",
+                        "1",
                         "-i",
                         str(source),
+                        "-map",
+                        "0:v:0",
                         "-frames:v",
                         "1",
                         "-vf",
-                        "scale=480:480:force_original_aspect_ratio=decrease",
+                        ",".join(filters),
                         "-c:v",
                         "libwebp",
                         "-quality",
@@ -268,31 +289,51 @@ def generate_display_one(db, storage):
     return True
 
 
-def generate_previews(storage, watch=False, retry_failed=False):
-    # One worker per database, including when local and server workers overlap.
+def generate_previews(storage_factory, watch=False, retry_failed=False):
+    stopping = Event()
+
+    def run(work, covers=None):
+        storage = storage_factory()
+        with SessionLocal() as db:
+            while not stopping.is_set():
+                # For a one-shot run, scan after the cover thread has finished.
+                drain_until_empty = not watch and (covers is None or covers.done())
+                if work(db, storage):
+                    continue
+                db.rollback()
+                if drain_until_empty:
+                    return
+                stopping.wait(2)
+
+    # One service per database. Each thread owns its SQL session and COS client.
     with engine.connect() as lock:
         if not lock.scalar(
             text("SELECT GET_LOCK(CONCAT(DATABASE(), '-video-preview'), 0)")
         ):
             raise RuntimeError("此数据库已有视频预览任务正在运行")
         try:
-            with SessionLocal() as db:
-                if retry_failed:
+            if retry_failed:
+                with SessionLocal() as db:
                     for model in (VideoPreview, DisplayPreview):
                         for row in db.scalars(
                             select(model).where(model.status == "failed")
                         ):
                             row.status = "processing"
                     db.commit()
-                while True:
-                    lock.execute(text("SELECT 1"))
-                    video_work = generate_one(db, storage)
-                    display_work = generate_display_one(db, storage)
-                    if not (video_work or display_work):
-                        if not watch:
-                            break
-                        db.rollback()
-                        time.sleep(15)
+            with ThreadPoolExecutor(max_workers=2, thread_name_prefix="preview") as pool:
+                covers = pool.submit(run, generate_display_one)
+                video = pool.submit(run, generate_one, covers)
+                try:
+                    remaining = {covers, video}
+                    while remaining:
+                        completed, remaining = wait(
+                            remaining, timeout=15, return_when=FIRST_EXCEPTION
+                        )
+                        for job in completed:
+                            job.result()
+                        lock.execute(text("SELECT 1"))
+                finally:
+                    stopping.set()
         finally:
             lock.execute(
                 text("SELECT RELEASE_LOCK(CONCAT(DATABASE(), '-video-preview'))")
