@@ -1,10 +1,10 @@
-"""Serve the private iOS signing store as an OpenSSH forced command."""
+#!/usr/bin/python3
+"""Read and publish files in the private iOS signing store."""
 
 import contextlib
 import os
 from pathlib import Path
 import re
-import shlex
 import sys
 import tempfile
 
@@ -37,10 +37,10 @@ def store(path, data):
                 staged.unlink()
 
 
-def main(root):
+def main(root, arguments):
     os.umask(0o077)
     try:
-        command, key = shlex.split(os.environ.get('SSH_ORIGINAL_COMMAND', ''))
+        command, key = arguments
         if command not in ('get', 'has', 'put') or not KEY.fullmatch(key):
             raise ValueError('Invalid signing-store request.')
         path = root / key
@@ -64,4 +64,4 @@ def main(root):
 
 
 if __name__ == '__main__':
-    raise SystemExit(main(Path(sys.argv[1])))
+    raise SystemExit(main(Path('/var/lib/yearly-ios-signing'), sys.argv[1:]))

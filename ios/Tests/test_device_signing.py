@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -107,8 +108,8 @@ class DeviceSigningTests(unittest.TestCase):
             self.assertEqual(signing.server_exchange(self.settings, 'get', 'identity.p12'), data)
         command, = run.call_args.args
         self.assertIn('StrictHostKeyChecking=yes', command)
-        self.assertIn('BatchMode=yes', command)
         self.assertEqual(command[-4:], ['-F', '/private/ssh.conf', 'signing-server',
+                                       f'sudo -n -u yearly-ios-signing /usr/local/bin/yearly-ios-signing '
                                        f'get {TEAM}/{BUNDLE}/{FINGERPRINT}/identity.p12'])
 
     def test_store_rejects_other_paths_and_preserves_immutable_records(self):
@@ -116,8 +117,11 @@ class DeviceSigningTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             def call(command, data=b''):
-                return subprocess.run([sys.executable, str(script), str(root)], input=data, capture_output=True,
-                                      env=dict(os.environ, SSH_ORIGINAL_COMMAND=command))
+                code = ("from pathlib import Path; import runpy, sys; "
+                        "store = runpy.run_path(sys.argv[1]); "
+                        "raise SystemExit(store['main'](Path(sys.argv[2]), sys.argv[3:]))")
+                return subprocess.run([sys.executable, '-c', code, str(script), str(root), *shlex.split(command)],
+                                      input=data, capture_output=True)
 
             identity = signing.server_key(self.settings, 'identity.p12')
             record = signing.server_key(self.settings, 'builds/test.zip')

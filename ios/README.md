@@ -64,8 +64,8 @@ xcrun devicectl device process launch --device "$YEARLY_DEVICE_ID" family.yearly
 
 两台 Mac 的钥匙串导入同一份 Apple Development `.p12`，每次运行 `device` 通过 SSH 从签名服务器读取 `profiles.zip`。该文件包含主 App、分享扩展和操作扩展的描述文件。构建将实际嵌入的三份描述文件和 `build.json` 保存到独立的 `builds/` 文件，记录中的 `identity` 是相对于签名存储根目录的备份路径。禁止将 iOS 构建签名材料和记录上传到 COS。
 
-1. 管理员在服务器准备仅供签名使用的 SSH 账号，签名目录置于站点发布目录之外，权限为 `0700`。将 [签名存储脚本](scripts/signing-store.py) 安装为管理员所有的文件，并对每台 Mac 的 SSH 公钥设定 `restrict,command="/usr/bin/python3 /usr/local/libexec/yearly-ios-signing.py /var/lib/yearly-ios-signing"`。每台 Mac 使用自己的公钥，保留严格的 SSH 主机密钥校验。私钥留在各自 Mac 的钥匙串或 SSH 密钥目录。
-2. 在两台 Mac 的 `~/.config/yearly/ios-signing.json` 配置相同的 Team、Bundle ID、目标设备和证书指纹，以及各自能连接签名服务器的 SSH 别名。设备 ID 使用 Xcode 的硬件 UDID，指纹用 `security find-identity -v -p codesigning` 查看。环境变量可覆盖配置。独立 SSH 配置文件可通过可选的 `YEARLY_SIGNING_SSH_CONFIG` 指定。
+1. 管理员在服务器创建用于保存签名文件的系统账号 `yearly-ios-signing`，将 [签名存储脚本](scripts/signing-store.py) 安装为管理员所有、可执行的 `/usr/local/bin/yearly-ios-signing`。数据保存在站点目录之外的 `/var/lib/yearly-ios-signing`，目录权限为 `0700`。向已有 SSH 登录账号授予仅以该系统账号运行此命令的 sudo 权限。两台 Mac 沿用服务器现有 SSH 登录，无需登记专用公钥。SSH 主机密钥需通过可信渠道核对。
+2. 在两台 Mac 的 `~/.config/yearly/ios-signing.json` 配置相同的 Team、Bundle ID、目标设备和证书指纹，以及已有服务器 SSH 登录的主机名或别名。设备 ID 使用 Xcode 的硬件 UDID，指纹用 `security find-identity -v -p codesigning` 查看。环境变量可覆盖配置。独立 SSH 配置文件可通过可选的 `YEARLY_SIGNING_SSH_CONFIG` 指定。
 
    ```json
    {

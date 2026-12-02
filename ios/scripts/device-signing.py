@@ -69,7 +69,7 @@ class Settings:
         if not setting('YEARLY_SIGNING_DEVICES') or not devices or (destination and destination.upper() not in devices):
             raise SigningError('请在 YEARLY_SIGNING_DEVICES 中配置全部目标 iPhone 的硬件 UDID。')
         if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.@-]*', ssh_host):
-            raise SigningError('请配置 YEARLY_SIGNING_SSH_HOST 和两台 Mac 的 SSH 公钥访问。')
+            raise SigningError('请配置 YEARLY_SIGNING_SSH_HOST 和现有服务器 SSH 登录。')
         return cls(team, bundle, devices, certificate, ssh_host, ssh_config)
 
 
@@ -141,11 +141,13 @@ def server_key(settings, name):
 
 
 def server_exchange(settings, action, name, data=None):
-    command = ['ssh', '-T', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
+    command = ['ssh', '-T', '-o', 'StrictHostKeyChecking=yes',
                '-o', 'ConnectTimeout=10']
     if settings.ssh_config:
         command.extend(['-F', str(Path(settings.ssh_config).expanduser())])
-    command.extend([settings.ssh_host, shlex.join([action, server_key(settings, name)])])
+    remote = ['sudo', '-n', '-u', 'yearly-ios-signing', '/usr/local/bin/yearly-ios-signing',
+              action, server_key(settings, name)]
+    command.extend([settings.ssh_host, shlex.join(remote)])
     try:
         result = subprocess.run(command, input=data if data is not None else b'',
                                 capture_output=True, check=True, timeout=45)
