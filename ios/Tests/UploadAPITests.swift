@@ -7,6 +7,7 @@ private final class MockHTTP: URLProtocol {
     static var role = "member"
     static var authenticated = true
     static var invalidUpload = false
+    static var pendingUploadConflict = false
     static var permissionRouteAvailable = true
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -23,6 +24,10 @@ private final class MockHTTP: URLProtocol {
         case "/yearly/api/uploads":
             if request.httpMethod == "GET" {
                 body = "[]"
+            } else if Self.pendingUploadConflict {
+                status = 409
+                headers["X-Yearly-Pending-Upload"] = "481"
+                body = #"{"detail":"相同原件已有未完成上传，请继续原任务，不能重复创建"}"#
             } else if Self.invalidUpload {
                 status = 422
                 body = #"{"detail":[{"type":"string_too_long","loc":["body","batch_name"],"ctx":{"max_length":255},"input":"private-input-must-not-appear"}]}"#
@@ -89,6 +94,10 @@ private final class MockHTTP: URLProtocol {
         do { _ = try await api.create(body: Data("{}".utf8), key: UUID()); fatalError("invalid upload accepted") }
         catch let error as UploadHTTPError { precondition(error.status == 422 && error.localizedDescription == "批次名称最多允许 255 个字符。") }
         MockHTTP.invalidUpload = false
+        MockHTTP.pendingUploadConflict = true
+        do { _ = try await api.create(body: Data("{}".utf8), key: UUID()); fatalError("conflict accepted") }
+        catch let error as UploadHTTPError { precondition(error.status == 409 && error.pendingUploadMediaID == 481) }
+        MockHTTP.pendingUploadConflict = false
         var progress: [Int64?] = []
         let report: @MainActor (Int64?) -> Void = { bytes in
             if let bytes { precondition(bytes >= 0 && bytes <= payload.count) }

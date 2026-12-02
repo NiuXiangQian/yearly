@@ -387,6 +387,26 @@ import Photos
         resume(phases: [.paused, .failed], ids: [id], userInitiated: true)
     }
 
+    func pendingReplacementTarget(for item: UploadItem) -> Int? {
+        guard item.phase == .failed, item.confirmed, item.mediaID == nil,
+              case .pendingServerTask = item.duplicateSource else { return nil }
+        if let mediaID = item.pendingUploadMediaID { return mediaID }
+        // A conflict saved before the server sent the target may still match a cancelled local task.
+        let matching = items.compactMap { old in
+            old.phase == .cancelled && old.sameOriginals(as: item) ? old.mediaID : nil
+        }
+        return matching.count == 1 ? matching.first : nil
+    }
+
+    func replacePendingUpload(_ id: UUID, mediaID: Int) {
+        guard let session, session.canEdit,
+              let index = items.firstIndex(where: { $0.id == id && $0.site == site?.url.absoluteString &&
+                  $0.ownerID == session.account?.id }),
+              pendingReplacementTarget(for: items[index]) == mediaID else { return }
+        items[index].replacePendingMediaID = mediaID
+        resume(id)
+    }
+
     func retryInterrupted(ids: Set<UUID>? = nil) {
         resume(phases: [.paused, .failed], ids: ids, userInitiated: true)
     }
@@ -429,6 +449,7 @@ import Photos
         items[index].message = ""
         items[index].retry = nil
         items[index].duplicateSource = nil
+        items[index].pendingUploadMediaID = nil
         items[index].duplicateRecordCleared = nil
     }
     private func beginBatchIfNeeded() {
@@ -743,6 +764,10 @@ import Photos
                     switch http.detail {
                     case "相同原件已有未完成上传，请继续原任务，不能重复创建":
                         items[index].duplicateSource = .pendingServerTask
+                        items[index].pendingUploadMediaID = http.pendingUploadMediaID
+                        if http.pendingUploadMediaID != nil {
+                            items[index].message = "已有相同文件的未完成上传，可覆盖旧任务后重新上传。"
+                        }
                     case "相同原件已有记录，无法重复创建":
                         items[index].duplicateSource = .unavailable
                     default: break

@@ -719,6 +719,8 @@ struct NativeUploadView: View {
                     Text("再次上传时沿用原归档设置、权限和已传分片。")
                         .font(.caption).foregroundStyle(NativeTheme.secondaryText)
                 }
+                UploadReplacementButton(item: item, queue: queue)
+                    .disabled(!session.canEdit)
                 uploadActionLayout {
                     let operation = item.confirmed ? "上传" : "准备"
                     if [.paused, .failed].contains(item.phase) {
@@ -999,6 +1001,29 @@ private struct UploadTaskActionStyle: ButtonStyle {
     }
 }
 
+private struct UploadReplacementButton: View {
+    let item: UploadItem
+    let queue: UploadQueue
+    @State private var confirming = false
+
+    var body: some View {
+        if let mediaID = queue.pendingReplacementTarget(for: item) {
+            Button("覆盖旧任务并上传") { confirming = true }
+                .buttonStyle(UploadTaskActionStyle(emphasized: true))
+                .accessibilityIdentifier("upload-replace-pending")
+                .alert("覆盖旧上传任务？", isPresented: $confirming) {
+                    Button("取消", role: .cancel) { }
+                    Button("覆盖并重新上传", role: .destructive) {
+                        IOSUploadNotifications.requestPermission()
+                        queue.replacePendingUpload(item.id, mediaID: mediaID)
+                    }
+                } message: {
+                    Text("旧任务已上传的部分会作废。新任务将按本次设置从头上传。")
+                }
+        }
+    }
+}
+
 private struct UploadDuplicateList: View {
     @ObservedObject var queue: UploadQueue
     @ObservedObject var session: NativeSession
@@ -1118,6 +1143,8 @@ private struct UploadDuplicateRow: View {
                 }
                 .font(.footnote)
                 .foregroundStyle(NativeTheme.secondaryText)
+                UploadReplacementButton(item: item, queue: queue)
+                    .disabled(!session.canEdit)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }

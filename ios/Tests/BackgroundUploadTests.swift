@@ -745,6 +745,36 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         precondition(persisted.filter(\.hasVisibleDuplicateRecord).map(\.id) == [selections[0].id])
         precondition(BackgroundHTTP.captured().filter { $0.httpMethod == "POST" }.count == 1)
         precondition(!BackgroundHTTP.captured().contains { $0.httpMethod == "PUT" })
+        BackgroundHTTP.reset(hold: "/api/uploads")
+        let replacementStore = try UploadStore(directory: root.appendingPathComponent("replacement"))
+        var previous = UploadItem(assetIdentifier: "first", site: site.url.absoluteString, ownerID: 1,
+                                  name: "Original.heic", mediaType: "photo", phase: .cancelled)
+        previous.mediaID = 480
+        previous.retainsCancelledSelection = true
+        var retry = UploadItem(assetIdentifier: "second", site: site.url.absoluteString, ownerID: 1,
+                               name: "Original.heic", mediaType: "photo", phase: .failed)
+        retry.confirmed = true
+        retry.requestStarted = true
+        retry.duplicateSource = .pendingServerTask
+        let originalBytes = Data("replacement-original".utf8)
+        previous.resources = [try original("original", data: originalBytes, item: previous, store: replacementStore)]
+        retry.resources = [try original("original", data: originalBytes, item: retry, store: replacementStore)]
+        try replacementStore.save([previous, retry])
+        let replacementQueue = UploadQueue(store: replacementStore, serviceFactory: service)
+        replacementQueue.configure(session: session)
+        precondition(replacementQueue.pendingReplacementTarget(for: retry) == 480)
+        replacementQueue.replacePendingUpload(retry.id, mediaID: 481)
+        precondition(!replacementQueue.running, "a stale confirmation must not submit a request")
+        replacementQueue.replacePendingUpload(retry.id, mediaID: 480)
+        try await wait("replacement is saved before its request") { BackgroundHTTP.waiting() }
+        let replacing = try replacementStore.load()[1]
+        precondition(replacing.id == retry.id && replacing.replacePendingMediaID == 480)
+        let replacementBody = try JSONSerialization.jsonObject(with: replacing.body()) as? [String: Any]
+        precondition(replacementBody?["replace_pending_media_id"] as? Int == 480)
+        BackgroundHTTP.release()
+        try await wait("confirmed replacement completes") { !replacementQueue.running }
+        precondition(replacementQueue.items[1].phase == .complete)
+
         print("Passed background upload checks: early daemon handoff, continued processing progress, file bytes, Live Photo multipart continuation, lease expiration/wake, credential isolation, pause/resume, relaunch recovery, background notices, extension lifetime, bulk retry, and independent preparation with up to three concurrent files.")
     }
 }

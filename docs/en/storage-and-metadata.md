@@ -30,6 +30,8 @@ To resume a browser task, select the original with the same size and SHA-256. Li
 
 Integrity errors return 409 and prevent publication. If an assembled object differs from the declaration, retain its record for investigation and create a new upload task. Daily cleanup aborts expired multipart uploads but retains completed objects for recovery and investigation. It does not automatically delete physical originals.
 
+When the same uploader selects an original that already has a pending upload, the API returns 409 and identifies the pending media through `X-Yearly-Pending-Upload`. After confirmation, iOS sends `replace_pending_media_id` to expire that uploader’s matching pending tasks and create a new upload in one transaction. Existing cleanup handles abandoned parts. If the original upload has completed, the usual duplicate rules apply.
+
 ## Upload permissions
 
 Upload creation and media editing accept `link_share_allowed` and `share_allowed`. Both default to `true` for new media. Set `link_share_allowed` to `false` to exclude media from share links while retaining family access. Set `share_allowed` to `false` for administrator-only viewing, including exclusion from public share links.

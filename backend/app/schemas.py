@@ -82,6 +82,7 @@ class FileIn(BaseModel):
 
 
 class UploadIn(BaseModel):
+    replace_pending_media_id: int | None = Field(default=None, ge=1)
     purpose: Literal["memory", "avatar"] = "memory"
     share_allowed: bool | None = None
     link_share_allowed: bool | None = None

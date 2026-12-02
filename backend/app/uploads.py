@@ -55,12 +55,16 @@ def task_data(task, file):
     }
 
 
+def check_upload_expiration(task):
+    if task.expires_at < now() and task.status != "complete":
+        raise HTTPException(410, "上传任务已过期或已被替换")
+
+
 def owned_task(db, tid, user):
     task = require_row(db, UploadTask, tid)
     if task.owner_id != user.id and user.role != "admin":
         raise HTTPException(403, "只能管理自己的上传任务")
-    if task.expires_at < now() and task.status != "complete":
-        raise HTTPException(410, "上传任务已过期")
+    check_upload_expiration(task)
     return task, require_row(db, MediaFile, task.file_id)
 
 
@@ -76,6 +80,7 @@ def create_upload(
     cfg = settings()
     permission_fields = {"share_allowed", "link_share_allowed"}
     permissions = data.model_dump(include=permission_fields, exclude_none=True)
+    replacement_field = {"replace_pending_media_id"}
     # All upload creators share a short DB-only critical section. A per-owner lock
     # cannot prevent two family members reserving the same originals concurrently.
     # Use an existing stable row; no MySQL-8 feature or schema migration is needed.
@@ -92,7 +97,11 @@ def create_upload(
         # Omitted permissions retain the fingerprint of uploads already queued before these fields existed.
         fingerprint = hashlib.sha256(
             json.dumps(
-                {**data.model_dump(mode="json", exclude=permission_fields), **permissions},
+                {
+                    **data.model_dump(mode="json", exclude=permission_fields | replacement_field),
+                    **permissions,
+                    **data.model_dump(include=replacement_field, exclude_none=True),
+                },
                 sort_keys=True,
                 separators=(",", ":"),
                 ensure_ascii=False,
@@ -197,7 +206,8 @@ def create_upload(
             != signature
         ):
             continue
-        if user.role != "admin" and db.scalar(visible_query(
+        owns_pending = existing.status == "uploading" and existing.owner_id == user.id
+        if not owns_pending and user.role != "admin" and db.scalar(visible_query(
             select(Media.id).where(Media.id == existing.id), Media, user,
         ).with_for_update()) is None:
             raise HTTPException(409, "相同原件已有记录，无法重复创建")
@@ -207,9 +217,19 @@ def create_upload(
                 UploadTask.status != "complete",
                 UploadTask.expires_at >= now(),
             ).with_for_update()).all()
-            if tasks:
-                raise HTTPException(409, "相同原件已有未完成上传，请继续原任务，不能重复创建")
-            continue
+            if not tasks:
+                continue
+            if owns_pending and data.replace_pending_media_id == existing.id:
+                # Leave the existing bytes for the usual expiration cleanup. Late
+                # completion and signing requests recheck expiry under their locks.
+                expired_at = now() - timedelta(seconds=1)
+                for task in tasks:
+                    task.expires_at = expired_at
+                continue
+            raise HTTPException(
+                409, "相同原件已有未完成上传，请继续原任务，不能重复创建",
+                headers={"X-Yearly-Pending-Upload": str(existing.id)} if owns_pending else None,
+            )
         if any(f.upload_status != "complete" for f in existing_files if f.file_role != "preview"):
             continue
         if any(getattr(existing, name) != value for name, value in permissions.items()):
@@ -240,7 +260,9 @@ def create_upload(
             "notice": notice,
         }
     created_at = now()
-    fields = data.model_dump(exclude={"files", "metadata", "child_ids", "time_source"} | permission_fields)
+    fields = data.model_dump(
+        exclude={"files", "metadata", "child_ids", "time_source"} | permission_fields | replacement_field,
+    )
     media = Media(**fields, **permissions, owner_id=user.id, original_time_source=data.time_source)
     apply_time(media)
     db.add(media)
@@ -359,6 +381,7 @@ def sign_part(
         .with_for_update()
         .execution_options(populate_existing=True)
     )
+    check_upload_expiration(task)
     if task.status not in ("pending", "uploading"):
         raise HTTPException(409, "任务当前不可上传")
     if task.status == "pending":
@@ -386,6 +409,7 @@ def complete_upload(
         .with_for_update()
         .execution_options(populate_existing=True)
     )
+    check_upload_expiration(task)
     if task.status == "complete":
         return {"status": "complete", "media_id": task.media_id}
     if task.status != "uploading":

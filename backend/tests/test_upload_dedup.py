@@ -81,6 +81,69 @@ def test_inflight_original_cannot_create_a_second_upload(context):
     assert context.storage.initiations == 0
 
 
+def test_owner_can_replace_only_the_confirmed_pending_upload(context):
+    from uuid import uuid4
+    from test_accounts import act
+
+    client = context.client
+    act(context, "member")
+    payload = {
+        "media_type": "photo",
+        "share_allowed": False,
+        "files": [file_payload(b"replaced-original", "a.heic")],
+    }
+    first_key = {"Idempotency-Key": str(uuid4())}
+    first = client.post("/api/uploads", json=payload, headers=first_key).json()
+    media_id = first["media_id"]
+    old_path = f"/api/uploads/{first['tasks'][0]['id']}"
+    assert client.post(f"{old_path}/sign?number=1").status_code == 200
+    conflict = client.post("/api/uploads", json=payload)
+    assert conflict.status_code == 409
+    assert conflict.headers["X-Yearly-Pending-Upload"] == str(media_id)
+    replacement = {**payload, "replace_pending_media_id": media_id, "batch_name": "重传"}
+
+    act(context, "admin")
+    denied = client.post("/api/uploads", json=replacement)
+    assert denied.status_code == 409
+    assert "X-Yearly-Pending-Upload" not in denied.headers
+
+    act(context, "member")
+    wrong = client.post("/api/uploads", json={**replacement, "replace_pending_media_id": media_id + 1})
+    assert wrong.status_code == 409
+    assert wrong.headers["X-Yearly-Pending-Upload"] == str(media_id)
+    assert client.get(old_path).status_code == 200
+
+    key = {"Idempotency-Key": str(uuid4())}
+    result = client.post("/api/uploads/with-permissions", json=replacement, headers=key)
+    assert result.status_code == 200, result.text
+    new_id = result.json()["media_id"]
+    assert new_id != media_id
+    assert client.post("/api/uploads", json=payload, headers=first_key).status_code == 410
+    assert client.get(old_path).status_code == 410
+    assert client.post(f"{old_path}/sign?number=1").status_code == 410
+    assert client.post(f"{old_path}/complete").status_code == 410
+    assert {t["media_id"] for t in client.get("/api/uploads").json()} == {new_id}
+    assert client.post("/api/uploads/with-permissions", json=replacement, headers=key).json()["media_id"] == new_id
+    stale = client.post("/api/uploads", json=replacement)
+    assert stale.status_code == 409
+    assert stale.headers["X-Yearly-Pending-Upload"] == str(new_id)
+
+
+def test_replacing_after_upload_completes_does_not_overwrite_it(context):
+    content = b"finished-before-replacement"
+    first = upload(context, content=content)
+    before = dict(context.storage.objects)
+    response = context.client.post("/api/uploads", json={
+        "media_type": "photo",
+        "files": [file_payload(content)],
+        "replace_pending_media_id": first["media_id"],
+    })
+    assert response.status_code == 200
+    assert response.json()["duplicate"] is True
+    assert response.json()["media_id"] == first["media_id"]
+    assert context.storage.objects == before
+
+
 def test_inflight_live_photo_matches_both_resources(context):
     payload = {"media_type": "live_photo", "files": [
         file_payload(b"still", "a.heic"), file_payload(b"motion", "a.mov", "live_video")

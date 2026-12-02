@@ -12,6 +12,7 @@ struct UploadHTTPError: LocalizedError {
     let isCloudPart: Bool
     var detail: String? = nil
     var retryAfter: TimeInterval?
+    var pendingUploadMediaID: Int?
     var errorDescription: String? {
         if isCloudPart { return "云存储上传失败（\(status)），已保留分片，可重试。" }
         switch status {
@@ -20,7 +21,7 @@ struct UploadHTTPError: LocalizedError {
         case 400, 422: return detail ?? "上传信息不符合要求，请检查后重试。"
         case 503: return detail ?? "家庭站点暂时不可用，请稍后重试。"
         case 409: return detail ?? "服务端状态或完整性校验冲突（409），未标记成功。请核查后重试。"
-        case 410: return "上传任务已超过服务端 7 天有效期，请删除任务缓存后重新选择原件。"
+        case 410: return detail ?? "上传任务已过期，请重新选择原件。"
         default: return "家庭站点请求失败（\(status)），请稍后重试。"
         }
     }
@@ -141,6 +142,8 @@ struct UploadItem: Codable, Identifiable {
     var mediaID: Int?
     var duplicate = false
     var duplicateSource: UploadDuplicateSource?
+    var pendingUploadMediaID: Int?
+    var replacePendingMediaID: Int?
     var duplicateRecordCleared: Bool?
     var retainsCancelledSelection: Bool?
     var retry: UploadRetry?
@@ -199,6 +202,7 @@ struct UploadItem: Codable, Identifiable {
         json["files"] = resources.map(\.specification)
         json["child_ids"] = childIDs
         json["batch_name"] = batchName
+        if let replacePendingMediaID { json["replace_pending_media_id"] = replacePendingMediaID }
         json["timeline_date"] = archiveDate as Any? ?? NSNull()
         if let permissions {
             json["share_allowed"] = !permissions.adminsOnly

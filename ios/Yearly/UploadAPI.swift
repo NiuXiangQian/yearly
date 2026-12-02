@@ -170,7 +170,9 @@ final class UploadRedirectPolicy: NSObject, URLSessionTaskDelegate {
             let status = failure?.statusCode ?? 0
             if status == 401 { unauthorized?(cookie) }
             let retryAfter = failure?.value(forHTTPHeaderField: "Retry-After").flatMap(Int.init).map(Double.init)
-            throw UploadHTTPError(status: status, isCloudPart: false, detail: nativeResponseDetail(data), retryAfter: retryAfter)
+            let pendingUpload = failure?.value(forHTTPHeaderField: "X-Yearly-Pending-Upload").flatMap(Int.init)
+            throw UploadHTTPError(status: status, isCloudPart: false, detail: nativeResponseDetail(data),
+                                  retryAfter: retryAfter, pendingUploadMediaID: pendingUpload)
         }
         return data
     }
