@@ -12,8 +12,8 @@ android {
         applicationId = "family.yearly.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 26111004
-        versionName = "1.0.3"
+        versionCode = 26120201
+        versionName = "1.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildFeatures {

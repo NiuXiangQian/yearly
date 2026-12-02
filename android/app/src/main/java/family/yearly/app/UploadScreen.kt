@@ -6,344 +6,653 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import java.time.LocalDate
 
-@OptIn(ExperimentalMaterial3Api::class)
+private enum class UploadStage(val title: String) {
+    Selection("待上传"),
+    Transfers("上传任务"),
+    History("已结束"),
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun UploadScreen(model: AppModel, showRecent: () -> Unit, showUploaded: (Int) -> Unit) {
+fun UploadScreen(
+    model: AppModel,
+    requestedDay: String,
+    consumeDay: () -> Unit,
+    showRecent: () -> Unit,
+    locateMedia: (Int) -> Unit,
+) {
     val account by model.api.account.collectAsStateWithLifecycle()
-    val allItems by model.uploads.items.collectAsStateWithLifecycle()
+    val canWrite = account?.canWrite == true
+    fun archiveAction(entry: UploadItem): (() -> Unit)? {
+        val id = entry.mediaId ?: return null
+        if (entry.phase != "complete" && entry.phase != "skipped") return null
+        if (account?.admin != true && !entry.fields.optBoolean("share_allowed", true)) return null
+        return { locateMedia(id) }
+    }
+    val queue = model.uploads
+    val allItems by queue.items.collectAsStateWithLifecycle()
     val items = allItems.filter { it.site == model.api.currentSite && it.owner == account?.id }
-    var includeFinished by remember { mutableStateOf(false) }
-    var showWaiting by remember { mutableStateOf(false) }
-    var confirming by remember { mutableStateOf(false) }
-    var confirmIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var children by remember(model.api.scope) { mutableStateOf(model.uploads.rememberedChildren()) }
-    var batch by remember { mutableStateOf("") }
-    var archive by remember { mutableStateOf("") }
+    val selections = items.filter { !it.terminal && !it.confirmed }
+    val transfers = items.filter { !it.terminal && it.confirmed }
+    val history = items.filter { it.terminal }.asReversed()
+    val readyItems = selections.filter { it.phase == "ready" }
+    var excludedReady by rememberSaveable { mutableStateOf<Set<String>>(emptySet()) }
+    val ready = readyItems.filterNot { it.id in excludedReady }
+    val preparing = selections.filter { it.phase == "preparing" || it.phase == "selected" }
+    val active = transfers.filter { it.phase == "uploading" || it.phase == "queued" }
+    var stageChoice by rememberSaveable { mutableStateOf<UploadStage?>(null) }
+    val stage =
+        stageChoice ?: if (transfers.isEmpty()) UploadStage.Selection else UploadStage.Transfers
+    var batch by rememberSaveable { mutableStateOf("") }
+    var archive by rememberSaveable { mutableStateOf("") }
+    var people by rememberSaveable { mutableStateOf(queue.rememberedChildren()) }
+    var allowSharing by rememberSaveable { mutableStateOf(true) }
+    var adminsOnly by rememberSaveable { mutableStateOf(false) }
+    var settings by rememberSaveable { mutableStateOf(false) }
+    var choosingBatch by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
+    var expandedPhase by rememberSaveable(stage) { mutableStateOf("") }
     var cancelling by remember { mutableStateOf<UploadItem?>(null) }
-    var error by remember { mutableStateOf("") }
+    var confirmingWarning by remember { mutableStateOf(false) }
+    var clearHistory by remember { mutableStateOf(false) }
+    var uploadGroup by rememberSaveable { mutableStateOf<Set<String>>(emptySet()) }
+    val batchName = batch.trim()
+    val batchError =
+        if (batchName.codePointCount(0, batchName.length) > 255) "批次名称最多 255 个字符" else ""
+    val listState = rememberLazyListState()
+    LaunchedEffect(stage) { listState.scrollToItem(0) }
+    LaunchedEffect(requestedDay) {
+        if (requestedDay.isNotBlank()) {
+            archive = requestedDay
+            stageChoice = UploadStage.Selection
+            consumeDay()
+        }
+    }
+    fun startUpload() {
+        val ids = ready.map { it.id }.toSet()
+        if (ids.isEmpty() || batchError.isNotEmpty()) return
+        model.run {
+            queue.confirm(ids, people, batchName, archive, allowSharing, adminsOnly)
+            uploadGroup = if (transfers.isEmpty()) ids else uploadGroup + ids
+            stageChoice = UploadStage.Transfers
+        }
+    }
     val filesPicker =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-            if (uris.isNotEmpty()) model.run { model.uploads.select(uris) }
+            if (uris.isNotEmpty()) {
+                stageChoice = UploadStage.Selection
+                model.run { queue.select(uris) }
+            }
         }
     val photoPicker =
         rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(100)) {
             uris ->
-            if (uris.isNotEmpty()) model.run { model.uploads.select(uris) }
+            if (uris.isNotEmpty()) {
+                stageChoice = UploadStage.Selection
+                model.run { queue.select(uris) }
+            }
         }
-    val ready = items.filter { it.phase == "ready" }
-    val active = items.filter { it.phase in listOf("preparing", "uploading") }
-    val waiting = items.filter { !it.terminal && it.phase !in listOf("preparing", "uploading") }
-    val completed = items.filter { it.terminal }
+    val pickPhotos = {
+        photoPicker.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+        )
+    }
+    val pickFiles = { filesPicker.launch(arrayOf("image/*", "video/*")) }
+    val tasks = if (stage == UploadStage.Selection) selections else transfers
     Column(Modifier.fillMaxSize()) {
         PageBar(
-            "珍藏原片",
+            "上传",
             actions = {
-                IconButton({ model.uploads.pauseAll() }) {
-                    Icon(Icons.Outlined.PauseCircle, "暂停全部任务")
+                if (canWrite) {
+                    if (stage == UploadStage.Selection && selections.isNotEmpty()) {
+                        IconButton(pickPhotos) { Icon(Icons.Outlined.AddPhotoAlternate, "添加照片与视频") }
+                    }
+                    Box {
+                        IconButton({ menu = true }) { Icon(Icons.Outlined.MoreHoriz, "任务操作") }
+                        DropdownMenu(menu, { menu = false }) {
+                            when (stage) {
+                                UploadStage.Selection -> {
+                                    DropdownMenuItem(
+                                        { Text("从文件导入原片") },
+                                        {
+                                            menu = false
+                                            pickFiles()
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        { Text("批次设置") },
+                                        {
+                                            menu = false
+                                            settings = true
+                                        },
+                                    )
+                                    if (preparing.isNotEmpty())
+                                        DropdownMenuItem(
+                                            { Text("暂停准备") },
+                                            {
+                                                menu = false
+                                                preparing.forEach { queue.pause(it.id) }
+                                            },
+                                        )
+                                }
+                                UploadStage.Transfers -> {
+                                    if (active.isNotEmpty())
+                                        DropdownMenuItem(
+                                            { Text("暂停上传") },
+                                            {
+                                                menu = false
+                                                active.forEach { queue.pause(it.id) }
+                                            },
+                                        )
+                                    if (transfers.isNotEmpty())
+                                        DropdownMenuItem(
+                                            { Text("退回 ${transfers.size} 项到待上传") },
+                                            {
+                                                menu = false
+                                                queue.restoreSelection(
+                                                    transfers.map { it.id }.toSet()
+                                                )
+                                                stageChoice = UploadStage.Selection
+                                            },
+                                        )
+                                    DropdownMenuItem(
+                                        { Text("查看最近上传") },
+                                        {
+                                            menu = false
+                                            showRecent()
+                                        },
+                                    )
+                                }
+                                UploadStage.History -> {
+                                    DropdownMenuItem(
+                                        { Text("查看最近上传") },
+                                        {
+                                            menu = false
+                                            showRecent()
+                                        },
+                                    )
+                                    if (history.isNotEmpty())
+                                        DropdownMenuItem(
+                                            { Text("清除已结束记录") },
+                                            {
+                                                menu = false
+                                                clearHistory = true
+                                            },
+                                        )
+                                }
+                            }
+                        }
+                    }
                 }
             },
         )
-        LazyColumn(
-            Modifier.weight(1f),
-            contentPadding = PaddingValues(20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            item {
-                Text("导入照片与视频", style = MaterialTheme.typography.titleLarge)
+        if (!canWrite) {
+            EmptyState("此账号为只读账号", "上传需要家庭编辑权限。")
+            return
+        }
+        val counts = listOf(selections.size, transfers.size, history.size)
+        if (LocalDensity.current.fontScale >= 1.5f) {
+            Box(Modifier.padding(horizontal = 16.dp)) {
+                Choice(
+                    "任务状态",
+                    stage.name,
+                    UploadStage.entries.map { it.name to "${it.title} ${counts[it.ordinal]} 项" },
+                ) {
+                    stageChoice = UploadStage.valueOf(it)
+                }
             }
-            if (account?.canWrite == true) {
-                item {
-                    Button(
-                        {
-                            photoPicker.launch(
-                                PickVisualMediaRequest(
-                                    ActivityResultContracts.PickVisualMedia.ImageAndVideo
+        } else {
+            Surface(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                shape = MaterialTheme.shapes.medium,
+            ) {
+                Row(
+                    Modifier.selectableGroup().padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    UploadStage.entries.forEach { option ->
+                        val selected = stage == option
+                        Surface(
+                            Modifier.weight(1f),
+                            color =
+                                if (selected) MaterialTheme.colorScheme.primaryContainer
+                                else MaterialTheme.colorScheme.surface,
+                            shape = MaterialTheme.shapes.small,
+                        ) {
+                            Column(
+                                Modifier.selectable(selected, role = Role.Tab) {
+                                        stageChoice = option
+                                    }
+                                    .heightIn(min = 48.dp)
+                                    .padding(horizontal = 4.dp, vertical = 5.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                            ) {
+                                val tint =
+                                    if (selected) MaterialTheme.colorScheme.onPrimaryContainer
+                                    else MaterialTheme.colorScheme.onSurfaceVariant
+                                Text(
+                                    option.title,
+                                    color = tint,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    textAlign = TextAlign.Center,
                                 )
-                            )
-                        },
-                        Modifier.fillMaxWidth(),
+                                Text(
+                                    "${counts[option.ordinal]} 项",
+                                    color = tint,
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (queue.loadError.isNotBlank()) item { ErrorBanner(queue.loadError) }
+            if (stage == UploadStage.Selection && selections.isEmpty()) {
+                item {
+                    EmptyState("还没有待上传的影像", "从系统相册选择照片与视频，或从文件导入原片。")
+                    Button(
+                        pickPhotos,
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        shape = MaterialTheme.shapes.small,
                     ) {
                         Icon(Icons.Outlined.AddPhotoAlternate, null)
                         Spacer(Modifier.width(8.dp))
-                        Text("从系统相册选择照片与视频")
+                        Text("选择照片与视频")
                     }
+                    TextButton(pickFiles, Modifier.fillMaxWidth()) { Text("从文件导入原片") }
                 }
-                item {
-                    OutlinedButton(
-                        { filesPicker.launch(arrayOf("image/*", "video/*")) },
-                        Modifier.fillMaxWidth(),
-                    ) {
-                        Text("从文件导入原片 / 照片与 MOV")
-                    }
-                }
-            } else item { Text("当前账户为只读访客，可浏览家庭时光。") }
-            if (model.uploads.loadError.isNotBlank()) item { ErrorBanner(model.uploads.loadError) }
-            if (items.isNotEmpty())
-                item {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Column {
-                            Text("${ready.size}", style = MaterialTheme.typography.headlineMedium)
-                            Text("原片就绪")
-                        }
-                        Column {
-                            Text(
-                                byteLabel(items.filter { !it.terminal }.sumOf { it.size }),
-                                style = MaterialTheme.typography.headlineSmall,
-                            )
-                            Text("待完成原片")
-                        }
-                        Column {
-                            Text(
-                                "${completed.count { it.phase == "complete" }}",
-                                style = MaterialTheme.typography.headlineMedium,
-                            )
-                            Text("已完成")
-                        }
-                    }
-                }
-            val transfers =
-                items.filter { it.confirmed && it.phase !in listOf("cancelled", "skipped") }
-            if (transfers.isNotEmpty())
-                item {
-                    val total = transfers.sumOf { it.size }
-                    val sent = transfers.sumOf { it.uploaded }
-                    val done = transfers.count { it.phase == "complete" }
-                    val finished = done == transfers.size
-                    Text(
-                        if (finished) "上传完成 · $done 项原件已校验"
-                        else "上传总进度 · ${(sent.toDouble() / total.coerceAtLeast(1) * 100).toInt()}%",
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    LinearProgressIndicator(
-                        progress = { (sent.toFloat() / total.coerceAtLeast(1)).coerceIn(0f, 1f) },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Text(
-                        "${byteLabel(sent)} / ${byteLabel(total)}",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    Row {
-                        if (transfers.any { it.phase == "failed" })
-                            TextButton({
-                                model.run {
-                                    transfers
-                                        .filter { it.phase == "failed" }
-                                        .forEach { model.uploads.resume(it.id) }
-                                }
-                            }) {
-                                Text("全部重试")
-                            }
-                        if (transfers.any { it.phase == "paused" })
-                            TextButton({
-                                model.run {
-                                    transfers
-                                        .filter { it.phase == "paused" }
-                                        .forEach { model.uploads.resume(it.id) }
-                                }
-                            }) {
-                                Text("全部继续")
-                            }
-                        if (done > 0) TextButton(showRecent) { Text("按上传时间查看") }
-                    }
-                }
-            items(active + if (showWaiting) waiting else waiting.take(3), key = { it.id }) { entry
-                ->
-                UploadRow(
-                    entry,
-                    { model.uploads.pause(entry.id) },
-                    { model.run { model.uploads.resume(entry.id) } },
-                    { cancelling = entry },
-                    showUploaded,
-                )
             }
-            if (waiting.size > 3)
+            if (stage == UploadStage.Selection && preparing.isNotEmpty())
                 item {
-                    TextButton({ showWaiting = !showWaiting }, Modifier.fillMaxWidth()) {
-                        Text(if (showWaiting) "收起等待项" else "展开全部 ${waiting.size} 条等待项")
+                    val bytes = preparing.sumOf { it.preparedBytes }
+                    val reading = preparing.count { it.phase == "preparing" }
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            "准备原片 ${preparing.size} 项",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        if (reading > 0) {
+                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                            Text(
+                                "已读取 ${byteLabel(bytes)} · 正在提取与校验",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
                     }
                 }
-            if (completed.isNotEmpty())
+            if (stage == UploadStage.Transfers && active.isNotEmpty())
                 item {
-                    ToggleRow("查看已结束记录（${completed.size}）", includeFinished) {
-                        includeFinished = it
+                    val total = active.sumOf { it.size }
+                    val sent = active.sumOf { it.uploaded }
+                    val currentSpeed = active.sumOf { it.speed }
+                    val fraction =
+                        if (total > 0L) (sent.toDouble() / total).coerceIn(0.0, 1.0) else 0.0
+                    Surface(shape = MaterialTheme.shapes.medium) {
+                        Column(
+                            Modifier.fillMaxWidth().padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                "上传进度",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            LinearProgressIndicator(
+                                progress = { fraction.toFloat() },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Text(
+                                "已发送 ${byteLabel(sent)} / ${byteLabel(total)} · ${(fraction * 100).toInt()}%"
+                            )
+                            if (sent >= total && total > 0) Text("正在等待服务端校验原件")
+                            else if (currentSpeed > 0)
+                                Text(
+                                    "${byteLabel(currentSpeed)}/s · 按当前速率约需 ${(total - sent + currentSpeed - 1) / currentSpeed} 秒传输",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                        }
                     }
-                    if (includeFinished)
-                        TextButton({ model.uploads.clearFinished() }) { Text("清除已结束记录") }
                 }
-            if (includeFinished)
-                items(completed, key = { it.id }) { entry ->
-                    UploadRow(entry, {}, {}, {}, showUploaded)
+            if (stage != UploadStage.History) {
+                val operation = if (stage == UploadStage.Selection) "准备" else "上传"
+                for (phase in listOf("failed", "paused")) {
+                    val interrupted = tasks.filter { it.phase == phase }
+                    if (interrupted.isEmpty()) continue
+                    item("section-$phase") {
+                        val expanded = expandedPhase == phase
+                        val status = if (phase == "failed") "失败" else "已暂停"
+                        val action = if (phase == "failed") "重试" else "继续"
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton({ expandedPhase = if (expanded) "" else phase }) {
+                                Text("$operation$status ${interrupted.size} 项")
+                                Icon(
+                                    if (expanded) Icons.Outlined.ExpandLess
+                                    else Icons.Outlined.ExpandMore,
+                                    null,
+                                )
+                            }
+                            FilledTonalButton({
+                                model.run { interrupted.forEach { queue.resume(it.id) } }
+                            }) {
+                                Text("$action$operation")
+                            }
+                        }
+                    }
+                    if (expandedPhase == phase)
+                        items(interrupted, key = { it.id }) { entry ->
+                            UploadRow(
+                                entry,
+                                queue,
+                                requestCancel = { cancelling = entry },
+                                showUploaded = archiveAction(entry),
+                            )
+                        }
                 }
-            if (items.isEmpty()) item { EmptyState("每一天，都值得被记住", "原片、拍摄时间与元数据会一并珍藏。") }
+            }
+            if (stage == UploadStage.Selection && readyItems.isNotEmpty()) {
+                items(preparing, key = { it.id }) {
+                    UploadRow(it, queue, { cancelling = it }, archiveAction(it))
+                }
+                item("ready") {
+                    Text("已就绪 ${readyItems.size} 项", style = MaterialTheme.typography.titleMedium)
+                }
+                items(readyItems, key = { it.id }) { entry ->
+                    UploadRow(
+                        entry,
+                        queue,
+                        { cancelling = entry },
+                        archiveAction(entry),
+                        entry.id !in excludedReady,
+                    ) { included ->
+                        excludedReady =
+                            if (included) excludedReady - entry.id else excludedReady + entry.id
+                    }
+                }
+            } else if (stage == UploadStage.Selection) {
+                items(preparing, key = { it.id }) {
+                    UploadRow(it, queue, { cancelling = it }, archiveAction(it))
+                }
+            }
+            if (stage == UploadStage.Transfers) {
+                items(active, key = { it.id }) {
+                    UploadRow(it, queue, { cancelling = it }, archiveAction(it))
+                }
+                val finished = history.filter { it.id in uploadGroup }
+                if (finished.isNotEmpty() && finished.size == uploadGroup.size) {
+                    item {
+                        val completed = finished.count { it.phase == "complete" }
+                        Surface(shape = MaterialTheme.shapes.medium) {
+                            Column(
+                                Modifier.fillMaxWidth().padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    if (completed > 0) "上传完成" else "本批已结束",
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                                Text(
+                                    "${completed} 项上传成功 · ${finished.count { it.phase == "skipped" }} 项重复跳过 · ${finished.count { it.phase == "cancelled" }} 项已取消"
+                                )
+                                TextButton({ stageChoice = UploadStage.History }) {
+                                    Text("查看已结束任务")
+                                }
+                            }
+                        }
+                    }
+                } else if (transfers.isEmpty()) item { EmptyState("暂无上传任务", "在待上传中选择原片并开始上传。") }
+                if (transfers.isEmpty())
+                    item { TextButton({ stageChoice = UploadStage.Selection }) { Text("前往待上传") } }
+            }
+            if (stage == UploadStage.History) {
+                if (history.isEmpty()) item { EmptyState("暂无已结束的任务") }
+                items(history, key = { it.id }) {
+                    UploadRow(it, queue, { cancelling = it }, archiveAction(it))
+                }
+                if (history.any { it.phase == "complete" })
+                    item { TextButton(showRecent) { Text("查看最近上传") } }
+            }
         }
-        if (ready.isNotEmpty())
-            Surface(shadowElevation = 4.dp) {
-                Button(
-                    {
-                        confirmIds = ready.map { it.id }.toSet()
-                        error = ""
-                        confirming = true
-                    },
-                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
-                    enabled = !model.busy,
-                ) {
-                    Text("上传所选 ${ready.size} 项 · ${byteLabel(ready.sumOf { it.size })}")
+        if (stage == UploadStage.Selection && (selections.isNotEmpty() || archive.isNotBlank())) {
+            Surface {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    if (archive.isNotBlank())
+                        Text("归档到 $archive", style = MaterialTheme.typography.bodySmall)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        TextButton({ settings = true }, Modifier.weight(1f).heightIn(min = 48.dp)) {
+                            Text("批次设置")
+                        }
+                        Button(
+                            {
+                                val missingDate =
+                                    ready.any {
+                                        !it.requestStarted &&
+                                            it.fields.text("original_taken_at_local").isEmpty() &&
+                                            OriginalMetadata.archiveFallback(it.fields) == null
+                                    }
+                                if (archive.isEmpty() && missingDate) confirmingWarning = true
+                                else startUpload()
+                            },
+                            Modifier.weight(1.4f).heightIn(min = 48.dp),
+                            shape = MaterialTheme.shapes.small,
+                            enabled = ready.isNotEmpty() && batchError.isEmpty(),
+                        ) {
+                            Text(
+                                when {
+                                    ready.isNotEmpty() -> "上传 ${ready.size} 项"
+                                    readyItems.isNotEmpty() -> "请选择原片"
+                                    else -> "等待原片就绪"
+                                }
+                            )
+                        }
+                    }
                 }
             }
+        }
     }
-    if (confirming)
-        MotionBottomSheet(onDismissRequest = { confirming = false }) { dismissSheet ->
-            Column(
-                Modifier.padding(20.dp)
-                    .imePadding()
-                    .verticalScroll(androidx.compose.foundation.rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                val confirmedItems = items.filter { it.id in confirmIds }
-                Text("确认上传 ${confirmedItems.size} 项", style = MaterialTheme.typography.titleLarge)
-                Text("原片总大小 ${byteLabel(confirmedItems.sumOf { it.size })}")
-                confirmedItems.forEach { entry ->
-                    Text(
-                        "${entry.name} · ${typeLabel(entry.type)}",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    val capture = entry.fields.text("original_taken_at_local")
-                    val fallback = OriginalMetadata.archiveFallback(entry.fields)
-                    if (capture.isNotBlank()) {
-                        val source =
-                            when (entry.fields.text("time_source")) {
-                                "EXIF.CreateDate" -> "原件创建时间（EXIF）"
-                                "QuickTime.CreationDate" -> "视频创建时间"
-                                else -> "拍摄时间（EXIF）"
-                            }
-                        val offset =
-                            entry.fields
-                                .optionalInt("original_offset_minutes")
-                                ?.let {
-                                    " · UTC${if (it >= 0) "+" else "-"}${"%02d:%02d".format(kotlin.math.abs(it) / 60, kotlin.math.abs(it) % 60)}"
-                                }
-                                .orEmpty()
-                        Text(
-                            "$source ${capture.replace('T', ' ')}$offset",
-                            style = MaterialTheme.typography.labelSmall,
-                        )
-                    } else if (fallback != null) {
-                        Text(
-                            "${fallback.second} ${fallback.first.replace('T', ' ')}",
-                            style = MaterialTheme.typography.labelSmall,
-                        )
-                        Text(
-                            "原件拍摄时间未知，将按此日期归档。",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else
-                        Text(
-                            "未读取到拍摄或源文件日期，请为本批指定归档日期。",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+    if (settings)
+        MotionBottomSheet(
+            onDismissRequest = {
+                settings = false
+                choosingBatch = false
+            }
+        ) { dismiss ->
+            if (choosingBatch) {
+                Column(Modifier.fillMaxWidth().fillMaxHeight(.8f)) {
+                    PageBar("选择已有批次", { choosingBatch = false })
+                    BatchesContent(model) { name ->
+                        batch = name
+                        choosingBatch = false
+                    }
                 }
-                Field("批次名称", batch) { batch = it }
-                DateField("本批归档日期（可留空）", archive) { archive = it }
-                Text(
-                    "留空按原文件日期归档。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text("关联人物与宠物", style = MaterialTheme.typography.titleMedium)
-                PeoplePicker(model.profiles, children) { children = it }
-                if (children.isEmpty()) Text("仅保留在家庭时光", style = MaterialTheme.typography.bodySmall)
-                if (error.isNotBlank()) ErrorBanner(error)
-                Button(
-                    {
-                        try {
-                            if (archive.isNotBlank()) LocalDate.parse(archive)
-                            model.uploads.confirm(confirmIds, children, batch, archive)
-                            dismissSheet {}
-                        } catch (failure: Exception) {
-                            error = failure.message.orEmpty()
-                        }
-                    },
-                    Modifier.fillMaxWidth(),
+            } else {
+                Column(
+                    Modifier.fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text("确认上传这 ${confirmIds.size} 项")
+                    Text("批次设置", style = MaterialTheme.typography.titleLarge)
+                    Field("批次名称（可留空）", batch) { batch = it }
+                    if (batchError.isNotEmpty())
+                        Text(batchError, color = MaterialTheme.colorScheme.error)
+                    TextButton({ choosingBatch = true }) { Text("选择已有批次") }
+                    DateField("本批归档日期", archive) { archive = it }
+                    Text(
+                        "留空按原文件日期归档。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    ToggleRow("允许分享", allowSharing) { allowSharing = it }
+                    ToggleRow("仅管理员可见", adminsOnly) { adminsOnly = it }
+                    Text(
+                        "仅管理员可见的影像不会出现在分享链接里。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text("关联人物与宠物", style = MaterialTheme.typography.titleMedium)
+                    PeoplePicker(model.profiles, people) {
+                        people = it
+                        queue.rememberChildren(it)
+                    }
+                    Button(
+                        { dismiss {} },
+                        Modifier.fillMaxWidth(),
+                        enabled = batchError.isEmpty(),
+                    ) {
+                        Text("完成")
+                    }
                 }
-                Spacer(Modifier.height(24.dp))
             }
         }
     cancelling?.let { entry ->
-        ConfirmDialog("取消上传", "取消 ${entry.name} 并释放本机原片缓存。", "取消这项上传", { cancelling = null }) {
+        ConfirmDialog("取消任务", "取消 ${entry.name} 并释放本机原片缓存。", "取消任务", { cancelling = null }) {
             cancelling = null
-            model.uploads.cancel(entry.id)
+            queue.cancel(entry.id)
         }
     }
+    if (confirmingWarning)
+        ConfirmDialog(
+            "有影像缺少日期",
+            "未读取到日期的原片将归档到日期未知。可以在批次设置里指定归档日期。",
+            "继续上传",
+            { confirmingWarning = false },
+        ) {
+            confirmingWarning = false
+            startUpload()
+        }
+    if (clearHistory)
+        ConfirmDialog("清除已结束记录", "清除本机任务记录。已归档的影像仍可在时间线中查看。", "清除记录", { clearHistory = false }) {
+            clearHistory = false
+            queue.clearFinished()
+        }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun UploadRow(
+private fun UploadRow(
     entry: UploadItem,
-    pause: () -> Unit,
-    resume: () -> Unit,
-    cancel: () -> Unit,
-    showUploaded: (Int) -> Unit,
+    queue: UploadQueue,
+    requestCancel: () -> Unit,
+    showUploaded: (() -> Unit)?,
+    included: Boolean = true,
+    include: ((Boolean) -> Unit)? = null,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(entry.name, style = MaterialTheme.typography.titleSmall)
-        Text(
-            "${entry.label} · ${if (entry.resources.isNotEmpty()) byteLabel(entry.size) else "已读取 ${byteLabel(entry.preparedBytes)}"}",
-            style = MaterialTheme.typography.bodySmall,
-            color =
-                if (entry.phase == "failed") MaterialTheme.colorScheme.error
-                else MaterialTheme.colorScheme.primary,
-        )
-        if (entry.phase == "preparing") LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (entry.phase == "uploading") {
-            LinearProgressIndicator(
-                progress = {
-                    (entry.uploaded.toFloat() / entry.size.coerceAtLeast(1)).coerceIn(0f, 1f)
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            val remaining =
-                if (entry.speed > 0)
-                    " · 约 ${(entry.size - entry.uploaded).coerceAtLeast(0) / entry.speed} 秒"
-                else ""
+    val operation = if (entry.confirmed) "上传" else "准备"
+    val capture = entry.fields.text("original_taken_at_local")
+    val archiveFallback = OriginalMetadata.archiveFallback(entry.fields)
+    Surface(shape = MaterialTheme.shapes.medium) {
+        Column(
+            Modifier.fillMaxWidth().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            if (include == null) Text(entry.name, style = MaterialTheme.typography.titleSmall)
+            else
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        entry.name,
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Checkbox(
+                        included,
+                        include,
+                        modifier = Modifier.semantics { contentDescription = "选择 ${entry.name}" },
+                    )
+                }
             Text(
-                "${byteLabel(entry.uploaded)} / ${byteLabel(entry.size)}${if (entry.speed > 0) " · ${byteLabel(entry.speed)}/s$remaining" else ""}",
-                style = MaterialTheme.typography.labelSmall,
-            )
-            if (entry.uploaded == entry.size)
-                Text("正在等待服务端完整性校验…", style = MaterialTheme.typography.labelSmall)
-        }
-        if (entry.resources.size == 2)
-            Text("动态照片 · 静态原件 + 配对视频", style = MaterialTheme.typography.labelSmall)
-        if (entry.message.isNotBlank())
-            Text(
-                entry.message,
+                "${entry.label} · ${if (entry.resources.isNotEmpty()) byteLabel(entry.size) else "已读取 ${byteLabel(entry.preparedBytes)}"}",
                 style = MaterialTheme.typography.bodySmall,
                 color =
                     if (entry.phase == "failed") MaterialTheme.colorScheme.error
                     else MaterialTheme.colorScheme.onSurfaceVariant,
             )
-        Row {
-            if (entry.phase in listOf("selected", "preparing", "queued", "uploading"))
-                TextButton(pause) { Text("暂停") }
-            if (entry.phase in listOf("paused", "failed")) TextButton(resume) { Text("继续 / 重试") }
-            if (!entry.terminal) TextButton(cancel) { Text("取消") }
-            if (entry.terminal && entry.mediaId != null)
-                TextButton({ showUploaded(entry.mediaId) }) { Text("查看影像") }
+            if (entry.phase == "uploading") {
+                LinearProgressIndicator(
+                    progress = {
+                        (entry.uploaded.toFloat() / entry.size.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    if (entry.uploaded == entry.size) "等待服务端完整性校验"
+                    else "已发送 ${byteLabel(entry.uploaded)} / ${byteLabel(entry.size)}",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            if (entry.phase == "ready") {
+                val offset =
+                    entry.fields
+                        .optionalInt("original_offset_minutes")
+                        ?.let {
+                            " · UTC${if (it < 0) "-" else "+"}${"%02d:%02d".format(kotlin.math.abs(it) / 60, kotlin.math.abs(it) % 60)}"
+                        }
+                        .orEmpty()
+                val date =
+                    when {
+                        entry.requestStarted -> "沿用已提交的批次设置"
+                        capture.isNotEmpty() ->
+                            "${entry.fields.text("time_source", "原件拍摄") } ${capture.replace('T', ' ')}$offset"
+                        archiveFallback != null ->
+                            "${archiveFallback.second} ${archiveFallback.first.replace('T', ' ')}"
+                        else -> "拍摄日期未知"
+                    }
+                Text(
+                    date,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (entry.resources.size == 2)
+                Text("实况 · 照片与配对视频", style = MaterialTheme.typography.labelSmall)
+            if (entry.message.isNotBlank())
+                Text(entry.message, style = MaterialTheme.typography.bodySmall)
+            FlowRow {
+                if (entry.phase in listOf("selected", "preparing", "queued", "uploading"))
+                    TextButton({ queue.pause(entry.id) }) { Text("暂停$operation") }
+                if (entry.phase in listOf("paused", "failed"))
+                    TextButton({ queue.resume(entry.id) }) {
+                        Text(if (entry.phase == "failed") "重试$operation" else "继续$operation")
+                    }
+                if (entry.confirmed && !entry.terminal)
+                    TextButton({ queue.restoreSelection(setOf(entry.id)) }) { Text("退回待上传") }
+                if (!entry.terminal)
+                    TextButton(requestCancel) { Text(if (entry.confirmed) "取消任务" else "取消选择") }
+                if (showUploaded != null) TextButton(showUploaded) { Text("定位到归档") }
+            }
         }
-        HorizontalDivider()
     }
 }

@@ -9,6 +9,7 @@ import android.provider.MediaStore
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
@@ -31,6 +32,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.documentfile.provider.DocumentFile
@@ -46,7 +50,7 @@ import coil.compose.AsyncImage
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
@@ -61,24 +65,34 @@ fun MediaScreen(
     initial: Memory,
     close: () -> Unit,
     navigate: (Destination) -> Unit,
+    locate: (Memory) -> Unit,
+    collection: List<Memory>,
 ) {
     val account by model.api.account.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val dataset =
-        remember(initial.key) {
-            model.memories
-                .filter { it.kind == "media" }
-                .let { if (it.any { row -> row.id == initial.id }) it else listOf(initial) }
-        }
+    val dataset = remember(initial.key, collection, model.memories) {
+        (collection.takeIf { it.isNotEmpty() } ?: model.memories).filter { it.kind == "media" }
+            .let { if (it.any { row -> row.id == initial.id }) it else listOf(initial) }
+    }
     val pager =
         rememberPagerState(
             initialPage = dataset.indexOfFirst { it.id == initial.id }.coerceAtLeast(0)
         ) {
             dataset.size
         }
-    val memory = dataset[pager.currentPage]
+    val memory = dataset[pager.currentPage.coerceIn(dataset.indices)]
+    val detailsScroll = rememberScrollState()
+    val scope = rememberCoroutineScope()
+    val nearEdge = pager.settledPage >= dataset.lastIndex - 1
+    val fromTimeline = collection.isEmpty() && model.memories.any { it.kind == "media" && it.id == initial.id }
+    LaunchedEffect(nearEdge, model.nextCursor, fromTimeline) {
+        if (nearEdge && fromTimeline && dataset.size > 1 && model.nextCursor != null) model.load(more = true)
+    }
+    LaunchedEffect(memory.id) { detailsScroll.scrollTo(0) }
+    val capture = memory.raw.captureDateLabel()
+    var zoomed by remember(memory.id) { mutableStateOf(false) }
+
     var menu by remember { mutableStateOf(false) }
-    var info by remember { mutableStateOf(false) }
     var trash by remember { mutableStateOf(false) }
     var restore by remember { mutableStateOf<MediaFile?>(null) }
     var reorder by remember { mutableStateOf(false) }
@@ -90,10 +104,20 @@ fun MediaScreen(
         Surface(color = MaterialTheme.colorScheme.background) {
             Column {
                 PageBar(
-                    "${pager.currentPage + 1} / ${dataset.size}",
+                    memory.label,
                     close,
+                    closeLabel = "关闭",
+                    color = Color.Black,
+                    foreground = Color.White,
                     actions = {
-                        IconButton({ info = true }) { Icon(Icons.Outlined.Info, "影像信息") }
+                        if (account?.canEdit(memory.raw) == true) {
+                            IconButton({ navigate(Destination("media-edit", memory)) }) {
+                                Icon(Icons.Outlined.Edit, "编辑影像")
+                            }
+                            if (!memory.sharingLocked) IconButton({ navigate(Destination("shares", ids = setOf(memory.id))) }) {
+                                Icon(Icons.Outlined.Share, "分享这张影像")
+                            }
+                        }
                         Box {
                             IconButton({ menu = true }, enabled = !model.busy) {
                                 Icon(Icons.Outlined.MoreVert, "影像操作")
@@ -142,13 +166,6 @@ fun MediaScreen(
                                 }
                                 if (account?.canEdit(memory.raw) == true) {
                                     DropdownMenuItem(
-                                        { Text("编辑影像") },
-                                        {
-                                            menu = false
-                                            navigate(Destination("media-edit", memory))
-                                        },
-                                    )
-                                    DropdownMenuItem(
                                         { Text("整理与移动") },
                                         {
                                             menu = false
@@ -163,14 +180,6 @@ fun MediaScreen(
                                             menu = false
                                             reorder = true
                                         },
-                                    )
-                                    DropdownMenuItem(
-                                        { Text("分享这张影像") },
-                                        {
-                                            menu = false
-                                            navigate(Destination("shares", ids = setOf(memory.id)))
-                                        },
-                                        enabled = !memory.sharingLocked,
                                     )
                                     DropdownMenuItem(
                                         { Text("移入回收站") },
@@ -197,13 +206,7 @@ fun MediaScreen(
                                     { Text("定位到时间线日期") },
                                     {
                                         menu = false
-                                        model.applyFilter(
-                                            TimelineFilter(
-                                                anchor =
-                                                    memory.day.takeIf { it != "日期未知" }.orEmpty()
-                                            )
-                                        )
-                                        close()
+                                        locate(memory)
                                     },
                                 )
                             }
@@ -212,85 +215,68 @@ fun MediaScreen(
                 )
             }
         }
-        HorizontalPager(pager, Modifier.weight(1f), beyondBoundsPageCount = 0) { index ->
-            MediaCanvas(model.api, dataset[index], active = pager.currentPage == index)
-        }
-        Surface(color = MaterialTheme.colorScheme.background) {
-            Column(
-                Modifier.fillMaxWidth().padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(memory.label, style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "${memory.day} · ${typeLabel(memory.type)}",
-                    style = MaterialTheme.typography.bodySmall,
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+        val viewport = maxHeight
+        val density = LocalDensity.current
+        val travel = with(density) { (viewport * .64f).roundToPx() }
+        Column(Modifier.fillMaxSize().verticalScroll(detailsScroll, enabled = !zoomed)) {
+            val offset = detailsScroll.value.coerceAtMost(travel)
+            Box(Modifier.fillMaxWidth().height(viewport)) {
+                HorizontalPager(
+                    pager,
+                    Modifier.fillMaxWidth().height(viewport - with(density) { offset.toDp() })
+                        .graphicsLayer { translationY = offset.toFloat() }.clipToBounds(),
+                    beyondBoundsPageCount = 1,
+                    userScrollEnabled = !zoomed,
+                    key = { dataset[it].id },
+                ) { index ->
+                    val active = pager.settledPage == index
+                    MediaCanvas(model.api, dataset[index], active) { if (active) zoomed = it }
+                }
+            }
+            if (detailsScroll.value > 0) {
+                CaptureDetails(
+                    model.api, memory,
+                    Modifier.fillMaxWidth().heightIn(min = viewport * .64f),
+                    edit = if (account?.canEdit(memory.raw) == true) ({ navigate(Destination("media-edit", memory)) }) else null,
                 )
-                if (memory.raw.text("remark").isNotBlank())
-                    Text(
-                        memory.raw.text("remark"),
-                        maxLines = 2,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
+            } else {
+                Spacer(Modifier.height(viewport * .64f))
+            }
+        }
+        Surface(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+            color = Color.Black.copy(alpha = .88f),
+            contentColor = Color.White,
+        ) {
+            val position = memory.raw.optJSONObject("media_position")
+            Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton({ scope.launch { pager.animateScrollToPage(pager.currentPage - 1) } }, enabled = pager.currentPage > 0) {
+                    Icon(Icons.Outlined.ChevronLeft, "上一项影像", tint = Color.White.copy(alpha = if (pager.currentPage > 0) 1f else .38f))
+                }
+                TextButton({
+                    scope.launch { detailsScroll.animateScrollTo(if (detailsScroll.value > 20) 0 else travel) }
+                }, Modifier.weight(1f).heightIn(min = 48.dp), enabled = !zoomed,
+                    colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) {
+                    Icon(Icons.Outlined.Info, "影像信息", Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(capture, textAlign = TextAlign.Center, style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            if (position == null) "${pager.currentPage + 1} / ${dataset.size}"
+                            else "当天 ${position.optInt("day_index")} / ${position.optInt("day_total")}  ·  全部 ${position.optInt("index")} / ${position.optInt("total")}",
+                            color = Color.White.copy(alpha = .75f), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+                IconButton({ scope.launch { pager.animateScrollToPage(pager.currentPage + 1) } }, enabled = pager.currentPage < dataset.lastIndex) {
+                    Icon(Icons.Outlined.ChevronRight, "下一项影像",
+                        tint = Color.White.copy(alpha = if (pager.currentPage < dataset.lastIndex) 1f else .38f))
+                }
             }
         }
     }
-    if (info)
-        MotionBottomSheet(onDismissRequest = { info = false }) { dismissSheet ->
-            Column(
-                Modifier.padding(20.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text("影像信息", style = MaterialTheme.typography.titleLarge)
-                val detail by
-                    produceState<Memory?>(null, memory.id) {
-                        value =
-                            runCatching { Memory(model.api.getObject("/media/${memory.id}", true)) }
-                                .getOrNull()
-                    }
-                val raw = detail?.raw ?: memory.raw
-                listOf(
-                        "归档日期" to memory.day,
-                        "拍摄时间" to raw.text("taken_at_local"),
-                        "时间来源" to raw.text("time_source"),
-                        "地点" to raw.text("location_name"),
-                        "纬度" to raw.text("latitude"),
-                        "经度" to raw.text("longitude"),
-                        "相机" to
-                            listOf(raw.text("device_make"), raw.text("device_model"))
-                                .joinToString(" "),
-                        "尺寸" to "${raw.text("width")} × ${raw.text("height")}",
-                        "上传人" to raw.text("owner_name"),
-                        "修改人" to raw.text("updated_by_name"),
-                        "修改时间" to raw.text("updated_at"),
-                        "标签" to raw.strings("tags").joinToString("、"),
-                    )
-                    .filter { it.second.isNotBlank() }
-                    .forEach { (label, value) ->
-                        Text(
-                            label,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(value)
-                    }
-                memory.files.forEach { file ->
-                    HorizontalDivider()
-                    Text(file.name)
-                    Text(
-                        "${byteLabel(file.size)} · ${file.mime}",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    Text(
-                        "SHA-256 ${file.sha256}\nCRC64 ${file.crc64}",
-                        style = MaterialTheme.typography.labelSmall,
-                    )
-                }
-                raw.optJSONObject("metadata")?.let {
-                    Text(it.toString(2), style = MaterialTheme.typography.bodySmall)
-                }
-                Spacer(Modifier.height(30.dp))
-            }
-        }
+    }
     if (trash)
         ConfirmDialog("移入回收站", "可在回收站恢复这张影像。", "移入回收站", { trash = false }) {
             trash = false
@@ -343,88 +329,196 @@ fun MediaScreen(
         }
 }
 
+private fun org.json.JSONObject.captureDateLabel(): String =
+    if (optBoolean("time_unknown")) "拍摄时间未知"
+    else text("corrected_taken_at_local").ifEmpty { text("taken_at_local") }
+        .take(16).replace('T', ' ').ifEmpty { "拍摄时间未知" }
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun MediaCanvas(api: YearlyApi, memory: Memory, active: Boolean) {
-    var play by remember(memory.id) { mutableStateOf(memory.type == "live_photo") }
-    var restart by remember(memory.id) { mutableIntStateOf(0) }
-    var message by remember(memory.id) { mutableStateOf("") }
-    var preview by remember(memory.id) { mutableStateOf<MediaResource?>(null) }
-    var motion by remember(memory.id) { mutableStateOf<MediaResource?>(null) }
-    var zoom by remember(memory.id) { mutableFloatStateOf(1f) }
-    var offset by remember(memory.id) { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
-    LaunchedEffect(memory.id, active) {
-        if (!active) {
-            play = false
-            return@LaunchedEffect
-        }
+private fun CaptureDetails(api: YearlyApi, memory: Memory, modifier: Modifier, edit: (() -> Unit)?) {
+    var attempt by remember(memory.id) { mutableIntStateOf(0) }
+    var error by remember(memory.id) { mutableStateOf("") }
+    val detail by produceState<Memory?>(null, memory.id, attempt) {
+        error = ""
         try {
-            memory.primary?.let { file ->
-                val resource = api.resource(memory, file, waitForReady = memory.type != "video")
-                preview = resource
-                if (resource.status == "failed") message = resource.message.ifBlank { "预览暂时不可用" }
-            }
-            if (memory.type == "live_photo") play = true
+            value = Memory(api.getObject("/media/${memory.id}", refresh = attempt > 0))
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (error: Exception) {
-            message = error.message ?: "预览读取失败"
+        } catch (failure: Exception) {
+            error = failure.message ?: "无法读取拍摄信息"
         }
     }
-    LaunchedEffect(play, active, restart) {
-        if (!play || !active) return@LaunchedEffect
-        val file = if (memory.type == "live_photo") memory.motion else memory.primary
-        if (file != null) {
-            try {
-                repeat(30) {
-                    val result = api.resource(memory, file)
-                    motion = result
-                    if (result.url != null || result.status !in listOf("pending", "processing"))
-                        return@LaunchedEffect
-                    message = result.message.ifBlank { "动态预览正在准备中…" }
-                    delay(2000)
+    val current = detail?.takeIf { it.id == memory.id } ?: memory
+    val row = current.raw
+    val rawMetadata = row.optJSONObject("metadata")?.optJSONObject("raw_metadata")
+    val original = rawMetadata?.optJSONObject("original") ?: rawMetadata
+    val tags = listOfNotNull(original, original?.optJSONObject("{Exif}"))
+    fun tag(vararg keys: String): String? = tags.firstNotNullOfOrNull { source ->
+        keys.firstNotNullOfOrNull { key ->
+            source.optJSONArray(key)?.optString(0)?.takeIf(String::isNotBlank)
+                ?: source.text(key).takeIf(String::isNotBlank)
+        }
+    }
+    fun number(vararg keys: String): String? = tag(*keys)?.let { value ->
+        val parts = value.split('/', limit = 2)
+        val result = if (parts.size == 1) parts[0].toDoubleOrNull()
+            else parts[0].toDoubleOrNull()?.let { n -> parts[1].toDoubleOrNull()?.takeIf { it != 0.0 }?.let { n / it } }
+        result?.takeIf { it.isFinite() }?.let { java.text.DecimalFormat("0.##").format(it) }
+    }
+    val camera = listOf(row.text("device_make"), row.text("device_model")).filter(String::isNotBlank).distinct().joinToString(" ")
+    val location = row.text("capture_location").ifBlank { row.text("location_name") }
+    val swapsAxes = tag("Orientation")?.let {
+        it.toIntOrNull() in 5..8 || it.endsWith("rotate 90 cw", ignoreCase = true) || it.endsWith("rotate 270 cw", ignoreCase = true)
+    } == true
+    val width = row.optInt(if (swapsAxes) "height" else "width")
+    val height = row.optInt(if (swapsAxes) "width" else "height")
+    val file = current.primary
+    var showOriginalFacts by remember(memory.id) { mutableStateOf(false) }
+    var showLocation by remember(memory.id) { mutableStateOf(false) }
+    val hasLocation = !row.isNull("latitude") && !row.isNull("longitude")
+    Column(modifier.padding(horizontal = 12.dp).padding(bottom = 64.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (row.text("remark").isNotBlank()) Surface(shape = MaterialTheme.shapes.medium) {
+            Text(row.text("remark"), Modifier.fillMaxWidth().padding(16.dp))
+        }
+        Surface(shape = MaterialTheme.shapes.medium) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(row.captureDateLabel(), style = MaterialTheme.typography.titleMedium)
+                        if (row.captureDateLabel() == "拍摄时间未知" && current.day != "日期未知")
+                            Text("归档日期 · ${current.day}", style = MaterialTheme.typography.bodySmall)
+                        file?.let { SelectionContainer { Text(it.name, style = MaterialTheme.typography.bodySmall) } }
+                    }
+                    if (edit != null) TextButton(edit) { Text("编辑") }
                 }
-                play = false
-            } catch (error: Exception) {
-                message = error.message ?: "视频读取失败"
-                play = false
+                HorizontalDivider()
+                if (camera.isNotBlank()) Text(camera)
+                tag("LensModel", "com.apple.quicktime.camera.lens_model")?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                val facts = listOfNotNull(
+                    typeLabel(current.type).takeIf(String::isNotBlank),
+                    if (width > 0 && height > 0) "$width × $height" else null,
+                    current.videoDuration, file?.let { byteLabel(it.size) },
+                )
+                if (facts.isNotEmpty()) Text(facts.joinToString(" · "), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val captureFacts = listOf(
+                    number("ISO", "ISOSpeedRatings", "PhotographicSensitivity")?.let { "ISO $it" },
+                    number("FocalLenIn35mmFilm", "FocalLengthIn35mmFormat", "FocalLength")?.let { "$it mm" },
+                    number("FNumber")?.let { "ƒ$it" },
+                    tag("ExposureTime")?.let { "$it s" },
+                    number("ExposureBiasValue", "ExposureCompensation")?.let { "$it EV" },
+                ).filterNotNull()
+                if (captureFacts.isNotEmpty()) {
+                    HorizontalDivider()
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        captureFacts.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    }
+                }
+                if (row.text("owner_name").isNotBlank()) Text("上传人 · ${row.text("owner_name")}", style = MaterialTheme.typography.bodySmall)
+                if (hasLocation) TextButton({ showLocation = true }) {
+                    Icon(Icons.Outlined.LocationOn, null)
+                    Spacer(Modifier.width(6.dp))
+                    Text(location.ifBlank { "查看拍摄位置" })
+                } else if (location.isNotBlank()) Text(location, style = MaterialTheme.typography.bodySmall)
+                if (current.files.isNotEmpty()) {
+                    TextButton({ showOriginalFacts = !showOriginalFacts }) { Text(if (showOriginalFacts) "收起原件信息" else "原件与校验值") }
+                    if (showOriginalFacts) SelectionContainer {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            current.files.forEach { resource ->
+                                Text(resource.name, style = MaterialTheme.typography.bodySmall)
+                                Text("${resource.mime} · ${byteLabel(resource.size)}", style = MaterialTheme.typography.bodySmall)
+                                Text("SHA-256 ${resource.sha256}\nCRC64 ${resource.crc64}", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
+                if (error.isNotEmpty()) {
+                    Text(error, color = MaterialTheme.colorScheme.error)
+                    TextButton({ attempt++ }) { Text("重试详情") }
+                } else if (detail == null) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
         }
     }
+    if (showLocation && hasLocation) {
+        val lat = row.getDouble("latitude")
+        val lon = row.getDouble("longitude")
+        val point = remember(lat, lon) {
+            PhotoMapGroup(json("id" to "capture", "latitude" to lat, "longitude" to lon, "count" to 1, "name" to location))
+        }
+        val bounds = remember(lat, lon) { json("south" to lat, "north" to lat, "west" to lon, "east" to lon) }
+        MotionBottomSheet(onDismissRequest = { showLocation = false }) { dismiss ->
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(location.ifBlank { "拍摄位置" }, style = MaterialTheme.typography.titleLarge)
+                PhotoMapCanvas(listOf(point), bounds) {}
+                SelectionContainer { Text("%.5f, %.5f".format(lat, lon)) }
+                Button({ dismiss {} }, Modifier.fillMaxWidth()) { Text("完成") }
+            }
+        }
+    }
+
+}
+
+@Composable
+private fun MediaCanvas(api: YearlyApi, memory: Memory, active: Boolean, onZoom: (Boolean) -> Unit) {
+    val moving = memory.type == "video" || memory.type == "live_photo"
+    var play by remember(memory.id, active) { mutableStateOf(moving && active) }
+    var restart by remember(memory.id) { mutableIntStateOf(0) }
+    var retryImage by remember(memory.id) { mutableIntStateOf(0) }
+    var playbackError by remember(memory.id, active) { mutableStateOf("") }
+    var zoom by remember(memory.id, active) { mutableFloatStateOf(1f) }
+    var offset by remember(memory.id, active) { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+    val file = memory.primary
+    val stillPurpose = if (memory.type == "video") "thumbnail" else "preview"
+    val thumbnail by produceState<MediaResource?>(null, memory.id, api.scope, retryImage) {
+        value = null
+        if (file != null) value = loadPreview(api, memory, file, "thumbnail")
+    }
+    val preview by produceState<MediaResource?>(null, memory.id, api.scope, retryImage, active) {
+        if (active && file != null && stillPurpose == "preview") value = loadPreview(api, memory, file, stillPurpose)
+    }
+    val still = preview?.takeIf { it.url != null } ?: thumbnail
+    val motionFile = if (memory.type == "live_photo") memory.motion else file
+    val motion by produceState<MediaResource?>(null, memory.id, active, play, restart) {
+        value = null
+        if (moving && active && play && motionFile != null)
+            value = loadPreview(api, memory, motionFile, "preview")
+    }
+    val videoUrl = motion?.url
+    val failed = playbackError.ifEmpty { motion?.takeIf { it.url == null }?.message.orEmpty() }
+    val context = LocalContext.current
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        val image = preview
-        if (image?.url != null)
+        val source = still?.url
+        if (source != null) {
+            val purpose = if (preview?.url != null) "preview" else "thumbnail"
             AsyncImage(
-                image.url,
+                coil.request.ImageRequest.Builder(context).data(source)
+                    .diskCacheKey("${api.scope}|${memory.id}|${file?.id}|$purpose")
+                    .placeholderMemoryCacheKey("${api.scope}|${memory.id}|${file?.id}|thumbnail")
+                    .memoryCacheKey("${api.scope}|${memory.id}|${file?.id}|$purpose")
+                    .build(),
                 memory.label,
                 Modifier.fillMaxSize()
-                    .pointerInput(memory.id) {
+                    .pointerInput(memory.id, active) {
                         awaitEachGesture {
                             awaitFirstDown(requireUnconsumed = false)
                             do {
                                 val event = awaitPointerEvent()
-                                if (event.changes.size >= 2 || zoom > 1f) {
+                                if (event.changes.count { it.pressed } >= 2 || zoom > 1f) {
                                     zoom = (zoom * event.calculateZoom()).coerceIn(1f, 6f)
-                                    offset =
-                                        if (zoom <= 1f) androidx.compose.ui.geometry.Offset.Zero
-                                        else offset + event.calculatePan()
+                                    offset = if (zoom <= 1f) androidx.compose.ui.geometry.Offset.Zero else offset + event.calculatePan()
+                                    onZoom(zoom > 1f)
                                     event.changes.forEach { if (it.positionChanged()) it.consume() }
                                 }
                             } while (event.changes.any { it.pressed })
                         }
                     }
-                    .pointerInput(memory.id) {
-                        detectTapGestures(
-                            onDoubleTap = {
-                                zoom = if (zoom > 1f) 1f else 2f
-                                offset = androidx.compose.ui.geometry.Offset.Zero
-                            },
-                            onTap = {
-                                if (memory.type == "live_photo") {
-                                    play = true
-                                    restart++
-                                }
-                            },
-                        )
+                    .pointerInput(memory.id, active) {
+                        detectTapGestures(onDoubleTap = {
+                            zoom = if (zoom > 1f) 1f else 2f
+                            onZoom(zoom > 1f)
+                            offset = androidx.compose.ui.geometry.Offset.Zero
+                        })
                     }
                     .graphicsLayer {
                         scaleX = zoom
@@ -434,76 +528,67 @@ fun MediaCanvas(api: YearlyApi, memory: Memory, active: Boolean) {
                     },
                 contentScale = ContentScale.Fit,
             )
-        if (play && active && motion?.url != null)
-            key(memory.id, restart, motion?.url) {
-                NativePlayer(
-                    motion!!.url!!,
-                    onEnd = { if (memory.type == "live_photo") play = false },
-                    onError = {
-                        message = it
-                        play = false
-                    },
-                )
+        } else if (file != null && (thumbnail == null || (active && stillPurpose == "preview" && preview == null))) {
+            CircularProgressIndicator(Modifier.size(26.dp), color = Color.White, strokeWidth = 2.dp)
+        } else if (!moving) {
+            TextButton({ retryImage++ }, colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) { Text("重试预览") }
+        }
+        if (play && active && videoUrl != null) key(memory.id, restart, videoUrl) {
+            NativePlayer(videoUrl, onEnd = { play = false }, onError = { playbackError = it; play = false },
+                controls = memory.type == "video")
+        }
+        val replay: () -> Unit = { playbackError = ""; play = true; restart++ }
+        if (active && memory.type == "video" && (!play || failed.isNotEmpty())) {
+            FilledIconButton(replay, Modifier.size(60.dp)) { Icon(Icons.Outlined.PlayArrow, "播放视频", Modifier.size(32.dp)) }
+        }
+        if (active && memory.type == "live_photo") {
+            TextButton(replay, Modifier.align(Alignment.TopStart), colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) {
+                Icon(Icons.Outlined.MotionPhotosOn, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(5.dp))
+                Text("LIVE")
             }
-        if (memory.type == "video" && !play)
-            FilledIconButton(
-                {
-                    play = true
-                    restart++
-                },
-                Modifier.size(64.dp),
-            ) {
-                Icon(Icons.Outlined.PlayArrow, "播放视频", Modifier.size(36.dp))
-            }
-        if (memory.type == "live_photo")
-            TextButton(
-                {
-                    play = true
-                    restart++
-                },
-                Modifier.align(Alignment.TopStart),
-            ) {
-                Text("◉ LIVE", color = Color.White)
-            }
-        if (message.isNotBlank() && (!play || motion?.url == null))
-            Text(
-                message,
-                Modifier.align(Alignment.BottomCenter).padding(20.dp),
-                color = Color.White,
-            )
-        if (image == null) CircularProgressIndicator()
+        }
+        if (active && moving && play && motion == null && source != null)
+            CircularProgressIndicator(Modifier.size(26.dp), color = Color.White, strokeWidth = 2.dp)
+        if (active && failed.isNotBlank()) Text(failed, Modifier.align(Alignment.BottomCenter).padding(16.dp), color = Color.White)
     }
 }
 
+private suspend fun loadPreview(api: YearlyApi, memory: Memory, file: MediaFile, purpose: String): MediaResource =
+    try {
+        api.resource(memory, file, purpose, waitForReady = true)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Exception) {
+        MediaResource(null, "failed", failure.message ?: "预览暂时不可用", "")
+    }
+
 @Composable
-fun NativePlayer(url: String, onEnd: () -> Unit, onError: (String) -> Unit) {
+private fun NativePlayer(url: String, onEnd: () -> Unit, onError: (String) -> Unit, controls: Boolean) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val currentEnd by rememberUpdatedState(onEnd)
     val currentError by rememberUpdatedState(onError)
-    val player =
-        remember(url) {
-            ExoPlayer.Builder(context).build().apply {
-                setMediaItem(MediaItem.fromUri(url))
-                prepare()
-                playWhenReady = true
-            }
+    var rendered by remember(url) { mutableStateOf(false) }
+    val player = remember(url) {
+        ExoPlayer.Builder(context).build().apply {
+            setMediaItem(MediaItem.fromUri(url))
+            prepare()
+            playWhenReady = true
         }
+    }
     DisposableEffect(player, lifecycle) {
-        val listener =
-            object : Player.Listener {
-                override fun onPlaybackStateChanged(playbackState: Int) {
-                    if (playbackState == Player.STATE_ENDED) currentEnd()
-                }
-
-                override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                    currentError("视频播放失败，请重新打开预览。")
-                }
+        val listener = object : Player.Listener {
+            override fun onRenderedFirstFrame() { rendered = true }
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED) currentEnd()
             }
-        player.addListener(listener)
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) player.pause()
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                currentError("视频播放失败，请重试。")
+            }
         }
+        player.addListener(listener)
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) player.pause() }
         lifecycle.addObserver(observer)
         onDispose {
             lifecycle.removeObserver(observer)
@@ -513,13 +598,13 @@ fun NativePlayer(url: String, onEnd: () -> Unit, onError: (String) -> Unit) {
     }
     AndroidView(
         factory = {
-            PlayerView(it).apply {
+            (android.view.LayoutInflater.from(it).inflate(R.layout.media_preview_player, android.widget.FrameLayout(it), false) as PlayerView).apply {
                 this.player = player
-                useController = true
+                useController = controls
             }
         },
-        update = { it.player = player },
-        modifier = Modifier.fillMaxSize(),
+        update = { it.player = player; it.useController = controls && rendered },
+        modifier = Modifier.fillMaxSize().graphicsLayer { alpha = if (rendered) 1f else 0f },
     )
 }
 

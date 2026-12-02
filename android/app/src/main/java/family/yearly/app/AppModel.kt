@@ -42,8 +42,11 @@ data class TimelineFilter(
     val ascending: Boolean = false,
     val byUpload: Boolean = false,
     val anchor: String = "",
+    val anchorMedia: Int? = null,
     val trash: Boolean = false,
 ) {
+    val anchored get() = anchor.isNotEmpty() || anchorMedia != null
+
     fun parameters(): MutableList<Pair<String, String>> {
         val values =
             mutableListOf(
@@ -73,6 +76,7 @@ data class TimelineFilter(
                     (java.time.OffsetDateTime.now().offset.totalSeconds / 60).toString()
         }
         if (anchor.isNotBlank()) values += "anchor_day" to anchor
+        anchorMedia?.let { values += "anchor_media_id" to it.toString() }
         return values
     }
 }
@@ -127,6 +131,12 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                     memories = emptyList()
                     profiles = emptyList()
                     uploaders = emptyList()
+                    total = 0
+                    dates = emptyList()
+                    sharing = emptyMap()
+                    nextCursor = null
+                    previousCursor = null
+                    hasNewer = false
                     loadJob?.cancel()
                     filter = TimelineFilter()
                 }
@@ -206,7 +216,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                         dates = page.dates
                         nextCursor = page.next
                         previousCursor = null
-                        hasNewer = requested.anchor.isNotBlank()
+                        hasNewer = requested.anchored
                     } else if (newer) {
                         previousCursor = page.previous
                         hasNewer = page.previous != null

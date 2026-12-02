@@ -138,6 +138,11 @@ data class Memory(val raw: JSONObject) {
     val title = raw.text("title")
     val label = title.ifBlank { raw.text("batch_name").ifBlank { "珍藏的瞬间" } }
     val type = raw.text("media_type", "photo")
+    val videoDuration = if (type == "video" && !raw.isNull("duration_ms")) {
+        val seconds = raw.getLong("duration_ms") / 1000
+        if (seconds >= 3600) "%d:%02d:%02d".format(seconds / 3600, (seconds / 60) % 60, seconds % 60)
+        else "%d:%02d".format(seconds / 60, seconds % 60)
+    } else null
     val sharingLocked = !raw.optBoolean("share_allowed", true) || !raw.optBoolean("link_share_allowed", true) ||
         raw.optBoolean("batch_hidden") || !raw.optBoolean("batch_share_allowed", true)
     val day =

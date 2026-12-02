@@ -28,10 +28,12 @@ import org.json.JSONObject
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SharesScreen(model: AppModel, selection: Set<Int>, close: () -> Unit) {
+fun SharesScreen(
+    model: AppModel, selection: Set<Int>, close: () -> Unit, startCreating: Boolean = false, batchName: String = "",
+) {
     val context = LocalContext.current
     var rows by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
-    var creating by remember { mutableStateOf(selection.isNotEmpty()) }
+    var creating by remember { mutableStateOf(startCreating || selection.isNotEmpty()) }
     var title by remember { mutableStateOf("") }
     var start by remember { mutableStateOf(LocalDate.now().toString()) }
     var end by remember { mutableStateOf(LocalDate.now().toString()) }
@@ -164,7 +166,7 @@ fun SharesScreen(model: AppModel, selection: Set<Int>, close: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Text(
-                    if (selection.isEmpty()) "按日期分享" else "分享所选 ${selection.size} 项",
+                    if (batchName.isNotEmpty()) "分享批次 · $batchName" else if (selection.isEmpty()) "按日期分享" else "分享所选 ${selection.size} 项",
                     style = MaterialTheme.typography.titleLarge,
                 )
                 Field("分享标题", title) { title = it }
@@ -210,7 +212,7 @@ fun SharesScreen(model: AppModel, selection: Set<Int>, close: () -> Unit) {
                 } else {
                     Text("正在加载人物…", style = MaterialTheme.typography.bodySmall)
                 }
-                if (selection.isEmpty()) {
+                if (selection.isEmpty() && batchName.isEmpty()) {
                     DateField("内容开始日期", start) { start = it }
                     DateField("内容结束日期", end) { end = it }
                 }
@@ -236,8 +238,8 @@ fun SharesScreen(model: AppModel, selection: Set<Int>, close: () -> Unit) {
                         scope.launch {
                             try {
                                 val body = json("title" to title, "hours" to hours.toInt(), "profile_ids" to profileIds.toList())
-                                if (selection.isNotEmpty())
-                                    body.put("media_ids", org.json.JSONArray(selection.toList()))
+                                if (batchName.isNotEmpty()) body.put("batch_name", batchName)
+                                else if (selection.isNotEmpty()) body.put("media_ids", org.json.JSONArray(selection.toList()))
                                 else {
                                     check(start.isNotBlank() && end.isNotBlank() && start <= end) {
                                         "请选择有效的内容日期范围"
@@ -247,6 +249,7 @@ fun SharesScreen(model: AppModel, selection: Set<Int>, close: () -> Unit) {
                                 val created = model.api.write("/shares", "POST", body)
                                 if (
                                     !created.has("profile_ids") || created.ids("profile_ids") != profileIds ||
+                                    (batchName.isNotEmpty() && (created.text("scope") != "batch" || created.text("batch_name") != batchName)) ||
                                     (selection.isNotEmpty() &&
                                         (created.text("scope") != "selection" ||
                                             created.optInt("selected_count") != selection.size))

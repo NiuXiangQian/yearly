@@ -10,6 +10,8 @@ import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -26,9 +28,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.nestedscroll.*
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.semantics.Role
@@ -39,6 +41,7 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.view.WindowCompat
 import kotlinx.coroutines.launch
 import kotlin.math.*
 
@@ -50,7 +53,7 @@ class MotionBackdrop {
 val LocalMotionBackdrop = staticCompositionLocalOf { MotionBackdrop() }
 
 @Composable
-fun LiquidNavigation(selected: Int, select: (Int) -> Unit) {
+fun LiquidNavigation(selected: Int, admin: Boolean, select: (Int) -> Unit) {
     val left = remember { Animatable(selected.toFloat()) }
     val right = remember { Animatable(selected.toFloat()) }
     LaunchedEffect(selected) {
@@ -58,29 +61,33 @@ fun LiquidNavigation(selected: Int, select: (Int) -> Unit) {
         launch { (if (forward) right else left).animateTo(selected.toFloat(), motionSpring()) }
         launch { kotlinx.coroutines.delay(55); (if (forward) left else right).animateTo(selected.toFloat(), motionSpring()) }
     }
-    val color = MaterialTheme.colorScheme.primaryContainer
-    Surface(tonalElevation = 2.dp) {
-        Box(Modifier.navigationBarsPadding().fillMaxWidth().height(64.dp)) {
+    val titles = listOf("时间线", "上传", "家人", "账号") + if (admin) listOf("照片助手") else emptyList()
+    val icons = listOf(Icons.Outlined.PhotoLibrary, Icons.Outlined.FileUpload, Icons.Outlined.People, Icons.Outlined.AccountCircle, Icons.Outlined.AutoAwesome)
+    val color = MaterialTheme.colorScheme.primary.copy(alpha = .12f)
+    Surface(color = MaterialTheme.colorScheme.surface) {
+        Box(Modifier.navigationBarsPadding().fillMaxWidth().padding(horizontal = 8.dp).heightIn(min = 60.dp)) {
             Canvas(Modifier.matchParentSize()) {
-                val cell = size.width / 4
+                val cell = size.width / titles.size
                 val flatten = min(10.dp.toPx(), abs(right.value - left.value) * 8.dp.toPx())
-                drawRoundRect(color, Offset(min(left.value, right.value) * cell + 5.dp.toPx(), 5.dp.toPx() + flatten / 2),
-                    Size((1 + abs(right.value - left.value)) * cell - 10.dp.toPx(), 54.dp.toPx() - flatten), CornerRadius(28.dp.toPx()))
+                drawRoundRect(color, Offset(min(left.value, right.value) * cell + 5.dp.toPx(), 4.dp.toPx() + flatten / 2),
+                    Size((1 + abs(right.value - left.value)) * cell - 10.dp.toPx(), size.height - 10.dp.toPx() - flatten), CornerRadius(25.dp.toPx()))
             }
-            Row(Modifier.fillMaxSize()) {
-                val titles = listOf("时间线", "上传", "家人", "我的")
-                val icons = listOf(Icons.Outlined.PhotoLibrary, Icons.Outlined.CloudUpload, Icons.Outlined.People, Icons.Outlined.Person)
+            Row(Modifier.fillMaxWidth().selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
                 titles.forEachIndexed { index, title ->
-                    val tint by animateColorAsState(if (selected == index) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, tween(400), label = "tab label")
+                    val active = selected == index
+                    val tint by animateColorAsState(if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, tween(400), label = "tab label")
                     val scale = remember { Animatable(1f) }
-                    LaunchedEffect(selected == index) {
-                        if (selected == index) { scale.animateTo(.78f, tween(75)); scale.animateTo(1f, motionSpring()) }
+                    LaunchedEffect(active) {
+                        if (active) { scale.animateTo(.78f, tween(75)); scale.animateTo(1f, motionSpring()) }
+                        else scale.snapTo(1f)
                     }
-                    Column(Modifier.weight(1f).fillMaxHeight().semantics { this.selected = selected == index }
-                        .clickable(role = Role.Tab) { select(index) }, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                    Column(Modifier.weight(1f).heightIn(min = 60.dp)
+                        .selectable(active, role = Role.Tab) { select(index) }.padding(vertical = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                         Icon(icons[index], null, Modifier.size(22.dp).graphicsLayer { scaleX = scale.value; scaleY = scale.value }, tint = tint)
                         Spacer(Modifier.height(4.dp))
-                        Text(title, color = tint, style = MaterialTheme.typography.labelSmall)
+                        Text(title, color = tint, style = MaterialTheme.typography.labelSmall, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
                     }
                 }
             }
@@ -162,7 +169,16 @@ fun MotionBottomSheet(onDismissRequest: () -> Unit, dismissible: Boolean = true,
     }
     Dialog(onDismissRequest = { if (dismissible) close() }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnBackPress = dismissible)) {
         val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
-        SideEffect { dialogWindow?.setDimAmount(0f) }
+        val lightBars = MaterialTheme.colorScheme.background.luminance() > .5f
+        SideEffect {
+            dialogWindow?.let { window ->
+                window.setDimAmount(0f)
+                WindowCompat.getInsetsController(window, window.decorView).apply {
+                    isAppearanceLightStatusBars = lightBars
+                    isAppearanceLightNavigationBars = lightBars
+                }
+            }
+        }
         BoxWithConstraints(Modifier.fillMaxSize()) {
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .26f * progress)).clickable(enabled = dismissible, onClick = { close() }))
             Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth().heightIn(max = maxHeight - 48.dp)

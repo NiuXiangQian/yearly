@@ -1,21 +1,11 @@
 package family.yearly.app
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.spring
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.input.nestedscroll.*
-import androidx.compose.ui.unit.Velocity
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.Brush
 import kotlinx.coroutines.launch
-import kotlin.math.abs
-import kotlin.math.max
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -31,8 +21,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -50,6 +44,7 @@ fun PreviewImage(
     memory: Memory,
     modifier: Modifier = Modifier,
     purpose: String = "thumbnail",
+    showBadge: Boolean = true,
 ) {
     var retry by remember(memory.key) { mutableIntStateOf(0) }
     val file = memory.primary
@@ -76,6 +71,7 @@ fun PreviewImage(
                 ImageRequest.Builder(LocalContext.current)
                     .data(url)
                     .diskCacheKey("${api.scope}|${memory.id}|${file?.id}|$purpose")
+                    .memoryCacheKey("${api.scope}|${memory.id}|${file?.id}|$purpose")
                     .build(),
                 memory.label,
                 Modifier.fillMaxSize(),
@@ -96,13 +92,13 @@ fun PreviewImage(
                 else CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
             }
         }
-        if (memory.type == "video" || memory.type == "live_photo") {
+        if (showBadge && (memory.type == "video" || memory.type == "live_photo")) {
             Surface(
-                Modifier.align(Alignment.BottomStart).padding(8.dp),
-                shape = RoundedCornerShape(6.dp),
-                color = androidx.compose.ui.graphics.Color.Black.copy(alpha = .65f),
+                Modifier.align(Alignment.BottomEnd).padding(8.dp),
+                shape = androidx.compose.foundation.shape.CircleShape,
+                color = androidx.compose.ui.graphics.Color.Black.copy(alpha = .75f),
             ) {
-                Row(Modifier.padding(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.padding(horizontal = 7.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         if (memory.type == "video") Icons.Outlined.PlayArrow
                         else Icons.Outlined.MotionPhotosOn,
@@ -110,11 +106,8 @@ fun PreviewImage(
                         Modifier.size(14.dp),
                         tint = androidx.compose.ui.graphics.Color.White,
                     )
-                    Text(
-                        if (memory.type == "video") "视频" else "LIVE",
-                        color = androidx.compose.ui.graphics.Color.White,
-                        style = MaterialTheme.typography.labelSmall,
-                    )
+                    val badge = if (memory.type == "video") memory.videoDuration else "LIVE"
+                    if (badge != null) Text(badge, color = androidx.compose.ui.graphics.Color.White, style = MaterialTheme.typography.labelSmall)
                 }
             }
         }
@@ -123,33 +116,46 @@ fun PreviewImage(
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
-fun TimelineScreen(model: AppModel, navigate: (Destination) -> Unit, listState: LazyListState) {
+fun TimelineScreen(
+    model: AppModel, navigate: (Destination) -> Unit, listState: LazyListState, selectMedia: Boolean, consumeSelection: () -> Unit,
+) {
     val observedAccount by model.api.account.collectAsStateWithLifecycle()
     val account = observedAccount ?: return
     var filtering by remember { mutableStateOf(false) }
     var aiSearching by remember { mutableStateOf(false) }
     var locating by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
-    var selected by remember { mutableStateOf<Set<Int>>(emptySet()) }
-    var selecting by remember { mutableStateOf(false) }
+    var selected by rememberSaveable { mutableStateOf<Set<Int>>(emptySet()) }
+    var selecting by rememberSaveable { mutableStateOf(false) }
+    var selectionQuery by rememberSaveable { mutableIntStateOf(model.filter.hashCode()) }
+    LaunchedEffect(selectMedia) {
+        if (selectMedia) {
+            selecting = true
+            selected = emptySet()
+            consumeSelection()
+        }
+    }
     var collapsedMonths by rememberSaveable { mutableStateOf<Set<String>>(emptySet()) }
     var expandedDays by rememberSaveable { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
     var expandAllDays by rememberSaveable { mutableStateOf(false) }
     var dayMenu by remember { mutableStateOf<String?>(null) }
     var deleteSelection by remember { mutableStateOf(false) }
+    val swipeSelection by rememberUpdatedState(selected)
     val listDragged by listState.interactionSource.collectIsDraggedAsState()
-    val groups =
-        model.memories.groupBy { memory ->
-            if (model.filter.byUpload) memory.uploadedDay else memory.day
-        }
+    val filter = model.filter
+    val groups = remember(model.memories, filter.byUpload) {
+        model.memories.groupBy { if (filter.byUpload) it.uploadedDay else it.day }
+    }
     val railDays =
         remember(model.dates, model.filter.ascending) {
-            model.dates.distinct().sorted().let {
+            model.dates.filter { it.length == 10 }.distinct().sorted().let {
                 if (model.filter.ascending) it else it.reversed()
             }
         }
     var railDay by remember { mutableStateOf<String?>(null) }
     var railHeld by remember { mutableStateOf(false) }
+    var handledAnchor by rememberSaveable { mutableStateOf("") }
+    val located = model.memories.firstOrNull { it.kind == "media" && it.id == filter.anchorMedia }
     LaunchedEffect(listDragged) { if (listDragged) railDay = null }
     val dayIndices =
         remember(groups, collapsedMonths, expandedDays, expandAllDays, model.hasNewer) {
@@ -176,26 +182,48 @@ fun TimelineScreen(model: AppModel, navigate: (Destination) -> Unit, listState: 
     val readingDay by
         remember(dayIndices, railDays) {
             derivedStateOf {
-                dayIndices.entries.lastOrNull { it.value <= listState.firstVisibleItemIndex }?.key
-                    ?: dayIndices.keys.firstOrNull()
-                    ?: railDays.firstOrNull().orEmpty()
+                val reading =
+                    if (!listState.canScrollForward && listState.canScrollBackward) dayIndices.keys.lastOrNull()
+                    else dayIndices.entries.lastOrNull { it.value <= listState.firstVisibleItemIndex }?.key
+                reading ?: dayIndices.keys.firstOrNull() ?: railDays.firstOrNull().orEmpty()
             }
         }
-    LaunchedEffect(railDay, railHeld, dayIndices, model.loading) {
+    fun seek(day: String) {
+        collapsedMonths = collapsedMonths - day.take(7)
+        railDay = day
+    }
+    LaunchedEffect(railDay, railHeld, dayIndices, model.loading, listDragged) {
         val day = railDay ?: return@LaunchedEffect
+        if (listDragged || model.loading) return@LaunchedEffect
         if (railHeld) delay(80)
         val index = dayIndices[day]
         if (index != null) {
             listState.scrollToItem(index)
-        } else if (!model.loading && model.filter.anchor != day) {
-            model.applyFilter(model.filter.copy(anchor = day))
+            railDay = null
+        } else if (model.filter.anchor != day) {
+            model.applyFilter(model.filter.copy(anchor = day, anchorMedia = null))
+        } else {
+            railDay = null
         }
     }
-    LaunchedEffect(Unit) { if (model.memories.isEmpty() && !model.loading) model.load() }
-    LaunchedEffect(model.filter) {
-        selected = emptySet()
-        selecting = false
-        if (model.filter.anchor != railDay) railDay = null
+    LaunchedEffect(filter) {
+        if (selectionQuery != filter.hashCode()) {
+            selectionQuery = filter.hashCode()
+            selected = emptySet()
+            selecting = false
+        }
+        if (!filter.anchored) {
+            railDay = null
+            handledAnchor = ""
+        }
+    }
+    LaunchedEffect(filter.anchor, located?.id, model.loading) {
+        val day = located?.day ?: filter.anchor
+        val anchorKey = located?.key ?: filter.anchor
+        if (!model.loading && day.isNotEmpty() && handledAnchor != anchorKey) {
+            handledAnchor = anchorKey
+            seek(day)
+        }
     }
     if (aiSearching) {
         AISearchSheet(model, { aiSearching = false }, locate = { memory ->
@@ -203,306 +231,85 @@ fun TimelineScreen(model: AppModel, navigate: (Destination) -> Unit, listState: 
             collapsedMonths = collapsedMonths - memory.day.take(7)
             expandedDays = expandedDays + (memory.day to true)
             railDay = memory.day
-            model.applyFilter(model.filter.copy(search = "", restriction = null, byUpload = false, start = memory.day, end = memory.day, anchor = ""))
+            model.applyFilter(model.filter.copy(search = "", restriction = null, byUpload = false, start = memory.day, end = memory.day, anchor = "", anchorMedia = null))
         }) { memory ->
             aiSearching = false
             navigate(Destination("media", memory))
         }
     }
-    val motionScope = rememberCoroutineScope()
-    val density = LocalDensity.current
-    val collapseHeight = with(density) { 160.dp.toPx() }
-    var collapse by rememberSaveable { mutableFloatStateOf(0f) }
-    var headerAnimation by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    val headerScroll = remember(listState, collapseHeight) {
-        object : NestedScrollConnection {
-            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (source != NestedScrollSource.Drag) return Offset.Zero
-                headerAnimation?.cancel()
-                if (available.y < 0 || (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0)) {
-                    val previous = collapse
-                    collapse = (collapse - available.y).coerceIn(0f, collapseHeight)
-                    return Offset(0f, previous - collapse)
-                }
-                return Offset.Zero
-            }
-            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                if (source == NestedScrollSource.Drag && available.y > 0) {
-                    collapse = max(-collapseHeight / 2, collapse - available.y * .5f)
-                    return Offset(0f, available.y)
-                }
-                return Offset.Zero
-            }
-            override suspend fun onPreFling(available: Velocity): Velocity {
-                if (collapse >= collapseHeight || collapse == 0f) return Velocity.Zero
-                val target = if (collapse < 0) 0f else if (abs(available.y) > 150) {
-                    if (available.y < 0) collapseHeight else 0f
-                } else if (collapse > collapseHeight / 2) collapseHeight else 0f
-                headerAnimation = motionScope.launch { Animatable(collapse).animateTo(target, spring(dampingRatio = .84f, stiffness = 500f)) { collapse = value } }
-                return available
-            }
-        }
-    }
-    val headerProgress = (collapse / collapseHeight).coerceIn(0f, 1f)
-    val headerCover = model.memories.firstOrNull { it.type != "video" && it.primary != null }
-    Column(Modifier.fillMaxSize().nestedScroll(headerScroll)) {
-        Box {
-        if (headerCover != null && headerProgress > 0) {
-            PreviewImage(model.api, headerCover, Modifier.matchParentSize().blur(18.dp).graphicsLayer { alpha = headerProgress * .3f })
-        }
-        TopAppBar(
-            title = { Text("家庭时光", Modifier.graphicsLayer { alpha = headerProgress }, fontWeight = FontWeight.SemiBold) },
-            colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background.copy(alpha = 1 - headerProgress * .18f)),
+    val filterLabels = listOf(
+        filter.search,
+        model.profiles.filter { it.id in filter.people }.joinToString("、") { it.label },
+        model.uploaders.firstOrNull { it.optInt("id") == filter.uploader }?.text("username").orEmpty(),
+        typeLabel(filter.type),
+        filter.restriction?.label.orEmpty(),
+        listOf(filter.start, filter.end).filter(String::isNotBlank).joinToString(" 至 "),
+    ).filter(String::isNotBlank)
+    val filterCount = listOf(
+        filter.search.isNotBlank(), filter.people.isNotEmpty(), filter.uploader != null,
+        filter.type.isNotBlank(), filter.restriction != null, filter.start.isNotBlank() || filter.end.isNotBlank(),
+    ).count { it }
+    Column(Modifier.fillMaxSize()) {
+        PageBar(
+            if (filter.byUpload) "刚上传的回忆" else "成长时间线",
             actions = {
-                if (account.canWrite)
-                    TextButton({
-                        selecting = !selecting
-                        selected = emptySet()
-                    }) {
-                        Text(if (selecting) "取消" else "选择")
-                    }
-                IconButton({ locating = true }) { Icon(Icons.Outlined.CalendarMonth, "定位日期") }
-                IconButton({ filtering = true }) { Icon(Icons.Outlined.Tune, "筛选与排序") }
+                if (account.canWrite) TextButton({
+                    selecting = !selecting
+                    selected = emptySet()
+                }) { Text(if (selecting) "取消" else "选择") }
                 Box {
-                    IconButton({ menu = true }) { Icon(Icons.Outlined.MoreVert, "更多操作") }
+                    IconButton({ menu = true }) { Icon(Icons.Outlined.MoreHoriz, "更多时间线操作") }
                     DropdownMenu(menu, { menu = false }) {
-                        if (account.canWrite)
-                            DropdownMenuItem(
-                                { Text("创建分享") },
-                                {
-                                    menu = false
-                                    navigate(Destination("shares"))
-                                },
-                            )
-                        DropdownMenuItem(
-                            { Text("展开全部回忆") },
-                            {
-                                menu = false
-                                collapsedMonths = emptySet()
-                                expandAllDays = true
-                                expandedDays = emptyMap()
-                            },
-                        )
-                        DropdownMenuItem(
-                            { Text("收起全部回忆") },
-                            {
-                                menu = false
-                                railDay = null
-                                collapsedMonths = railDays.map { it.take(7) }.toSet()
-                                expandAllDays = false
-                                expandedDays = emptyMap()
-                            },
-                        )
-                        DropdownMenuItem(
-                            { Text("刷新时间线") },
-                            {
-                                menu = false
-                                model.refresh()
-                            },
-                        )
-                        if (account.canWrite)
-                            DropdownMenuItem(
-                                { Text("写日记") },
-                                {
-                                    menu = false
-                                    navigate(Destination("event-edit"))
-                                },
-                            )
-                        DropdownMenuItem(
-                            { Text("回收站") },
-                            {
-                                menu = false
-                                navigate(Destination("trash"))
-                            },
-                        )
+                        DropdownMenuItem({ Text("刷新时间线") }, { menu = false; model.refresh() })
+                        DropdownMenuItem({ Text("批次查询") }, { menu = false; navigate(Destination("batches")) })
+                        DropdownMenuItem({ Text("定位日期") }, { menu = false; locating = true })
+                        if (account.canWrite) {
+                            DropdownMenuItem({ Text("创建分享") }, { menu = false; navigate(Destination("shares", day = "create")) })
+                            DropdownMenuItem({ Text("写日记") }, { menu = false; navigate(Destination("event-edit")) })
+                            DropdownMenuItem({ Text("回收站") }, { menu = false; navigate(Destination("trash")) })
+                        }
+                        DropdownMenuItem({ Text("展开全部回忆") }, {
+                            menu = false
+                            railDay = null
+                            collapsedMonths = emptySet()
+                            expandAllDays = true
+                            expandedDays = emptyMap()
+                        }, enabled = !selecting)
+                        DropdownMenuItem({ Text("收起全部回忆") }, {
+                            menu = false
+                            railDay = null
+                            collapsedMonths = (railDays + groups.keys).map { it.take(7) }.toSet()
+                            expandAllDays = false
+                            expandedDays = emptyMap()
+                        }, enabled = !selecting)
                     }
                 }
             },
         )
-        }
-        Box(Modifier.fillMaxWidth().height(with(density) { (collapseHeight - collapse).toDp() }).clip(RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp))) {
-            if (headerCover != null) PreviewImage(model.api, headerCover, Modifier.fillMaxWidth().height(160.dp).graphicsLayer {
-                translationY = -collapse * .5f
-                scaleX = 1 + max(0f, -collapse) / collapseHeight; scaleY = scaleX
-            })
-            Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(MaterialTheme.colorScheme.background.copy(alpha = .15f), MaterialTheme.colorScheme.background))))
-            Text("家庭时光", Modifier.align(Alignment.BottomStart).padding(20.dp).graphicsLayer {
-                scaleX = 1 - headerProgress * .4f; scaleY = scaleX
-                alpha = 1 - headerProgress
-            }, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
-        }
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                "${model.total} 项回忆",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.weight(1f))
-            TextButton({ aiSearching = true }) { Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("智能找回忆") }
-            if (model.filter != TimelineFilter())
-                TextButton({ model.applyFilter(TimelineFilter()) }) { Text("清除筛选") }
-        }
-        if (
-            model.filter.search.isNotBlank() ||
-                model.filter.people.isNotEmpty() ||
-                model.filter.uploader != null ||
-                model.filter.type.isNotBlank() ||
-                model.filter.restriction != null ||
-                model.filter.start.isNotBlank()
-        ) {
-            Text(
-                listOf(
-                        model.filter.search,
-                        model.profiles
-                            .filter { it.id in model.filter.people }
-                            .joinToString("、") { it.label },
-                        model.uploaders
-                            .firstOrNull { it.getInt("id") == model.filter.uploader }
-                            ?.text("username")
-                            .orEmpty(),
-                        typeLabel(model.filter.type),
-                        model.filter.restriction?.label.orEmpty(),
-                        listOf(model.filter.start, model.filter.end)
-                            .filter(String::isNotBlank)
-                            .joinToString(" 至 "),
-                    )
-                    .filter(String::isNotBlank)
-                    .joinToString(" · "),
-                Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary,
-            )
-        }
-        Row(
-            Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            FilterChip(
-                selected = model.filter != TimelineFilter(),
-                onClick = { filtering = true },
-                label = { Text("筛选") },
-            )
-            var uploaderMenu by remember { mutableStateOf(false) }
-            Box {
-                AssistChip(
-                    onClick = { uploaderMenu = true },
-                    label = {
-                        Text(
-                            model.uploaders
-                                .firstOrNull { it.optInt("id") == model.filter.uploader }
-                                ?.text("username") ?: "上传人"
-                        )
-                    },
-                )
-                DropdownMenu(uploaderMenu, { uploaderMenu = false }) {
-                    DropdownMenuItem(
-                        { Text("全部上传人") },
-                        {
-                            uploaderMenu = false
-                            model.applyFilter(model.filter.copy(uploader = null, anchor = ""))
-                        },
-                    )
-                    model.uploaders.forEach { uploader ->
-                        DropdownMenuItem(
-                            { Text(uploader.text("username")) },
-                            {
-                                uploaderMenu = false
-                                model.applyFilter(
-                                    model.filter.copy(uploader = uploader.getInt("id"), anchor = "")
-                                )
-                            },
-                        )
-                    }
-                }
+        TimelineTools(
+            filter, filterCount, search = { aiSearching = true }, filterAction = { filtering = true },
+            map = { navigate(Destination("map")) },
+            sort = { model.applyFilter(it.copy(anchor = "", anchorMedia = null)) },
+        )
+        if (filterLabels.isNotEmpty()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(filterLabels.joinToString(" · "), Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextButton({ model.applyFilter(TimelineFilter()) }) { Text("清除") }
             }
-            AssistChip(
-                onClick = {
-                    model.applyFilter(
-                        model.filter.copy(byUpload = !model.filter.byUpload, anchor = "")
-                    )
-                },
-                label = { Text(if (model.filter.byUpload) "上传时间" else "归档日期") },
-            )
-            AssistChip(
-                onClick = {
-                    model.applyFilter(
-                        model.filter.copy(ascending = !model.filter.ascending, anchor = "")
-                    )
-                },
-                label = { Text(if (model.filter.ascending) "从旧到新 ↑" else "从新到旧 ↓") },
-            )
         }
-        if (selecting) {
-            Surface(color = MaterialTheme.colorScheme.primaryContainer) {
-                Column(Modifier.padding(horizontal = 12.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("已选 ${selected.size} / 200 项", Modifier.weight(1f))
-                        TextButton({
-                            selected =
-                                model.memories
-                                    .filter { it.kind == "media" && account.canEdit(it.raw) }
-                                    .map { it.id }
-                                    .take(200)
-                                    .toSet()
-                        }) {
-                            Text("全选已加载")
-                        }
-                        IconButton({
-                            selected = emptySet()
-                            selecting = false
-                        }) {
-                            Icon(Icons.Outlined.Close, "取消选择")
-                        }
-                    }
-                    Row {
-                        TextButton(
-                            { navigate(Destination("organize", ids = selected)) },
-                            enabled = selected.isNotEmpty(),
-                        ) {
-                            Text("整理")
-                        }
-                        TextButton(
-                            {
-                                navigate(
-                                    Destination(
-                                        "event-edit",
-                                        ids = selected,
-                                        day =
-                                            model.memories
-                                                .firstOrNull { it.id in selected }
-                                                ?.day
-                                                .orEmpty(),
-                                    )
-                                )
-                            },
-                            enabled = selected.isNotEmpty(),
-                        ) {
-                            Text("写日记")
-                        }
-                        TextButton(
-                            { navigate(Destination("shares", ids = selected)) },
-                            enabled = selected.isNotEmpty() && model.memories.none { it.id in selected && it.sharingLocked },
-                        ) {
-                            Text("分享")
-                        }
-                        TextButton({ deleteSelection = true }, enabled = selected.isNotEmpty()) {
-                            Text("回收站", color = MaterialTheme.colorScheme.error)
-                        }
-                    }
-                }
+        if (filter.anchored) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("已定位到 ${located?.day ?: filter.anchor}", Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextButton({ model.applyFilter(filter.copy(anchor = "", anchorMedia = null)) }) { Text("回到起点") }
             }
         }
         if (model.loading && model.memories.isEmpty())
             LinearProgressIndicator(Modifier.fillMaxWidth())
         Row(Modifier.weight(1f).fillMaxWidth()) {
             if (railDays.size > 1)
-                TimelineRail(railDays, railDay ?: readingDay, { railHeld = it }) { day ->
-                    collapsedMonths = collapsedMonths - day.take(7)
-                    railDay = day
-                }
+                TimelineRail(railDays, railDay ?: readingDay, { railHeld = it }, ::seek)
             LazyColumn(
                 state = listState,
                 modifier = Modifier.weight(1f).fillMaxHeight(),
@@ -567,6 +374,10 @@ fun TimelineScreen(model: AppModel, navigate: (Destination) -> Unit, listState: 
                                             Icon(Icons.Outlined.MoreHoriz, "$day 的操作")
                                         }
                                         DropdownMenu(dayMenu == day, { dayMenu = null }) {
+                                            DropdownMenuItem({ Text("上传到这一天") }, {
+                                                dayMenu = null
+                                                navigate(Destination("upload-day", day = day))
+                                            })
                                             DropdownMenuItem(
                                                 { Text("文件夹管理") },
                                                 {
@@ -627,7 +438,28 @@ fun TimelineScreen(model: AppModel, navigate: (Destination) -> Unit, listState: 
                             if (expandedDays[day] ?: expandAllDays) memories else memories.take(8)
                         visible.chunked(2).forEach { row ->
                             item("row-${row.first().key}") {
-                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                val swipe = if (selecting) Modifier.pointerInput(row.map { it.key }, account) {
+                                    var initialIDs: Set<Int> = emptySet()
+                                    var start = 0
+                                    var x = 0f
+                                    fun cellAt(value: Float) = if (value < size.width / 2f) 0 else 1
+                                    detectHorizontalDragGestures(
+                                        onDragStart = {
+                                            initialIDs = swipeSelection
+                                            x = it.x
+                                            start = cellAt(it.x)
+                                        },
+                                        onDragCancel = { selected = initialIDs },
+                                    ) { change, amount ->
+                                        change.consume()
+                                        x += amount
+                                        val end = cellAt(x)
+                                        val touched = row.filterIndexed { index, _ -> index in minOf(start, end)..maxOf(start, end) }
+                                            .filter { it.kind == "media" && account.canEdit(it.raw) }.map { it.id }
+                                        selected = (initialIDs + touched).take(200).toSet()
+                                    }
+                                } else Modifier
+                                Row(swipe, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     row.forEach { memory ->
                                         Column(
                                             Modifier.weight(1f)
@@ -647,10 +479,13 @@ fun TimelineScreen(model: AppModel, navigate: (Destination) -> Unit, listState: 
                                                         } else
                                                             navigate(
                                                                 Destination(
-                                                                    if (memory.kind == "event")
-                                                                        "event"
-                                                                    else "media",
+                                                                    when (memory.kind) {
+                                                                        "event" -> "event"
+                                                                        "folder" -> "folder"
+                                                                        else -> "media"
+                                                                    },
                                                                     memory,
+                                                                    day = memory.day,
                                                                 )
                                                             )
                                                     },
@@ -671,8 +506,8 @@ fun TimelineScreen(model: AppModel, navigate: (Destination) -> Unit, listState: 
                                                 if (memory.kind == "event")
                                                     Surface(
                                                         Modifier.fillMaxWidth().aspectRatio(1f),
-                                                        color =
-                                                            MaterialTheme.colorScheme.surfaceVariant,
+                                                        color = MaterialTheme.colorScheme.surfaceVariant,
+                                                        shape = MaterialTheme.shapes.small,
                                                     ) {
                                                         Column(
                                                             Modifier.padding(16.dp),
@@ -705,7 +540,7 @@ fun TimelineScreen(model: AppModel, navigate: (Destination) -> Unit, listState: 
                                                     PreviewImage(
                                                         model.api,
                                                         memory,
-                                                        Modifier.fillMaxWidth().aspectRatio(1f),
+                                                        Modifier.fillMaxWidth().aspectRatio(1f).clip(MaterialTheme.shapes.small),
                                                     )
                                                 if (memory.id in selected && memory.kind == "media")
                                                     Icon(
@@ -761,8 +596,11 @@ fun TimelineScreen(model: AppModel, navigate: (Destination) -> Unit, listState: 
                             }
                     }
                 }
-                if (model.memories.isEmpty() && !model.loading)
-                    item { EmptyState("还没有符合条件的回忆", "可以调整筛选，或从上传页珍藏第一张原片。") }
+                if (model.memories.isEmpty() && !model.loading && model.error.isBlank())
+                    item {
+                        if (filterCount > 0) EmptyState("没有符合条件的影像", "试试其他上传人、人物或日期范围。")
+                        else EmptyState("还没有家庭回忆", "从上传页添加第一张照片或视频。")
+                    }
                 if (model.nextCursor != null)
                     item {
                         val lastGroup = groups.entries.lastOrNull()
@@ -786,6 +624,40 @@ fun TimelineScreen(model: AppModel, navigate: (Destination) -> Unit, listState: 
                     item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
             }
         }
+        if (selecting) {
+            var selectionMenu by remember { mutableStateOf(false) }
+            Surface(color = MaterialTheme.colorScheme.surface) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("已选 ${selected.size} / 200 项", style = MaterialTheme.typography.labelLarge)
+                        Text("横向滑动多选", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Box {
+                        TextButton({ selectionMenu = true }) { Text("更多操作") }
+                        DropdownMenu(selectionMenu, { selectionMenu = false }) {
+                            DropdownMenuItem({ Text("全选已加载") }, {
+                                selected = model.memories.filter { it.kind == "media" && account.canEdit(it.raw) }
+                                    .take(200).map { it.id }.toSet()
+                                selectionMenu = false
+                            })
+                            DropdownMenuItem({ Text("批量整理") }, {
+                                navigate(Destination("organize", ids = selected)); selectionMenu = false
+                            }, enabled = selected.isNotEmpty())
+                            DropdownMenuItem({ Text("用所选影像写日记") }, {
+                                val day = model.memories.firstOrNull { it.kind == "media" && it.id in selected }?.day.orEmpty()
+                                navigate(Destination("event-edit", ids = selected, day = day)); selectionMenu = false
+                            }, enabled = selected.isNotEmpty())
+                            DropdownMenuItem({ Text("移入回收站") }, {
+                                deleteSelection = true; selectionMenu = false
+                            }, enabled = selected.isNotEmpty())
+                        }
+                    }
+                    Button({ navigate(Destination("shares", ids = selected)) },
+                        enabled = selected.isNotEmpty() && model.memories.none { it.kind == "media" && it.id in selected && it.sharingLocked },
+                        contentPadding = PaddingValues(horizontal = 12.dp), shape = MaterialTheme.shapes.small) { Text("分享所选") }
+                }
+            }
+        }
     }
     if (filtering) FilterSheet(model, account.admin) { filtering = false }
     if (locating)
@@ -804,7 +676,7 @@ fun TimelineScreen(model: AppModel, navigate: (Destination) -> Unit, listState: 
                     Slider(position, { position = it }, valueRange = 0f..1f)
                     Button(
                         {
-                            model.applyFilter(model.filter.copy(anchor = selectedDay))
+                            seek(selectedDay)
                             dismissSheet {}
                         },
                         Modifier.fillMaxWidth(),
@@ -817,7 +689,7 @@ fun TimelineScreen(model: AppModel, navigate: (Destination) -> Unit, listState: 
                             Text(month, fontWeight = FontWeight.SemiBold)
                             days.forEach { day ->
                                 TextButton({
-                                    model.applyFilter(model.filter.copy(anchor = day))
+                                    seek(day)
                                     dismissSheet {}
                                 }) {
                                     Text(day)
@@ -844,43 +716,117 @@ fun TimelineScreen(model: AppModel, navigate: (Destination) -> Unit, listState: 
         }
 }
 
+@Composable
+private fun TimelineTools(
+    filter: TimelineFilter,
+    count: Int,
+    search: () -> Unit,
+    filterAction: () -> Unit,
+    map: () -> Unit,
+    sort: (TimelineFilter) -> Unit,
+) {
+    var sorting by remember { mutableStateOf(false) }
+    val searchButton: @Composable (Modifier) -> Unit = { modifier ->
+        FilledTonalButton(search, modifier.heightIn(min = 48.dp), shape = MaterialTheme.shapes.small,
+            contentPadding = PaddingValues(horizontal = 12.dp)) {
+            Icon(Icons.Outlined.Search, null, Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("搜索影像", Modifier.weight(1f))
+        }
+    }
+    val actions: @Composable RowScope.() -> Unit = {
+        val colors = if (count == 0) ButtonDefaults.filledTonalButtonColors() else ButtonDefaults.buttonColors()
+        Button(filterAction, Modifier.heightIn(min = 48.dp), shape = MaterialTheme.shapes.small,
+            colors = colors, contentPadding = PaddingValues(horizontal = 10.dp)) {
+            Icon(Icons.Outlined.Tune, null, Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+            Text(if (count == 0) "筛选" else "筛选 $count")
+        }
+        FilledTonalButton(map, Modifier.heightIn(min = 48.dp), shape = MaterialTheme.shapes.small,
+            contentPadding = PaddingValues(horizontal = 10.dp)) {
+            Icon(Icons.Outlined.Map, null, Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("地图")
+        }
+        Box {
+            FilledTonalButton({ sorting = true }, Modifier.heightIn(min = 48.dp).semantics {
+                contentDescription = "排序，${if (filter.byUpload) "按上传时间" else "按归档日期"}，${if (filter.ascending) "从旧到新" else "从新到旧"}"
+            }, shape = MaterialTheme.shapes.small, contentPadding = PaddingValues(horizontal = 10.dp)) {
+                Icon(if (filter.ascending) Icons.Outlined.ArrowUpward else Icons.Outlined.ArrowDownward, null, Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(if (filter.byUpload) "上传" else "归档")
+            }
+            DropdownMenu(sorting, { sorting = false }) {
+                DropdownMenuItem({ Text("按归档日期") }, { sorting = false; sort(filter.copy(byUpload = false)) },
+                    leadingIcon = { if (!filter.byUpload) Icon(Icons.Outlined.Check, null) })
+                DropdownMenuItem({ Text("按上传时间") }, { sorting = false; sort(filter.copy(byUpload = true)) },
+                    leadingIcon = { if (filter.byUpload) Icon(Icons.Outlined.Check, null) })
+                HorizontalDivider()
+                DropdownMenuItem({ Text("从新到旧") }, { sorting = false; sort(filter.copy(ascending = false)) },
+                    leadingIcon = { if (!filter.ascending) Icon(Icons.Outlined.Check, null) })
+                DropdownMenuItem({ Text("从旧到新") }, { sorting = false; sort(filter.copy(ascending = true)) },
+                    leadingIcon = { if (filter.ascending) Icon(Icons.Outlined.Check, null) })
+            }
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+        if (maxWidth >= (336 * LocalDensity.current.fontScale).dp) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                searchButton(Modifier.weight(1f))
+                actions()
+            }
+        } else Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            searchButton(Modifier.fillMaxWidth())
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), content = actions)
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FilterSheet(model: AppModel, isAdmin: Boolean, close: () -> Unit) {
-    var filter by remember { mutableStateOf(model.filter.copy(anchor = "")) }
+    var filter by remember { mutableStateOf(model.filter.copy(anchor = "", anchorMedia = null)) }
     var error by remember { mutableStateOf("") }
     MotionBottomSheet(onDismissRequest = close) { dismissSheet ->
-        Column(Modifier.fillMaxWidth().fillMaxHeight(.82f).padding(horizontal = 20.dp)) {
-            Text("筛选与排序", style = MaterialTheme.typography.titleLarge)
-            MotionSegmentPages(listOf("影像", "人物与宠物", "日期"), Modifier.weight(1f)) { page ->
-                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    when (page) {
-                        0 -> {
-                            Field("关键词", filter.search) { filter = filter.copy(search = it) }
-                            Choice("影像类型", filter.type, listOf("" to "全部", "photo" to "照片", "video" to "视频", "live_photo" to "动态照片")) { filter = filter.copy(type = it) }
-                            val restrictions = MediaRestriction.entries.filter { isAdmin || it != MediaRestriction.ADMIN_ONLY }
-                            Choice("权限范围", filter.restriction?.parameter.orEmpty(),
-                                listOf("" to "不限") + restrictions.map { it.parameter to it.label }) { value ->
-                                filter = filter.copy(restriction = restrictions.find { it.parameter == value })
-                            }
-                            Choice("上传人", filter.uploader?.toString().orEmpty(), listOf("" to "全部上传人") + model.uploaders.map { it.getInt("id").toString() to it.text("username") }) { filter = filter.copy(uploader = it.toIntOrNull()) }
-                        }
-                        1 -> PeoplePicker(model.profiles, filter.people) { filter = filter.copy(people = it) }
-                        else -> {
-                            Choice("排序依据", if (filter.byUpload) "upload" else "timeline", listOf("timeline" to "归档日期", "upload" to "上传时间")) { filter = filter.copy(byUpload = it == "upload") }
-                            ToggleRow("从较早日期开始", filter.ascending) { filter = filter.copy(ascending = it) }
-                            DateField("开始日期", filter.start) { filter = filter.copy(start = it) }
-                            DateField("结束日期", filter.end) { filter = filter.copy(end = it) }
-                        }
+        Column(Modifier.fillMaxWidth().fillMaxHeight(.85f).padding(horizontal = 16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("筛选影像", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                TextButton({ dismissSheet {} }) { Text("取消") }
+            }
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                SettingsGroup("影像") {
+                    Field("关键词", filter.search) { filter = filter.copy(search = it) }
+                    Choice("影像类型", filter.type, listOf("" to "全部", "photo" to "照片", "video" to "视频", "live_photo" to "实况")) {
+                        filter = filter.copy(type = it)
                     }
+                    val restrictions = MediaRestriction.entries.filter { isAdmin || it != MediaRestriction.ADMIN_ONLY }
+                    Choice("权限范围", filter.restriction?.parameter.orEmpty(),
+                        listOf("" to "不限") + restrictions.map { it.parameter to it.label }) { value ->
+                        filter = filter.copy(restriction = restrictions.find { it.parameter == value })
+                    }
+                    Choice("上传人", filter.uploader?.toString().orEmpty(),
+                        listOf("" to "全部上传人") + model.uploaders.map { it.getInt("id").toString() to it.text("username") }) {
+                        filter = filter.copy(uploader = it.toIntOrNull())
+                    }
+                }
+                SettingsGroup("影像中的家人") {
+                    PeoplePicker(model.profiles, filter.people) { filter = filter.copy(people = it) }
+                }
+                SettingsGroup("日期范围") {
+                    DateField("开始日期", filter.start) { filter = filter.copy(start = it); error = "" }
+                    DateField("结束日期", filter.end) { filter = filter.copy(end = it); error = "" }
                 }
             }
             if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
-            Button({
-                if (filter.start.isNotBlank() && filter.end.isNotBlank() && filter.start > filter.end) error = "结束日期不能早于开始日期"
-                else { model.applyFilter(filter); dismissSheet {} }
-            }, Modifier.fillMaxWidth()) { Text("应用筛选") }
-            Spacer(Modifier.height(16.dp))
+            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton({ filter = TimelineFilter(byUpload = filter.byUpload, ascending = filter.ascending); error = "" },
+                    Modifier.weight(1f).heightIn(min = 48.dp)) { Text("清除筛选") }
+                Button({
+                    if (filter.start.isNotBlank() && filter.end.isNotBlank() && filter.start > filter.end) error = "结束日期不能早于开始日期"
+                    else { model.applyFilter(filter); dismissSheet {} }
+                }, Modifier.weight(1.5f).heightIn(min = 48.dp), shape = MaterialTheme.shapes.small) { Text("应用筛选") }
+            }
         }
     }
 }
@@ -906,12 +852,13 @@ fun EmptyState(title: String, detail: String = "") {
             Modifier.size(40.dp),
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Text(title, style = MaterialTheme.typography.titleMedium)
+        Text(title, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
         if (detail.isNotBlank())
             Text(
                 detail,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyMedium,
+                textAlign = TextAlign.Center,
             )
     }
 }
@@ -960,7 +907,7 @@ private fun AISearchSheet(model: AppModel, close: () -> Unit, locate: (Memory) -
         catch (e: CancellationException) { throw e }
         catch (e: Exception) { error = e.message ?: "搜索状态读取失败" }
     }
-    MotionBottomSheet(onDismissRequest = close) { dismissSheet ->
+    MotionBottomSheet(onDismissRequest = close) { _ ->
         LazyColumn(Modifier.fillMaxWidth().imePadding().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             item {
                 Text("智能找回忆", style = MaterialTheme.typography.titleLarge)

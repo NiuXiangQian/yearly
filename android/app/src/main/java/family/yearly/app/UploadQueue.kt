@@ -91,6 +91,7 @@ data class UploadItem(
     val contentId: String? = null,
     val preparedBytes: Long = 0,
     val speed: Long = 0,
+    val requestStarted: Boolean = false,
 ) {
     val terminal
         get() = phase in listOf("complete", "cancelled", "skipped")
@@ -140,6 +141,7 @@ data class UploadItem(
             "confirmed" to confirmed,
             "mediaId" to mediaId,
             "contentId" to contentId,
+            "requestStarted" to requestStarted,
         )
 
     companion object {
@@ -163,6 +165,7 @@ data class UploadItem(
                 row.optBoolean("confirmed"),
                 row.optionalInt("mediaId"),
                 row.text("contentId").ifBlank { null },
+                requestStarted = row.optBoolean("requestStarted", row.optBoolean("confirmed")),
             )
         }
     }
@@ -409,6 +412,7 @@ class UploadQueue(
                             it.copy(
                                 phase = "skipped",
                                 message = "与队列中的 ${duplicate.name} 相同，已跳过重复原件。",
+                                mediaId = duplicate.mediaId.takeIf { duplicate.phase == "complete" || duplicate.phase == "skipped" },
                             )
                         }
                         folder(id).deleteRecursively()
@@ -450,25 +454,25 @@ class UploadQueue(
         }
     }
 
-    fun confirm(ids: Set<String>, children: Set<Int>, batch: String, archive: String) {
+    fun confirm(ids: Set<String>, children: Set<Int>, batch: String, archive: String, allowSharing: Boolean = true, adminsOnly: Boolean = false) {
         check(api.account.value?.canWrite == true) { "此账户没有上传权限" }
         if (archive.isNotBlank()) java.time.LocalDate.parse(archive)
         rememberChildren(children)
         for (entry in visible().filter { it.id in ids && it.phase == "ready" }) {
             update(entry.id) {
-                it.copy(
-                    children = children,
-                    batch = batch,
-                    archive =
-                        archive.ifBlank {
-                            OriginalMetadata.archiveFallback(it.fields)
-                                ?.first
-                                ?.substringBefore('T')
-                                .orEmpty()
-                        },
-                    confirmed = true,
-                    phase = "queued",
+                val configured = if (it.requestStarted) it else it.copy(
+                    children = children, batch = batch,
+                    archive = archive.ifBlank { OriginalMetadata.archiveFallback(it.fields)?.first?.substringBefore('T').orEmpty() },
+                    fields = JSONObject(it.fields.toString()).apply {
+                        remove("share_allowed")
+                        remove("link_share_allowed")
+                        if (!allowSharing || adminsOnly) {
+                            put("share_allowed", !adminsOnly)
+                            put("link_share_allowed", allowSharing)
+                        }
+                    },
                 )
+                configured.copy(confirmed = true, phase = "queued", message = "")
             }
         }
         startNext()
@@ -489,6 +493,15 @@ class UploadQueue(
         visible()
             .filter { it.phase in listOf("selected", "preparing", "queued", "uploading") }
             .forEach { pause(it.id) }
+    }
+
+    fun restoreSelection(ids: Set<String>) {
+        for (entry in visible().filter { it.id in ids && it.confirmed && !it.terminal }) {
+            jobs[entry.id]?.cancel()
+            activeCalls.remove(entry.id)?.cancel()
+            update(entry.id) { it.copy(confirmed = false, phase = "ready", message = "", speed = 0) }
+        }
+        startNext()
     }
 
     fun resume(id: String) {
@@ -528,6 +541,7 @@ class UploadQueue(
                     val actor = Account.parse(api.getObject("/auth/me", true))
                     check(actor.id == current.owner && actor.canWrite) { "请使用创建任务的账户继续上传" }
                     if (current.resources.any { it.task == null }) {
+                        if (!current.requestStarted) update(id) { it.copy(requestStarted = true) }
                         val body =
                             JSONObject(current.fields.toString()).apply {
                                 put("media_type", current.type)

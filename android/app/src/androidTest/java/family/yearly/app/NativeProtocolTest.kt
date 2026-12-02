@@ -5,6 +5,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -79,6 +80,7 @@ class NativeProtocolTest {
             }
         val childrenReads = AtomicInteger(0)
         val creates = AtomicInteger(0)
+        val rejectCreation = AtomicBoolean(false)
         val completes = AtomicInteger(0)
         val data = "123456789-original".toByteArray()
         val fingerprint = data.inputStream().use { FileIntegrity.fingerprint(it) }
@@ -148,6 +150,7 @@ class NativeProtocolTest {
                                 creates.incrementAndGet()
                                 lastKey = request.getHeader("Idempotency-Key")
                                 lastCreation = JSONObject(request.body.readUtf8())
+                                if (rejectCreation.get()) return MockResponse().setResponseCode(422)
                                 response(
                                     json("media_id" to 9, "tasks" to JSONArray(listOf(remote)))
                                 )
@@ -303,6 +306,35 @@ class NativeProtocolTest {
             }
             assertEquals(2, completes.get())
             assertEquals(4, uploadedRequests.size)
+
+            File(root, "original").apply {
+                parentFile!!.mkdirs()
+                writeBytes(data)
+            }
+            File(testDirectory, "original-queue/queue.json").writeText(JSONArray(listOf(entry.serialize())).toString())
+            val pending = UploadQueue(queueContext, api, scope)
+            rejectCreation.set(true)
+            withContext(Dispatchers.Main) {
+                pending.confirm(setOf(id), setOf(1), "原批次", "2026-12-01", allowSharing = false, adminsOnly = true)
+            }
+            withTimeout(30_000) { while (pending.items.value.single().phase != "failed") delay(50) }
+            val submitted = requireNotNull(lastCreation)
+            assertFalse(submitted.getBoolean("share_allowed"))
+            assertFalse(submitted.getBoolean("link_share_allowed"))
+            assertEquals("原批次", submitted.getString("batch_name"))
+            val reopened = UploadQueue(queueContext, api, scope)
+            assertTrue(reopened.items.value.single().requestStarted)
+            rejectCreation.set(false)
+            withContext(Dispatchers.Main) {
+                reopened.restoreSelection(setOf(id))
+                assertEquals("ready", reopened.items.value.single().phase)
+                assertTrue(File(root, "original").exists())
+                reopened.confirm(setOf(id), emptySet(), "其他批次", "2026-12-02")
+            }
+            withTimeout(30_000) { while (reopened.items.value.single().phase !in listOf("complete", "failed")) delay(50) }
+            assertEquals("complete", reopened.items.value.single().phase)
+            assertEquals(submitted.toString(), lastCreation.toString())
+            assertEquals(id, lastKey)
             api.logout()
             assertNull(api.account.value)
             val loggedOut = YearlyApi(queueContext, transport)

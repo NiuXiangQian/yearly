@@ -1,6 +1,15 @@
 package family.yearly.app
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -9,111 +18,151 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.json.JSONObject
+import kotlinx.coroutines.CancellationException
 
 @Composable
 fun FamilyScreen(model: AppModel, navigate: (Destination) -> Unit) {
     val account by model.api.account.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) {
-        model.run { model.profiles = model.api.getArray("/children").map(::Profile) }
+        if (model.profiles.isEmpty()) model.run { model.profiles = model.api.getArray("/children").map(::Profile) }
     }
-    var milestones by remember { mutableStateOf<Profile?>(null) }
-    Column {
-        PageBar(
-            "家人与宠物",
-            actions = {
-                if (account?.canWrite == true)
-                    IconButton({ navigate(Destination("profile")) }) {
-                        Icon(Icons.Outlined.PersonAdd, "添加家人或宠物")
-                    }
-                IconButton({
-                    model.run {
-                        model.profiles = model.api.getArray("/children", true).map(::Profile)
-                    }
-                }) {
-                    Icon(Icons.Outlined.Refresh, "刷新家人资料")
-                }
-            },
-        )
-        LazyColumn(
-            contentPadding = PaddingValues(20.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+    val sections = listOf(
+        "家人" to model.profiles.filter { it.type != "pet" && it.raw.text("status") != "archived" },
+        "宠物" to model.profiles.filter { it.type == "pet" && it.raw.text("status") != "archived" },
+        "已归档" to model.profiles.filter { it.raw.text("status") == "archived" },
+    )
+    Column(Modifier.fillMaxSize()) {
+        PageBar("家人与宠物", actions = {
+            IconButton({
+                model.run { model.profiles = model.api.getArray("/children", true).map(::Profile) }
+            }) { Icon(Icons.Outlined.Refresh, "刷新家人资料") }
+            if (account?.canWrite == true) IconButton({ navigate(Destination("profile")) }) {
+                Icon(Icons.Outlined.PersonAdd, "添加家人或宠物")
+            }
+        })
+        LazyVerticalGrid(
+            columns = if (LocalDensity.current.fontScale >= 1.5f) GridCells.Fixed(1) else GridCells.Adaptive(134.dp),
+            contentPadding = PaddingValues(16.dp), horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            if (model.profiles.isEmpty()) item { EmptyState("还没有家人或宠物资料") }
-            items(model.profiles, key = { it.id }) { profile ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Surface(
-                        Modifier.size(56.dp),
-                        shape = androidx.compose.foundation.shape.CircleShape,
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(profile.label.take(1), style = MaterialTheme.typography.titleLarge)
-                            profile.avatar?.let { id ->
-                                val avatar by
-                                    produceState<Memory?>(null, id, model.revision) {
-                                        value =
-                                            runCatching {
-                                                    Memory(model.api.getObject("/media/$id"))
-                                                }
-                                                .getOrNull()
-                                    }
-                                avatar?.let { PreviewImage(model.api, it, Modifier.fillMaxSize()) }
+            if (model.profiles.isEmpty() && !model.busy && model.error.isBlank()) {
+                item(span = { GridItemSpan(maxLineSpan) }) { EmptyState("还没有家人或宠物资料") }
+            }
+            sections.forEach { (title, profiles) ->
+                if (profiles.isNotEmpty()) {
+                    item(key = title, span = { GridItemSpan(maxLineSpan) }) {
+                        Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                    }
+                    items(profiles, key = { it.id }) { profile ->
+                        Surface(onClick = { navigate(Destination("profile-detail", raw = profile.raw)) }, shape = MaterialTheme.shapes.medium) {
+                            Column {
+                                FamilyPortrait(model, profile, Modifier.fillMaxWidth().aspectRatio(1f))
+                                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text(profile.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                    Text(profile.summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
                             }
                         }
                     }
-                    Column(Modifier.weight(1f).padding(start = 16.dp)) {
-                        Text(
-                            profile.label,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            profile.summary,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        if (profile.birthday.isNotBlank())
-                            Text(
-                                "${profile.birthday} · ${profile.age(java.time.LocalDate.now().toString())}",
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                    }
-                    IconButton({
-                        model.tab = 0
-                        model.applyFilter(TimelineFilter(people = setOf(profile.id)))
-                    }) {
-                        Icon(Icons.Outlined.ChevronRight, "查看${profile.label}的时间线")
-                    }
+                    item(span = { GridItemSpan(maxLineSpan) }) { Spacer(Modifier.height(2.dp)) }
                 }
-                if (profile.description.isNotBlank()) Text(profile.description, maxLines = 3)
-                Row {
-                    if (account?.canEdit(profile.raw) == true)
-                        TextButton({ navigate(Destination("profile", raw = profile.raw)) }) {
-                            Text("编辑资料")
-                        }
-                    if (profile.raw.optBoolean("growth_enabled", true))
-                        TextButton({ milestones = profile }) { Text("成长里程碑") }
-                    TextButton({
-                        navigate(
-                            Destination("audit", raw = json("id" to profile.id), resource = "child")
-                        )
-                    }) {
-                        Text("修改记录")
-                    }
-                }
-                HorizontalDivider()
             }
         }
     }
-    milestones?.let { profile -> MilestoneDialog(model, profile) { milestones = null } }
 }
 
 @Composable
-fun MilestoneDialog(model: AppModel, profile: Profile, close: () -> Unit) {
+private fun FamilyPortrait(model: AppModel, profile: Profile, modifier: Modifier) {
+    Surface(modifier, shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.primaryContainer) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(profile.label.take(1), style = MaterialTheme.typography.displaySmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
+            profile.avatar?.let { id ->
+                val avatar by produceState<Memory?>(null, id, model.api.scope, model.revision) {
+                    value = null
+                    try {
+                        value = Memory(model.api.getObject("/media/$id"))
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // The person's initial remains visible until a portrait is available.
+                    }
+                }
+                avatar?.let { PreviewImage(model.api, it, Modifier.matchParentSize(), showBadge = false) }
+            }
+        }
+    }
+}
+
+@Composable
+fun FamilyDetailScreen(
+    model: AppModel, raw: JSONObject, close: () -> Unit, navigate: (Destination) -> Unit, showTimeline: (Int, String) -> Unit,
+) {
+    val account by model.api.account.collectAsStateWithLifecycle()
+    val profile = model.profiles.firstOrNull { it.id == raw.getInt("id") } ?: Profile(raw)
+    var milestones by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize()) {
+        PageBar(profile.label, close, actions = {
+            if (account?.canEdit(profile.raw) == true)
+                IconButton({ navigate(Destination("profile", raw = profile.raw)) }) { Icon(Icons.Outlined.Edit, "编辑资料") }
+        })
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                FamilyPortrait(model, profile, Modifier.size(94.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(profile.label, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                    Text(profile.summary, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val age = profile.age(java.time.LocalDate.now().toString())
+                    if (age.isNotBlank()) Text(age, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            Button({ showTimeline(profile.id, "") }, Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                shape = MaterialTheme.shapes.small) { Text("查看时间线") }
+            SettingsGroup("基本资料") {
+                listOf(
+                    "姓名" to profile.name.takeIf { it != profile.label }.orEmpty(),
+                    "家庭关系" to profile.raw.text("relationship"),
+                    "物种" to profile.raw.text("species"), "品种" to profile.raw.text("breed"),
+                    "性别" to profile.raw.text("gender"), "出生日期" to profile.birthday,
+                    "出生时刻" to profile.raw.text("birth_time"),
+                ).filter { it.second.isNotBlank() }.forEach { (label, value) ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp, horizontal = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(label, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(value)
+                    }
+                }
+            }
+            if (profile.description.isNotBlank()) SettingsGroup("简介") {
+                Text(profile.description, Modifier.padding(8.dp))
+            }
+            SettingsGroup("记录") {
+                if (profile.raw.optBoolean("growth_enabled", true)) {
+                    SettingsAction("成长里程碑", "", Icons.Outlined.Flag) { milestones = true }
+                    HorizontalDivider()
+                }
+                SettingsAction("修改记录", "", Icons.Outlined.History) {
+                    navigate(Destination("audit", raw = json("id" to profile.id), resource = "child"))
+                }
+            }
+        }
+    }
+    if (milestones) MilestoneDialog(model, profile, close = { milestones = false }) { day ->
+        milestones = false
+        showTimeline(profile.id, day)
+    }
+}
+
+@Composable
+private fun MilestoneDialog(model: AppModel, profile: Profile, close: () -> Unit, showTimeline: (String) -> Unit) {
     var rows by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var error by remember { mutableStateOf("") }
     LaunchedEffect(profile.id) {
@@ -131,16 +180,7 @@ fun MilestoneDialog(model: AppModel, profile: Profile, close: () -> Unit) {
                 if (error.isNotBlank())
                     item { Text(error, color = MaterialTheme.colorScheme.error) }
                 items(rows) { milestone ->
-                    TextButton({
-                        model.tab = 0
-                        model.applyFilter(
-                            TimelineFilter(
-                                people = setOf(profile.id),
-                                anchor = milestone.text("date"),
-                            )
-                        )
-                        close()
-                    }) {
+                    TextButton({ showTimeline(milestone.text("date")) }) {
                         Text("${milestone.text("title")} · ${milestone.text("date")}")
                     }
                 }
@@ -150,164 +190,112 @@ fun MilestoneDialog(model: AppModel, profile: Profile, close: () -> Unit) {
     )
 }
 
-@OptIn(coil.annotation.ExperimentalCoilApi::class)
 @Composable
-fun SettingsScreen(
-    model: AppModel,
-    theme: String,
-    changeTheme: (String) -> Unit,
-    navigate: (Destination) -> Unit,
-) {
-    val observedAccount by model.api.account.collectAsStateWithLifecycle()
-    val account = observedAccount ?: return
-    var stats by remember { mutableStateOf<JSONObject?>(null) }
+fun SettingsScreen(model: AppModel, theme: String, navigate: (Destination) -> Unit) {
+    val observed by model.api.account.collectAsStateWithLifecycle()
+    val account = observed ?: return
     var logout by remember { mutableStateOf(false) }
-    LaunchedEffect(model.revision) {
-        stats = runCatching { model.api.getObject("/stats") }.getOrNull()
+    Column(Modifier.fillMaxSize()) {
+        PageBar("账号")
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp)) {
+            Surface(shape = MaterialTheme.shapes.medium) {
+                Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Surface(Modifier.size(64.dp), shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.background) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(account.username.take(1).ifEmpty { "家" }, style = MaterialTheme.typography.headlineMedium,
+                                fontFamily = FontFamily.Serif, color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(account.username, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Serif)
+                        Text("${account.roleLabel} · ID ${account.id}", color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
+            SettingsGroup("管理与记录") {
+                SettingsAction("批次查询", "", Icons.Outlined.Layers) { navigate(Destination("batches")) }
+                if (account.admin) {
+                    HorizontalDivider()
+                    SettingsAction("照片助手", "整理家人相册 · 自动整理记录", Icons.Outlined.AutoAwesome) { navigate(Destination("assistant")) }
+                    HorizontalDivider()
+                    SettingsAction("账号管理", "", Icons.Outlined.ManageAccounts) { navigate(Destination("accounts")) }
+                }
+                HorizontalDivider()
+                SettingsAction("修改记录", "", Icons.Outlined.History) { navigate(Destination("audit")) }
+                if (account.canWrite) {
+                    HorizontalDivider()
+                    SettingsAction("分享管理", "", Icons.Outlined.Link) { navigate(Destination("shares")) }
+                }
+            }
+            SettingsGroup("安全与设置") {
+                SettingsAction("主题", appearanceOptions.getValue(theme), Icons.Outlined.Contrast) { navigate(Destination("theme")) }
+                HorizontalDivider()
+                SettingsAction("修改密码", "", Icons.Outlined.Lock) { navigate(Destination("password")) }
+                HorizontalDivider()
+                SettingsAction("站点与关于", model.api.site?.host.orEmpty(), Icons.Outlined.Language) { navigate(Destination("site")) }
+            }
+            OutlinedButton({ logout = true }, Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = MaterialTheme.shapes.small,
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("退出登录") }
+        }
     }
-    Column {
-        PageBar("我的家庭时光")
-        LazyColumn(
-            contentPadding = PaddingValues(20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            item {
-                Text(
-                    account.username,
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(account.roleLabel, color = MaterialTheme.colorScheme.primary)
-                Text(
-                    model.api.currentSite,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            stats?.let { data ->
-                item {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                data.text("media", "0"),
-                                style = MaterialTheme.typography.headlineMedium,
-                            )
-                            Text("珍藏影像")
-                        }
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                data.text("events", "0"),
-                                style = MaterialTheme.typography.headlineMedium,
-                            )
-                            Text("生活日记")
-                        }
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                data.text("children", "0"),
-                                style = MaterialTheme.typography.headlineMedium,
-                            )
-                            Text("成长档案")
-                        }
+    if (logout) ConfirmDialog("退出登录", "未完成的上传将暂停并保留在本机。", "退出登录", { logout = false }) {
+        logout = false
+        model.run {
+            model.uploads.pauseAll()
+            model.api.logout()
+        }
+    }
+}
+
+private val appearanceOptions = linkedMapOf("system" to "跟随系统", "light" to "浅色", "dark" to "深色")
+
+@Composable
+fun AppearanceScreen(theme: String, close: () -> Unit, change: (String) -> Unit) {
+    Column(Modifier.fillMaxSize()) {
+        PageBar("主题", close)
+        Surface(Modifier.fillMaxWidth().padding(16.dp), shape = MaterialTheme.shapes.medium) {
+            Column(Modifier.selectableGroup()) {
+                appearanceOptions.entries.forEachIndexed { index, (value, title) ->
+                    if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                        .selectable(theme == value, role = Role.RadioButton) { change(value) }.padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text(title, Modifier.weight(1f))
+                        if (theme == value) Icon(Icons.Outlined.Check, null, tint = MaterialTheme.colorScheme.primary)
                     }
                 }
-            }
-            item { HorizontalDivider() }
-            item {
-                SettingsAction("修改密码", "更新当前账号的登录密码", Icons.Outlined.Lock) {
-                    navigate(Destination("password"))
-                }
-            }
-            if (account.canWrite)
-                item {
-                    SettingsAction("分享管理", "日期范围、指定影像与访问记录", Icons.Outlined.Share) {
-                        navigate(Destination("shares"))
-                    }
-                }
-            if (account.admin)
-                item {
-                    SettingsAction("账户管理", "创建账户、角色、启停与密码重置", Icons.Outlined.ManageAccounts) {
-                        navigate(Destination("accounts"))
-                    }
-                }
-            item {
-                SettingsAction("修改日志", "查看与你有关的修改记录", Icons.Outlined.History) {
-                    navigate(Destination("audit"))
-                }
-            }
-            item {
-                SettingsAction("回收站", "恢复删除的影像与日记", Icons.Outlined.DeleteOutline) {
-                    navigate(Destination("trash"))
-                }
-            }
-            item {
-                Choice(
-                    "外观",
-                    theme,
-                    listOf("system" to "跟随系统", "light" to "浅色", "dark" to "深色"),
-                    onChange = changeTheme,
-                )
-            }
-            item {
-                SettingsAction("清理浏览缓存", "重新读取列表与预览", Icons.Outlined.CleaningServices) {
-                    model.run {
-                        model.api.invalidate()
-                        coil.Coil.imageLoader(model.getApplication()).memoryCache?.clear()
-                        coil.Coil.imageLoader(model.getApplication()).diskCache?.clear()
-                        model.reload()
-                    }
-                }
-            }
-            item {
-                Text(
-                    "Yearly Android ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            item {
-                OutlinedButton({ logout = true }, Modifier.fillMaxWidth()) { Text("退出登录 / 切换站点") }
             }
         }
     }
-    if (logout)
-        ConfirmDialog("退出登录", "未完成的上传任务将暂停并保留在本机。", "退出登录", { logout = false }) {
-            logout = false
-            model.run {
-                model.uploads.pauseAll()
-                model.api.logout()
-            }
-        }
 }
 
 @Composable
-fun SettingsAction(
-    title: String,
-    detail: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    action: () -> Unit,
-) {
-    TextButton(
-        action,
-        contentPadding = PaddingValues(vertical = 10.dp),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Icon(icon, null, Modifier.size(28.dp))
-        Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-            Text(
-                title,
-                color = MaterialTheme.colorScheme.onSurface,
-                style = MaterialTheme.typography.titleMedium,
-            )
-            Text(
-                detail,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall,
-            )
+fun SettingsGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(title, Modifier.padding(horizontal = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.labelLarge)
+        Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium) {
+            Column(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), content = content)
         }
-        Icon(Icons.Outlined.ChevronRight, null)
+    }
+}
+
+@Composable
+fun SettingsAction(title: String, detail: String, icon: ImageVector, action: () -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(role = Role.Button, onClick = action).padding(vertical = 5.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Surface(Modifier.size(38.dp), shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.primary.copy(alpha = .09f)) {
+            Box(contentAlignment = Alignment.Center) { Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary) }
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+            if (detail.isNotBlank()) Text(detail, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        Icon(Icons.Outlined.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
     }
 }
 
