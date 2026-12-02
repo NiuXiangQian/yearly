@@ -52,10 +52,17 @@ def test_cos_sdk_presigns_parts_and_verifies_cloud_crc(monkeypatch, cos_configur
     assert query.get("q-signature")
     assert "synthetic-secret-key" not in signed.query
 
-    storage.client = Mock()
-    storage.client.create_multipart_upload.return_value = {"UploadId": "session-1"}
+    send = Mock(return_value=SimpleNamespace(
+        content=b"<InitiateMultipartUploadResult><UploadId>session-1</UploadId></InitiateMultipartUploadResult>",
+    ))
+    monkeypatch.setattr(storage.client, "send_request", send)
     assert storage.initiate(file) == "session-1"
-    assert storage.client.create_multipart_upload.call_args.kwargs["x-cos-meta-sha256"] == file.sha256
+    headers = send.call_args.kwargs["headers"]
+    assert headers["x-cos-meta-sha256"] == file.sha256
+    assert headers["x-cos-meta-client-crc64"] == file.crc64
+    assert headers["x-cos-forbid-overwrite"] == "true"
+
+    storage.client = Mock()
     storage.client.list_parts.side_effect = [
         {"Part": [{"PartNumber": "1", "Size": "20", "ETag": '"first"'}],
          "IsTruncated": "true", "NextPartNumberMarker": "1"},

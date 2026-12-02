@@ -46,8 +46,10 @@ class COSStorage:
         return {
             "ContentType": file.mime_type,
             "StorageClass": "STANDARD",
-            "x-cos-meta-sha256": file.sha256,
-            "x-cos-meta-client-crc64": file.crc64,
+            "Metadata": {
+                "x-cos-meta-sha256": file.sha256,
+                "x-cos-meta-client-crc64": file.crc64,
+            },
             "ForbidOverwrite": "true",
         }
 
