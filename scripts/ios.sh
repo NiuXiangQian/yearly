@@ -11,7 +11,7 @@ Usage: ./scripts/ios.sh verify | test-large | build | device | archive | export
        ./scripts/ios.sh signing-check | signing-publish [identity.p12] | signing-fetch-key <path>
   verify   Check Swift sources, upload mocks, origin policy and project metadata (macOS CLI tools).
   test-large  Run synthetic 1 GiB streaming and multipart tests without network access.
-  build    Build unsigned Debug and Release for iOS Simulator (full Xcode required).
+  build    Build unsigned Debug and Release for an iPhone 15 simulator (full Xcode required).
   device   Build for your connected iPhone using shared COS profiles and upload its signing record.
   archive  Create a signed archive for App Store Connect; no upload.
   export   Export an existing archive as an App Store IPA; no upload.
@@ -105,9 +105,26 @@ case "$ACTION" in
   build)
     require_xcode
     verify
+    simulator_type=com.apple.CoreSimulator.SimDeviceType.iPhone-15
+    simulator_id="$(xcrun simctl list devices available --json | python3 -c '
+import json
+import sys
+
+devices = [
+    device
+    for group in json.load(sys.stdin)["devices"].values()
+    for device in group
+    if device["deviceTypeIdentifier"] == sys.argv[1]
+]
+if devices:
+    print(max(devices, key=lambda device: device.get("lastBootedAt", ""))["udid"])
+' "$simulator_type")"
+    if [[ -z "$simulator_id" ]]; then
+      simulator_id="$(xcrun simctl create 'iPhone 15' "$simulator_type")"
+    fi
     for configuration in Debug Release; do
       xcodebuild -project "$IOS_ROOT/Yearly.xcodeproj" -scheme Yearly \
-        -configuration "$configuration" -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+        -configuration "$configuration" -sdk iphonesimulator -destination "platform=iOS Simulator,id=$simulator_id" \
         -derivedDataPath "$BUILD_ROOT/DerivedData" CODE_SIGNING_ALLOWED=NO build
     done
     ;;

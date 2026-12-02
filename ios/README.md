@@ -40,7 +40,7 @@ Apple 官方依据：[Personal Team 与 7 天有效期](https://developer.apple.
 ./scripts/ios.sh verify
 ./scripts/ios.sh test-large
 
-# 完整 Xcode：Debug / Release 模拟器编译，不签名
+# 完整 Xcode：iPhone 15 模拟器 Debug / Release 编译，不签名
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ./scripts/ios.sh build
 
 # 配好共用 OSS 签名后，拉取最新代码并构建
@@ -53,6 +53,8 @@ export YEARLY_DEVICE_ID='Xcode设备窗口显示的设备标识'
 xcrun devicectl device install app --device "$YEARLY_DEVICE_ID" '<Built 输出的完整路径>'
 xcrun devicectl device process launch --device "$YEARLY_DEVICE_ID" family.yearly.app
 ```
+
+`build` 复用可用的 iPhone 15 模拟器。如果本机还没有可用实例，脚本会使用已安装的兼容 iOS 运行时创建一台，Debug 和 Release 共用这台实例。
 
 模拟器的无签名构建仅用于编译检查；运行原生登录和 Keychain 时，应在 Xcode 选择 Team 后正常 Run，或用 `xcodebuild DEVELOPMENT_TEAM=你的TeamID` 默认签名构建。无签名 App 缺少 Keychain 身份会显示安全登录状态读取失败，不能通过改存普通文件绕过。本轮已使用带身份的模拟器构建确认登录页和站点验证码正常显示。
 
