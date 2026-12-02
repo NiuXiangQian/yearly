@@ -15,20 +15,17 @@ import UniformTypeIdentifiers
     var expectedSize: Int64 = 0
     var discardBytes = false
     var knownParts: [RemotePart]?
-    var stagedParts: [RemotePart]?
-    var signedRoutes: [MediaTransferRoute] = []
     var createUpload: ((Data, UUID) throws -> UploadCreation)?
     func create(body: Data, key: UUID, withPermissions: Bool) async throws -> UploadCreation {
         guard let createUpload else { fatalError("unexpected upload creation") }
         return try createUpload(body, key)
     }
-    func status(_ task: RemoteUpload, route: MediaTransferRoute) async throws -> RemoteStatus {
-        RemoteStatus(status: completed ? "complete" : "uploading", parts: knownParts ?? remoteParts.sorted { $0.key < $1.key }.map { RemotePart(number: $0.key, size: Int64($0.value.count)) }, staged_parts: stagedParts)
+    func status(_ task: RemoteUpload) async throws -> RemoteStatus {
+        RemoteStatus(status: completed ? "complete" : "uploading", parts: knownParts ?? remoteParts.sorted { $0.key < $1.key }.map { RemotePart(number: $0.key, size: Int64($0.value.count)) })
     }
-    func sign(_ task: RemoteUpload, number: Int, route: MediaTransferRoute) async throws -> URL {
-        signedRoutes.append(route)
+    func sign(_ task: RemoteUpload, number: Int) async throws -> URL {
         signed.append(number)
-        return URL(string: "https://oss.invalid/part?number=\(number)&generation=\(signed.count)")!
+        return URL(string: "https://cos.invalid/part?number=\(number)&generation=\(signed.count)")!
     }
     func put(_ data: Data, to url: URL, progress: @escaping @MainActor (Int64?) -> Void) async throws {
         putCount += 1
@@ -63,11 +60,6 @@ import UniformTypeIdentifiers
                               task: RemoteUpload(id: UUID().uuidString, media_id: 1, sha256: hash.sha256, file_size: hash.size, file_role: role, part_size: partSize, status: "pending"))
     }
     @MainActor static func main() async throws {
-        for (mediaType, route) in [("video", MediaTransferRoute.oss), ("photo", .server), ("live_photo", .server)] {
-            let item = UploadItem(assetIdentifier: "synthetic", site: "https://yearly.invalid/", ownerID: 1,
-                                  name: "synthetic", mediaType: mediaType)
-            expect(item.uploadRoute == route, "upload route follows the media item \(mediaType)")
-        }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("Yearly-synthetic-\(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -141,7 +133,7 @@ import UniformTypeIdentifiers
                              file_role: "original", part_size: FileIntegrity.blockSize, status: "pending"),
             ], duplicate: false)
         }
-        avatarService.completionError = UploadHTTPError(status: 409, isOSS: false)
+        avatarService.completionError = UploadHTTPError(status: 409, isCloudPart: false)
         var avatarProgress = [Double]()
         await rejects("avatar must not attach before verification") {
             _ = try await MultipartUploader.uploadAvatar(avatar, key: avatarKey, service: avatarService) { avatarProgress.append($0) }
@@ -162,8 +154,8 @@ import UniformTypeIdentifiers
         let multipart = try resource(multi)
         let resumed = MockUploadService()
         resumed.remoteParts[1] = data.prefix(FileIntegrity.blockSize)
-        // Expired signed URL and transient OSS conflict: get a new signature each time.
-        resumed.putErrors = [UploadHTTPError(status: 403, isOSS: true), UploadHTTPError(status: 409, isOSS: true)]
+        // Expired signed URL and transient COS conflict: get a new signature each time.
+        resumed.putErrors = [UploadHTTPError(status: 403, isCloudPart: true), UploadHTTPError(status: 409, isCloudPart: true)]
         var events: [Set<UploadActivity>] = []
         try await MultipartUploader.upload(multipart, file: multi, service: resumed, activity: { events.append($0) }) { _, _ in }
         expect(events.first == [.checkingParts] && events.last == [.verifyingFile], "resume checks remote parts before verifying the file")
@@ -171,20 +163,6 @@ import UniformTypeIdentifiers
         expect(resumed.signed == [2, 2, 2, 3], "skip existing part and refresh expired signatures")
         expect(resumed.largestBlock == FileIntegrity.blockSize, "bounded multipart memory")
         expect(resumed.remoteParts.sorted { $0.key < $1.key }.reduce(Data()) { $0 + $1.value } == data, "resumed bytes exact")
-        let staged = MockUploadService()
-        let firstPart = RemotePart(number: 1, size: Int64(FileIntegrity.blockSize))
-        staged.knownParts = [firstPart]
-        staged.stagedParts = [firstPart, RemotePart(number: 2, size: Int64(FileIntegrity.blockSize))]
-        var checkpoints: [Int64] = []
-        try await MultipartUploader.upload(multipart, file: multi, service: staged) { bytes, _ in checkpoints.append(bytes) }
-        expect(staged.signed == [3] && checkpoints.first == Int64(2 * FileIntegrity.blockSize),
-               "resume counts a part in both lists once and does not resend the server's staged bytes")
-        let direct = MockUploadService()
-        direct.knownParts = [firstPart]
-        direct.stagedParts = staged.stagedParts
-        try await MultipartUploader.upload(multipart, file: multi, service: direct, route: .oss) { _, _ in }
-        expect(direct.signed == [2, 3] && direct.signedRoutes == [.oss, .oss],
-               "direct video resume skips only parts already received by OSS")
         let parallel = MockUploadService()
         var activeParts = Set<Int>(), peak = 0, confirmed: Int64 = 0, pendingBytes: Int64 = 0
         events.removeAll()
@@ -220,7 +198,7 @@ import UniformTypeIdentifiers
         try await MultipartUploader.upload(resource(multi, partSize: 16 * 1024 * 1024), file: multi, service: configured) { _, _ in }
         expect(configured.signed == [1] && configured.largestBlock == data.count, "honor server 16 MiB part size instead of hardcoding 4 MiB")
         let failed = MockUploadService()
-        failed.completionError = UploadHTTPError(status: 409, isOSS: false)
+        failed.completionError = UploadHTTPError(status: 409, isCloudPart: false)
         var reportedComplete = false
         await rejects("HEAD integrity 409 must not succeed") {
             try await MultipartUploader.upload(heicResource, file: heic, service: failed) { _, complete in reportedComplete = complete }
@@ -268,7 +246,7 @@ import UniformTypeIdentifiers
         expect(retries == 3 && delays == [1_000_000_000, 2_000_000_000], "three attempts exponential backoff")
         retries = 0
         await rejects("authentication failure never retried") {
-            let _: Int = try await MultipartUploader.retry(sleep: { _ in }) { retries += 1; throw UploadHTTPError(status: 401, isOSS: false) }
+            let _: Int = try await MultipartUploader.retry(sleep: { _ in }) { retries += 1; throw UploadHTTPError(status: 401, isCloudPart: false) }
         }
         expect(retries == 1, "unauthorized failure is immediate")
 
@@ -352,13 +330,13 @@ import UniformTypeIdentifiers
             expect(original.size == 1_073_741_824, "1 GiB streaming fingerprint")
             // Independently checked with Python hashlib and oss2.utils.Crc64 on 256 zero blocks.
             expect(original.sha256 == "49bc20df15e412a64472421e13fe86ff1c5165e18b2afccf160d4dc19fe68a14", "1 GiB independent SHA reference")
-            expect(original.crc64 == "3534425600523290380", "1 GiB independent OSS CRC reference")
+            expect(original.crc64 == "3534425600523290380", "1 GiB independent CRC64/XZ reference")
             let service = MockUploadService()
             service.discardBytes = true
             try await MultipartUploader.upload(original, file: large, service: service) { _, _ in }
             expect(service.putCount == 256 && service.largestBlock == FileIntegrity.blockSize && service.expectedSize == original.size, "1 GiB upload uses 256 bounded parts")
             print("1 GiB SHA256=\(original.sha256) CRC64=\(original.crc64)")
         }
-        print("Passed \(assertions) native upload assertions (synthetic files / mock service; no OSS connection).")
+        print("Passed \(assertions) native upload assertions (synthetic files / mock service; no COS connection).")
     }
 }

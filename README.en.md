@@ -39,7 +39,7 @@ These screenshots show the running iOS simulator app and web interface with fict
 
 - **Browse and organize.** Group photos, videos, Live Photos, and journals by day, collapse months, and jump with the date rail. Mix folders and media within a day, move several items together, and reorder them. The iOS photo map groups geotagged media and lets you browse everything captured at a location. [iOS photo map](docs/en/storage-and-metadata.md#ios-photo-map)
 - **Record growth.** Create individual profiles for children, other family members, and pets. Link a memory to several profiles and browse their timelines. Children's profiles support ages at capture and growth milestones. Birthdays are optional. [People and pets](docs/en/pets.md)
-- **Keep originals.** Batch-import originals from the iPhone photo library. A Live Photo's still image and paired MOV upload together as one item. The queue supports pausing, retrying, and continuing transfers in the background. Originals are stored in private OSS or COS, with thumbnails or compressed previews for browsing. [iOS uploads and background transfers](ios/README.md)
+- **Keep originals.** Batch-import originals from the iPhone photo library. A Live Photo's still image and paired MOV upload together as one item. The queue supports pausing, retrying, and continuing transfers in the background. Originals are stored in private Tencent Cloud COS, with thumbnails or compressed previews for browsing. [iOS uploads and background transfers](ios/README.md)
 - **Share for a limited time.** Create a read-only link scoped to profiles, archive dates, or specific media. Links last from one hour to seven days and can be revoked early. Changes to content sharing permissions apply to existing links. The iOS app marks media with sharing disabled. [Share scope and permissions](docs/en/sharing.md)
 - **Manage family access.** Each deployment serves one family. Administrators create accounts and set member or read-only access. The server checks editing permissions and records changes. Deleted media and journals can be restored from the trash.
 
@@ -51,7 +51,7 @@ Smart search is off by default. Enabling it requires an OpenAI API key and month
 
 ## Quick start
 
-Local development requires Python 3.12, Node.js 22.12+, and MySQL 5.7.8+. Uploads and previews require private object storage. You can schedule new uploads to use Tencent Cloud COS from a specified time. [Create the MySQL database](docs/en/deployment.md#2-create-application-databases-in-mysql) · [Configure OSS and COS](docs/en/storage-and-metadata.md#alibaba-cloud-oss-and-tencent-cloud-cos)
+Local development requires Python 3.12, Node.js 22.12+, and MySQL 5.7.8+. Uploads and previews require private Tencent Cloud COS in the same region as the API server. [Create the MySQL database](docs/en/deployment.md#2-create-application-databases-in-mysql) · [Configure OSS and COS](docs/en/storage-and-metadata.md#tencent-cloud-cos)
 
 1. Install dependencies and prepare the test configuration.
 

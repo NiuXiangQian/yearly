@@ -2,15 +2,13 @@
 
 [简体中文](../storage-and-metadata.md) | **English** · [Home](../../README.en.md)
 
-## Alibaba Cloud OSS and Tencent Cloud COS
+## Tencent Cloud COS
 
-In `.env.test` or `.env.production`, configure `COS_REGION`, `COS_BUCKET` (including the APPID suffix), `COS_SECRET_ID`, and `COS_SECRET_KEY`. Set `COS_START_AT` to a timestamp with an explicit offset, such as `2027-01-01T00:00:00+08:00`. New upload tasks created at or after that time use COS. Leaving the date empty sends new tasks to OSS. Existing files and in-progress tasks use their original locations. All resources in a Live Photo share one bucket.
+Deploy the API and media workers in the same Tencent Cloud region as the private COS bucket. Set `COS_REGION`, `COS_BUCKET` (including the APPID suffix), `COS_SECRET_ID`, and `COS_SECRET_KEY` in the environment file.
 
-Use a private bucket with object and multipart permissions scoped to `cos/`. For large backup restores the SDK also lists multipart uploads in the bucket. Configure the web origin in COS CORS, and add the signing domain to `img-src`, `media-src`, and `connect-src` in the site's CSP. Set `COS_CUSTOM_DOMAIN` to a bound HTTPS domain if browser previews are restricted on the default domain. [Tencent upload permissions](https://cloud.tencent.com/document/product/436/65820) · [COS signing domains](https://cloud.tencent.com/document/faq/436/106517)
+Clients PUT parts directly to the public COS signing domain. Set `COS_CUSTOM_DOMAIN` to use an HTTPS domain bound to COS. The API, preview workers, search, and backups use `<BucketName-APPID>.cos-internal.<Region>.tencentcos.cn`. Clients use same-origin links for previews and original downloads. Verify access to the private hostname from the CVM. [COS private endpoints](https://cloud.tencent.com/document/product/436/67768)
 
-Install the updated backend requirements and restart the API and preview worker. COS photos are verified and resized by the worker. It also produces compressed video and poster images. Keep both bucket configurations available while they hold files. `OSS_ARCHIVE_ORIGINALS` controls Alibaba OSS archival tagging.
-
-When the backend and COS bucket are in the same Tencent Cloud region, the default bucket hostname can resolve to a private address. Set `COS_USE_INTERNAL_ENDPOINT=true` to use the dedicated private hostname for server-side uploads, preview fetches, and backups. Direct client uploads and downloads use the public signing domain, including `COS_CUSTOM_DOMAIN` if set. [Private access from CVM](https://intl.cloud.tencent.com/document/product/213/43475) · [COS private endpoints](https://cloud.tencent.com/document/product/436/67768)
+When changing an existing site, preserve the recorded object keys and bytes, including `x-cos-meta-sha256` for originals. Copied previews are available independently. An original becomes available once its key exists in COS. Run `verify-cos` to check size, CRC64, and SHA-256 metadata.
 
 ## People and pet relationships
 
@@ -18,21 +16,17 @@ Profiles support all people and pets, who can share the same media or journal. T
 
 ## Data flow and integrity
 
-The browser reads source metadata, calculates SHA-256 and CRC64/XZ, and sends signed parts through the server to the selected bucket. The API queries the stored parts, completes the upload, and verifies the object size and CRC64 with HEAD. Media is published after all resources are complete.
+Clients calculate SHA-256 and CRC64/XZ and PUT signed parts directly to COS. The API completes the upload and verifies the size and CRC64 over the private endpoint. Media appears after all resources are complete. New originals use `originals/YYYY/MM/UUID.ext`, uploaded previews use `previews/YYYY/MM/UUID.ext`, and avatars use `avatars/`. COS completion forbids overwriting. A full backup rehashes the original bytes. [COS CRC64](https://intl.cloud.tencent.com/document/product/436/44906)
 
-Originals use `originals/YYYY/MM/UUID.ext`. Uploaded preview files use `previews/YYYY/MM/UUID.ext`. COS keys start with `cos/`. Completion requests use the provider's overwrite protection header. Part ETags identify uploaded parts. The server compares the whole-file CRC64 to `x-oss-hash-crc64ecma` or `x-cos-hash-crc64ecma`. SHA-256 is recorded in the database and object metadata. The CLI backup independently hashes every byte. [COS CRC64 checks](https://intl.cloud.tencent.com/document/product/436/44906)
+Clients resume using the parts confirmed by COS. Signatures last 15 minutes and tasks last seven days. The iOS background URLSession continues to send locally stored parts.
 
-Uploads preserve EXIF and original bytes. Lists, avatars, and journal covers use WebP at a maximum dimension of 480px. Details use WebP at up to 1600px. Video lists load only poster images. OSS image processing is available while persistent previews are being generated. Private preview signatures last 300 seconds. `/media/{mid}/files/{fid}/url` defaults to `purpose=preview`. Request `purpose=original` or `download=true` to access an original. The trash uses `status=deleted` to request previews for deleted media visible to the signed-in account.
-
-On iOS, standalone videos upload straight to the assigned bucket (`via=oss`) and resume from the parts confirmed by that bucket. Photos and Live Photos use `via=server`, including the paired video in a Live Photo. The main app can upload three media items at once, with up to two concurrent parts per item on the server route. The server returns a signed `PUT /api/upload-parts/{tid}/{number}` URL. When the app requests a staging receipt, the server saves the part and the background relay forwards it to the assigned bucket. Resuming skips parts already staged or confirmed by cloud storage. Account → Preview Settings controls the preview source, which defaults to the server. The server streams the preview while writing it to disk, then serves later requests from the cache. Signed previews support `HEAD` and single HTTP byte ranges. Originals download from their assigned buckets.
+Lists, avatars, and journal covers use WebP thumbnails up to 480px. Details use WebP up to 1600px, and video lists use posters. The API streams and caches previews from the private COS endpoint. It streams originals from the same endpoint. `/media/{mid}/files/{fid}/url` returns a same-origin URL valid for five minutes. Use `purpose=original` to open an original or `download=true` to download it. Links support `HEAD` and single HTTP byte ranges. Trash previews use `status=deleted` and require visibility.
 
 The separate `generate-previews` worker produces H.264 / AAC MP4 files with a long side no larger than 1280px, a short side no larger than 720px, up to 30fps, CRF 28, a 2.2 Mbps bitrate cap, and faststart. HLG / PQ inputs are tone-mapped to SDR using FFmpeg. SHA-256 deduplication lets unique videos share `previews/video-v1/{sha256}.mp4`; normal generation reads each unique original once. After generation, playback reads only the preview. The worker downloads to a temporary directory, checks size and actual SHA-256, transcodes, uploads, and removes temporary files. Cache state is stored in MySQL `video_preview`. These generated copies are excluded from original-file manifests and backups and can be regenerated. A MySQL named lock allows only one generator per database. Processing tasks interrupted by a crash are retried at the next startup; failed tasks require `generate-previews --retry-failed`. The worker automatically discovers both historical and newly completed uploads.
 
 Images support button, wheel, and pinch zoom, plus panning when enlarged. The video player provides seeking, volume, playback speed, and fullscreen; it loads video data only after play is requested. Live Photos use the same compressed-video workflow when “播放 LIVE” (Play LIVE) is selected. The original-file button displays the file size. HEIC originals use `heic-to` compatibility decoding only when explicitly opened. Keep `worker-src 'self' blob:` in the production CSP. Unsupported previews show a message instead of automatically downloading originals. Original-video playback still depends on browser codec support; download the original to open it in a system player if needed.
 
-OSS image processing and frame capture may incur processing fees. Video preview generation also incurs an initial original download, extra object storage, and CPU cost. Savings come from repeated browsing and playback afterward. Place the worker in the same OSS region where practical and verify savings against actual bills.
-
-The browser uploads each file's parts sequentially, automatically retrying a failed part three times with fresh signatures. Tasks last seven days, upload signatures 15 minutes, and download URLs five minutes. After reopening the page, use “接着珍藏” (Resume upload) to select the original again. Its SHA-256 and size must match. Resume reads the uploaded part list from OSS and skips those parts. Browsers cannot guarantee permanent background execution; keep large uploads in the foreground. Live Photo resources resume separately, and the media appears once the final resource completes.
+To resume a browser task, select the original with the same size and SHA-256. Live Photo resources resume separately, and the media appears after the last resource completes.
 
 Integrity errors return 409 and prevent publication. If an assembled object differs from the declaration, retain its record for investigation and create a new upload task. Daily cleanup aborts expired multipart uploads but retains completed objects for recovery and investigation. It does not automatically delete physical originals.
 
@@ -42,35 +36,11 @@ Upload creation and media editing accept `link_share_allowed` and `share_allowed
 
 iOS submits restrictive choices to `POST /api/uploads/with-permissions` and uses the usual endpoints for parts and completion. Retries reuse the original permissions. A duplicate with different explicit permissions returns 409 and preserves the existing record. Apply migration `0032_link_sharing` before updating the API.
 
-## Bucket and RAM configuration
+## Bucket permissions and browser CORS
 
-1. Make the bucket private, disable public read/write, and enable Block Public Access.
-2. Enable versioning. The application has no deletion permission; cleanup only aborts multipart uploads. Use versioning together with offline backups.
-3. Use `deploy/oss-ram-policy.json` as a dedicated RAM-user policy template. Replace its bucket placeholder and grant GetObject / PutObject / AbortMultipartUpload / ListParts only on the originals / previews prefixes. Backup tools can use the same scope.
-4. Set `OSS_REGION` to a region identifier such as `cn-hangzhou`, with an endpoint such as `https://oss-cn-hangzhou.aliyuncs.com`. Signing uses the official SDK's AuthV4. Permanent keys are never sent to the browser.
-5. Use `deploy/oss-cors.xml` as the browser CORS template. Set AllowedOrigin to the exact family-site origin; allow PUT / GET / HEAD and signature/content headers; expose ETag and CRC64. Add `http://127.0.0.1:5173` separately for development and remove development origins in production.
-6. Signed object keys are derived from database file IDs. The API cannot sign arbitrary object keys, and only the upload task creator can obtain upload authorizations.
-
-Do not disable SDK CRC checks or make a bucket public to solve CORS errors. Use OSS request IDs to debug CORS and signatures. Do not paste complete signed URLs into logs or public issues.
-
-When moving from local development to a server, add the browser's actual origin to the bucket CORS rules. Changing application `ALLOWED_ORIGIN` or Nginx CSP does not update OSS. With only the development origin allowed, file selection and task creation can succeed while direct uploads fail with an OSS network error. HTTP, HTTPS, and different ports are separate origins.
-
-Use this non-writing preflight check with your site, bucket, and region. A successful response must allow the requested Origin, PUT, and Content-Type. Follow it with a real browser upload of synthetic files and an integrity check.
-
-```bash
-curl -i -X OPTIONS 'https://your-private-bucket.oss-cn-hangzhou.aliyuncs.com/verification/cors-probe' \
-  -H 'Origin: https://yearly.example.com' \
-  -H 'Access-Control-Request-Method: PUT' \
-  -H 'Access-Control-Request-Headers: content-type'
-```
-
-## Mainland China endpoints and custom domains
-
-New mainland China OSS accounts may be subject to default public-domain access, preview, or traffic-entry restrictions. Check the account console and current official OSS guidance; a bucket endpoint alone may not be sufficient.
-
-One deployment option is an ICP-filed domain such as `media.example.com`. Bind it in the OSS console, configure CNAME and HTTPS as instructed, and set `OSS_CUSTOM_DOMAIN=https://media.example.com`. The SDK uses `is_cname=True` while retaining the correct `OSS_REGION` for V4 signing. Match frontend CSP and CORS to the site and OSS domains. Point the media domain directly to OSS so multi-gigabyte media traffic does not pass through the application's Nginx.
-
-The signed hostname must exactly match the hostname used for the upload request. Do not replace the Host after generating a V4 URL. An HTTPS page must not use an HTTP OSS endpoint. Use the custom-domain setup appropriate to the region and verify download / preview responses for the account. Format preview support does not change upload size or integrity checks.
+- Use a private bucket. Scope the application's object and multipart permissions to `originals/`, `previews/`, and `avatars/`. Add restore permission if originals are archived.
+- Use [the CORS template](../../deploy/cos-cors.xml) to allow PUT with Content-Type from the site's exact browser origin. Add the upload signing domain to Nginx CSP's `connect-src`. Media reads stay on the site origin. [COS CORS](https://cloud.tencent.com/document/product/436/13318)
+- Verify the browser's PUT destination and integrity check, then verify same-origin previews and original downloads.
 
 ## Photo metadata parsing
 
@@ -134,13 +104,13 @@ Use the Upload tab in the native SwiftUI app (native login, timeline, profile fi
 
 Confirm filenames, sizes, original capture dates, people/pets, batch name and optional archive date before upload. The native queue persists resource/task identities, pauses in background, and resumes from authoritative server parts. It does not guarantee continued execution after force-quit. Photos metadata is kept separate from PhotoKit auxiliary values and archive dates.
 
-The client reuses the existing upload, signing, completion, verification and deduplication API. An optional UUID `Idempotency-Key` uses receipts in existing media metadata to recover lost create responses without duplicating media. The client checks the existing upload-list endpoint's capability header before creating tasks; update the backend first. No database migration or OSS naming change is required. Hashing uses 4 MiB blocks; upload uses the task's returned part size (current backend defaults to 16 MiB, despite the historical 4 MiB description).
+The client reuses the existing upload, signing, completion, verification and deduplication API. An optional UUID `Idempotency-Key` uses receipts in existing media metadata to recover lost create responses without duplicating media. The client checks the existing upload-list endpoint's capability header before creating tasks; update the backend first. No database migration is required. Hashing uses 4 MiB blocks; upload uses the task's returned part size (current backend defaults to 16 MiB, despite the historical 4 MiB description).
 
 See the [Chinese iOS guide](../../ios/README.md) for architecture, tests, free Apple Personal Team installation and 7-day re-signing. See the guide and delivery report for actual build/install results; real iCloud and private-library acceptance still requires device testing. Automated checks use synthetic files and mocks only.
 
 ## Duplicate imports and child associations
 
-Upload creation matches completed, non-recycled media by media type, original-file roles, SHA-256, and byte size. Renaming an identical original still reuses the existing record; Live Photos compare both static and motion originals. A match returns `duplicate=true`, an empty task list, and a message. The frontend shows “已存在” (Already exists), skips OSS upload, preserves the existing timeline date and manual order, and merges the newly selected children into existing associations. An accompanying compatible preview is not saved again when originals already exist; the response explains this. Files with identical names but different contents remain separate. Recycled records are not automatically restored and do not replace a new upload result.
+Upload creation matches completed, non-recycled media by media type, original-file roles, SHA-256, and byte size. Renaming an identical original still reuses the existing record; Live Photos compare both static and motion originals. A match returns `duplicate=true`, an empty task list, and a message. The frontend shows “已存在” (Already exists), skips COS upload, preserves the existing timeline date and manual order, and merges the newly selected children into existing associations. An accompanying compatible preview is not saved again when originals already exist; the response explains this. Files with identical names but different contents remain separate. Recycled records are not automatically restored and do not replace a new upload result.
 
 On first use, the upload page selects the child automatically if there is only one. An explicit empty “家庭时光” (Family time) selection is preserved. Child selection immediately applies to selected files whose upload tasks have not yet been created; each row shows its actual associations. Individual files can still have their associations changed in the detail view.
 
@@ -160,7 +130,7 @@ Deleting a folder removes only its classification. Its media, including recycled
 
 Child profiles can upload JPG, PNG, WebP, or HEIC / HEIF images up to 20 MB. The selection is previewed locally and uploaded when saving the profile. The browser center-crops a square and compresses it to a JPEG no larger than 512×512, without original EXIF / GPS. Independent avatars retain only the compressed copy. Preserve the original family image through the normal media upload flow.
 
-Avatars use private OSS, multipart integrity checks, and short-lived signed reads, isolated from regular media by `purpose=avatar`. They do not appear in media lists, calendar / age timelines, or memory counts. Objects are stored under `avatars/`, count toward actual storage, and are included in full backup / restore. An existing photo can also be used as an avatar. Replacing or clearing an avatar changes the profile reference without deleting family originals.
+Avatars use private COS, multipart integrity checks, and short-lived signed reads, isolated from regular media by `purpose=avatar`. They do not appear in media lists, calendar / age timelines, or memory counts. Objects are stored under `avatars/`, count toward actual storage, and are included in full backup / restore. An existing photo can also be used as an avatar. Replacing or clearing an avatar changes the profile reference without deleting family originals.
 
 ## Drag-and-drop organization and default ordering
 

@@ -37,8 +37,4 @@ check(AppConfiguration.httpsURL("https://example.com/legal/privacy") != nil, "Po
 for value in ["", "$(YEARLY_PRIVACY_URL)", "http://example.com", "https://user@host.test", "javascript:alert(1)"] {
     check(AppConfiguration.httpsURL(value) == nil, "Reject invalid release link")
 }
-check(SiteOrigin.isAttachmentURL(URL(string: "https://bucket.example.com/photo?response-content-disposition=attachment%3B%20filename%3Dphoto.heic")!), "Recognize OSS attachment")
-for value in ["https://example.com/page", "https://example.com/?response-content-disposition=inline", "http://example.com/?response-content-disposition=attachment"] {
-    check(!SiteOrigin.isAttachmentURL(URL(string: value)!), "Do not download ordinary or insecure links")
-}
-print("Passed \(checks) iOS origin/configuration/download policy checks.")
+print("Passed \(checks) iOS origin and configuration checks.")

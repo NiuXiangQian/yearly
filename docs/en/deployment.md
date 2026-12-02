@@ -57,13 +57,11 @@ export PYTHONPATH="$PWD/backend"
 
 Alternatively, import `deploy/schema-mysql57.sql` manually and then run `alembic -c backend/alembic.ini stamp 0013`. Then run `./scripts/manage.sh production migrate` to apply subsequent migrations. Choose one initialization method. For an existing database, run the migration command before starting the new backend. Account ownership and change history are introduced in `0013`. Administrators manage legacy folders and profiles without a known creator. Change history starts after the upgrade. Tables use InnoDB / utf8mb4, BIGINT IDs, DATETIME(3) timestamps, DECIMAL coordinates, and JSON metadata. The models do not rely on MySQL 8-only SQL.
 
-## 3. Configure private object storage
+## 3. Configure Tencent Cloud COS
 
-Follow [storage and metadata](storage-and-metadata.md) to create or choose a private bucket and configure the region required for V4 signing, CORS, RAM permissions, and an HTTPS domain. Use a dedicated RAM user's credentials in production, never the main account's access keys. Store them only in the server's `.env.production`.
+Use the [storage guide](storage-and-metadata.md#tencent-cloud-cos) to configure a private COS bucket, browser CORS, and the upload signing domain. Store credentials in the server environment file. Deploy the API and media workers in the bucket's Tencent Cloud region.
 
-To add Tencent Cloud COS, configure its bucket and cutover time. Update the Nginx CSP and the bucket's CORS, install the updated dependencies, and restart the API and preview worker. [OSS and COS configuration](storage-and-metadata.md#alibaba-cloud-oss-and-tencent-cloud-cos)
-
-New originals use Standard storage. Keep `OSS_ARCHIVE_ORIGINALS=false` and disable the `yearly-originals-deep-archive-v1` lifecycle rule in the OSS bucket. Restart the preview worker after changing its configuration so it stops tagging originals for archival. The worker continues to generate photo and video previews.
+Install `backend/requirements.txt` and restart the API, preview, and search services. New originals use Standard storage. The preview worker generates WebP and MP4 derivatives. Retry failed previews with `generate-previews --retry-failed`. Preserve the recorded object keys when migrating an existing site.
 
 ## 4. Build the frontend
 
@@ -75,7 +73,7 @@ npm run build
 cd ..
 ```
 
-The frontend uses same-origin `/api`. It does not need database passwords or permanent OSS keys. For updates, build in a temporary release directory and switch releases atomically so users do not receive an incomplete `dist` directory.
+The frontend uses same-origin `/api`. It does not need database passwords or permanent COS keys. For updates, build in a temporary release directory and switch releases atomically so users do not receive an incomplete `dist` directory.
 
 ## 5. Start systemd services
 
@@ -108,7 +106,7 @@ journalctl -u yearly-previews.service
 
 iOS server transfers use `MEDIA_TRANSFER_DIRECTORY`. The systemd units share `/var/lib/yearly-media`. For Docker, mount the same persistent read/write volume into the API, preview worker, and cleanup job. Set `MEDIA_TRANSFER_DIRECTORY` to the mount path inside the containers. `PREVIEW_CACHE_MAX_BYTES` defaults to 8 GiB. The cache evicts the least recently accessed preview copies to make room. Keep the dedicated `/api/upload-parts/` route with its 64 MiB body limit. Metadata endpoints keep the 2 MiB limit.
 
-Merge `deploy/nginx.conf` into the existing Nginx `http {}` context. Replace the site domain, certificates, static root, and OSS / custom domains in the CSP. `log_format` and `limit_req_zone` belong at the `http` level, not inside a `server` block.
+Merge `deploy/nginx.conf` into the existing Nginx `http {}` context. Replace the site domain, certificates, static root, and COS / custom domains in the CSP. `log_format` and `limit_req_zone` belong at the `http` level, not inside a `server` block.
 
 ```bash
 sudo nginx -t
@@ -121,7 +119,7 @@ Issue and renew certificates using your existing ACME workflow. Enable HTTPS bef
 ## 7. Release acceptance checks
 
 1. Log in and confirm the cookie has HttpOnly, Secure, and SameSite=Strict attributes.
-2. Create two children with different birthdays and upload a shared photo. In the network panel, PUT requests should target OSS; the API should not receive file binaries.
+2. Create two children with different birthdays and upload a shared photo. In the network panel, PUT requests should target COS; the API should not receive file binaries.
 3. Check counts in each child's timeline and the combined timeline. Download the original and compare its SHA-256.
 4. Interrupt a large multipart video upload. After refreshing, reselect the same original to resume; uploaded parts should be skipped.
 5. Check local HEIC / MOV compatibility, paired Live Photo files, GPS, and capture times using originals from real devices.
@@ -129,8 +127,8 @@ Issue and renew certificates using your existing ACME workflow. Enable HTTPS bef
 
 ## Operations
 
-- Use `journalctl -u yearly.service` for service logs without access parameters. SQL parameters are hidden, OSS SDK logging is set to WARNING, and error responses do not expose raw signed URLs from the SDK.
-- `yearly-cleanup.timer` cleans expired authorizations, incomplete multipart uploads, and authentication records daily. Original objects are retained. Configure OSS lifecycle cleanup for incomplete multipart uploads, but do not set originals to expire automatically.
+- Use `journalctl -u yearly.service` for service logs without access parameters. SQL parameters are hidden, COS SDK logging is set to WARNING, and error responses do not expose raw signed URLs from the SDK.
+- `yearly-cleanup.timer` cleans expired authorizations, incomplete multipart uploads, and authentication records daily. Original objects are retained. Configure COS lifecycle cleanup for incomplete multipart uploads, but do not set originals to expire automatically.
 - Run backups and restores in a maintenance window. Stop writes before taking a complete snapshot. Exports contain family information: use directory permissions 700 and file permissions 600, and keep encrypted off-site copies.
 - Changing `SESSION_SECRET` invalidates all sessions. Changing a password invalidates all sessions for that account.
-- Before the first real deployment, run `scripts/test.sh` against the separate test environment and verify Nginx / MySQL / OSS settings for your installation. Local development verification is not proof of a production release.
+- Before the first real deployment, run `scripts/test.sh` against the separate test environment and verify Nginx / MySQL / COS settings for your installation. Local development verification is not proof of a production release.

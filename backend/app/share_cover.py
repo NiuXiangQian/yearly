@@ -1,7 +1,6 @@
 from io import BytesIO
 from math import ceil, sqrt
 
-from fastapi import HTTPException
 from PIL import Image, ImageColor, ImageDraw, ImageOps
 from sqlalchemy import and_, or_, select
 
@@ -37,30 +36,31 @@ def public_avatar_visibility():
 def group_cover(db, storage, profiles, *, show_placeholders=False):
     avatar_ids = {p.avatar_media_id for p in profiles if p.avatar_media_id is not None}
     rows = db.execute(
-        select(MediaFile, DisplayPreview)
+        select(MediaFile.media_id, DisplayPreview.thumbnail_key)
         .join(Media, Media.id == MediaFile.media_id)
-        .outerjoin(DisplayPreview, DisplayPreview.sha256 == MediaFile.sha256)
+        .join(DisplayPreview, DisplayPreview.sha256 == MediaFile.sha256)
         .where(
             Media.id.in_(avatar_ids),
             public_avatar_visibility(),
             MediaFile.file_role == "original",
             MediaFile.upload_status == "complete",
+            DisplayPreview.status == "ready",
         )
     )
-    files = {file.media_id: (file, preview) for file, preview in rows}
+    files = dict(rows.all())
     images = []
     for profile in profiles:
-        source = files.get(profile.avatar_media_id)
-        if source is not None:
+        thumbnail = files.get(profile.avatar_media_id)
+        if thumbnail:
             try:
-                data = storage.read_thumbnail(*source)
+                data = storage.read_thumbnail(thumbnail)
                 with Image.open(BytesIO(data)) as image:
                     if image.width * image.height <= 1024 * 1024:
                         portrait = ImageOps.exif_transpose(image).convert("RGBA")
                         portrait.thumbnail((360, 360), Image.Resampling.LANCZOS)
                         images.append(portrait)
                         continue
-            except (HTTPException, *STORAGE_ERRORS, OSError, Image.DecompressionBombError):
+            except (*STORAGE_ERRORS, OSError, Image.DecompressionBombError):
                 pass
         if show_placeholders:
             images.append(profile_placeholder(profile.theme_color))

@@ -1,7 +1,6 @@
 import hashlib
 import logging
 import os
-import re
 import shutil
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -14,10 +13,9 @@ from fastapi import HTTPException, Response
 from fastapi.responses import StreamingResponse
 
 from .config import settings
-from .media_transfer import DISK_RESERVE
+from .media_transfer import CHUNK, DISK_RESERVE, parse_range
 
 log = logging.getLogger(__name__)
-CHUNK = 256 * 1024
 
 
 @dataclass
@@ -69,9 +67,9 @@ class PreviewCache:
         if excess > 0:
             raise OSError("Preview cache has insufficient space")
 
-    def _fill(self, target, download, storage, key, process):
+    def _fill(self, target, download, storage, key):
         try:
-            size, upstream = storage.open_object(key, process)
+            size, upstream = storage.open_object(key)
             try:
                 with self.changed:
                     self._make_room(download, size or CHUNK)
@@ -110,9 +108,9 @@ class PreviewCache:
                 self.downloads.pop(target)
                 self.changed.notify_all()
 
-    def response(self, storage, key, process, mime, byte_range, head):
+    def response(self, storage, key, mime, byte_range, head):
         name = hashlib.sha256(
-            f"{storage.bucket_name}\0{key}\0{process}".encode()
+            f"{storage.bucket_name}\0{key}".encode()
         ).hexdigest()
         target = self.directory / f"{name}.preview"
         with self.changed:
@@ -133,7 +131,7 @@ class PreviewCache:
                         download = Download(Path(temporary.name))
                     self.downloads[target] = download
                     self.workers.submit(
-                        self._fill, target, download, storage, key, process
+                        self._fill, target, download, storage, key
                     )
                 self.changed.wait_for(
                     lambda: download.size is not None
@@ -197,18 +195,6 @@ class PreviewCache:
                     return
                 position += len(chunk)
                 yield chunk
-
-
-def parse_range(value, total):
-    match = re.fullmatch(r"bytes=([0-9]{0,20})-([0-9]{0,20})", value)
-    if not match or total <= 0:
-        return None
-    first, last = match.groups()
-    if not first:
-        return (max(0, total - int(last)), total) if last and int(last) else None
-    start = int(first)
-    end = min(total, int(last) + 1) if last else total
-    return (start, end) if start < end else None
 
 
 @lru_cache

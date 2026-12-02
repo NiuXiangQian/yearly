@@ -145,7 +145,7 @@ final class UploadRedirectPolicy: NSObject, URLSessionTaskDelegate {
         guard let cookie = cookies.first(where: {
             $0.name == "yearly_session" && $0.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased() == site.url.host?.lowercased()
             && $0.path == site.basePath && $0.isSecure && ($0.expiresDate == nil || $0.expiresDate! > Date())
-        }) else { throw UploadHTTPError(status: 401, isOSS: false) }
+        }) else { throw UploadHTTPError(status: 401, isCloudPart: false) }
         return HTTPCookie.requestHeaderFields(with: [cookie])["Cookie"] ?? ""
     }
 
@@ -170,7 +170,7 @@ final class UploadRedirectPolicy: NSObject, URLSessionTaskDelegate {
             let status = failure?.statusCode ?? 0
             if status == 401 { unauthorized?(cookie) }
             let retryAfter = failure?.value(forHTTPHeaderField: "Retry-After").flatMap(Int.init).map(Double.init)
-            throw UploadHTTPError(status: status, isOSS: false, detail: nativeResponseDetail(data), retryAfter: retryAfter)
+            throw UploadHTTPError(status: status, isCloudPart: false, detail: nativeResponseDetail(data), retryAfter: retryAfter)
         }
         return data
     }
@@ -178,7 +178,7 @@ final class UploadRedirectPolicy: NSObject, URLSessionTaskDelegate {
     private func authenticate(cookie: String) async throws -> UploadAccount {
         let account = try JSONDecoder().decode(UploadAccount.self, from: await send("/auth/me", cookie: cookie))
         guard ["admin", "member"].contains(account.role), ownerID == nil || account.id == ownerID else {
-            throw UploadHTTPError(status: 403, isOSS: false)
+            throw UploadHTTPError(status: 403, isCloudPart: false)
         }
         return account
     }
@@ -200,31 +200,22 @@ final class UploadRedirectPolicy: NSObject, URLSessionTaskDelegate {
             throw UploadFailure(message: "当前站点尚不支持上传权限。站点更新后可重试，原件和权限设置已保留。")
         }
     }
-    func status(_ task: RemoteUpload, route: MediaTransferRoute) async throws -> RemoteStatus {
-        let receipt = route == .server && backgroundTransport != nil ? "?include_staged=true" : ""
-        return try JSONDecoder().decode(RemoteStatus.self, from: await request("/uploads/\(task.id)\(receipt)"))
+    func status(_ task: RemoteUpload) async throws -> RemoteStatus {
+        try JSONDecoder().decode(RemoteStatus.self, from: await request("/uploads/\(task.id)"))
     }
-    func sign(_ task: RemoteUpload, number: Int, route: MediaTransferRoute) async throws -> URL {
+    func sign(_ task: RemoteUpload, number: Int) async throws -> URL {
         struct Signed: Decodable { let url: String }
-        let path = "/uploads/\(task.id)/sign?number=\(number)&via=\(route.rawValue)"
+        let path = "/uploads/\(task.id)/sign?number=\(number)"
         let signed = try JSONDecoder().decode(Signed.self, from: await request(path, body: Data("{}".utf8)))
-        guard let url = AppConfiguration.httpsURL(signed.url) else { throw UploadFailure(message: "服务端返回了不安全的上传地址。") }
-        if route == .server && !isServerPart(url) { throw UploadFailure(message: "家庭站点未返回服务器上传地址。") }
-        if route == .oss && isServerPart(url) { throw UploadFailure(message: "家庭站点未返回云存储直传地址。") }
+        guard let url = AppConfiguration.httpsURL(signed.url), !site.contains(url) else {
+            throw UploadFailure(message: "家庭站点未返回有效的云存储直传地址。")
+        }
         return url
-    }
-    private func isServerPart(_ url: URL) -> Bool {
-        site.contains(url) && url.path.hasPrefix(site.basePath + "api/upload-parts/")
     }
     func put(_ data: Data, to url: URL, progress report: @escaping @MainActor (Int64?) -> Void) async throws {
         guard AppConfiguration.httpsURL(url.absoluteString) != nil else { throw UploadFailure(message: "无效上传地址。") }
-        let viaServer = isServerPart(url)
         var request = URLRequest(url: url)
         request.httpMethod = "PUT"
-        if viaServer {
-            request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-            if backgroundTransport != nil { request.setValue("staged", forHTTPHeaderField: "X-Yearly-Part-Receipt") }
-        }
         // Signed PUTs carry no session credentials.
         let stagedFile = try await backgroundTransport?.stage(data)
         var handedOff: BackgroundUploadTransport.Transfer?
@@ -289,7 +280,7 @@ final class UploadRedirectPolicy: NSObject, URLSessionTaskDelegate {
                 }
                 guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
                     throw UploadHTTPError(status: (response as? HTTPURLResponse)?.statusCode ?? 0,
-                                          isOSS: !viaServer, isServerPart: viaServer)
+                                          isCloudPart: true)
                 }
                 report(partSize)
                 return
@@ -312,7 +303,7 @@ final class UploadRedirectPolicy: NSObject, URLSessionTaskDelegate {
 // Only signed PUTs use this session. Authenticated API calls retain the ephemeral,
 // no-redirect session above: background sessions always follow redirects on iOS.
 // The daemon owns file-backed transfers while the app is suspended. Continuations are
-// deliberately process-local; after termination the persisted queue reconciles OSS parts.
+// deliberately process-local; after termination the persisted queue reconciles COS parts.
 final class BackgroundUploadTransport: NSObject, URLSessionTaskDelegate {
     static let identifier = "family.yearly.original-parts"
     static let shared = BackgroundUploadTransport()

@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import select
 from app.db import now
 from app.models import Media, TimelineShare, ShareVisit, User, VideoPreview, MediaFile
-from conftest import upload, file_payload
+from conftest import add_display_preview, upload, file_payload
 from test_folders import folder
 
 
@@ -133,7 +133,9 @@ def test_duration_boundaries_and_token_not_exported(context, hours):
 
 
 def test_content_permissions_and_direct_access(context):
-    visible = upload(context)["media_id"]
+    uploaded = upload(context)
+    add_display_preview(context, uploaded)
+    visible = uploaded["media_id"]
     blocked = upload(context)["media_id"]
     outside = upload(context, taken="2024-04-03T12:00:00")["media_id"]
     day_hidden = upload(context, taken="2024-04-01T12:00:00")["media_id"]
@@ -187,7 +189,7 @@ def test_content_permissions_and_direct_access(context):
             )
     assert context.client.get(f'{base}/folders/{f["id"]}').status_code == 404
     assert context.client.get(base + "/days/2024-04-01").json()["items"] == []
-    resource = context.client.get(f"{base}/media/{visible}/url?via=oss").json()
+    resource = context.client.get(f"{base}/media/{visible}/url").json()
     assert preview_ticket(resource["url"])["mime"] == ["image/webp"]
     assert resource["expires_in"] == 60
     assert (
@@ -258,7 +260,9 @@ def test_day_fold_and_mixed_order(context):
 
 
 def test_expiry_revocation_owner_and_ttl(context):
-    mid = upload(context)["media_id"]
+    uploaded = upload(context)
+    add_display_preview(context, uploaded)
+    mid = uploaded["media_id"]
     data = share(context)
     base = public(context, data)
     with context.db() as db:
@@ -548,6 +552,7 @@ def test_public_signing_cannot_cross_share_ranges_or_choose_another_object(
     from unittest.mock import Mock
 
     allowed = upload(context)
+    preview = add_display_preview(context, allowed)
     other = upload(context, taken="2024-04-02T12:00:00")
     one = share(context, start_date="2024-03-31", end_date="2024-03-31")
     two = share(context, start_date="2024-04-02", end_date="2024-04-02")
@@ -569,10 +574,7 @@ def test_public_signing_cannot_cross_share_ranges_or_choose_another_object(
     )
     assert result.status_code == 200
     ticket = preview_ticket(result.json()["url"])
-    with context.db() as db:
-        file = db.get(MediaFile, allowed["tasks"][0]["file_id"])
-        assert ticket["key"] == [file.oss_object_key]
-        assert ticket["process"] == [storage.OSSStorage.image_process(file, "preview")]
+    assert ticket["key"] == [preview.image_key]
     other_base = "/api/public/shares/" + two["token"]
     assert (
         context.client.get(f'{other_base}/media/{allowed["media_id"]}/url').status_code

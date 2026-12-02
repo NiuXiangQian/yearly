@@ -2,12 +2,13 @@ import os
 
 os.environ["APP_ENV"] = "test"
 import hashlib
-from contextlib import closing
+from io import BytesIO
+from pathlib import Path
 from uuid import uuid4
 from datetime import timedelta
 from types import SimpleNamespace
 import pytest
-import oss2
+from crcmod import mkCrcFun
 from sqlalchemy import create_engine, delete, update, inspect
 from sqlalchemy.orm import sessionmaker
 from fastapi.testclient import TestClient
@@ -18,31 +19,46 @@ from app.db import Base, get_db, now
 from app.main import app
 from app.models import User, UserSession, Child
 from app.security import passwords, digest
-from app.storage import OSSStorage, get_storage
+from app.storage import get_storage
+from app.media_transfer import parse_range
 
 
-class FakeStorage(OSSStorage):
+crc64_xz = mkCrcFun(0x142F0E1EBA9EA3693, initCrc=0, rev=True, xorOut=0xFFFFFFFFFFFFFFFF)
+
+
+class FakeStorage:
     def __init__(self):
-        self.bucket = SimpleNamespace(bucket_name="test-oss")
+        self.bucket_name = "test-cos"
         self.uploads = {}
         self.objects = {}
         self.initiations = 0
         self.completions = 0
 
-    @property
-    def bucket_name(self):
-        return getattr(self.bucket, "bucket_name", "test-oss")
-
-    @property
-    def oss(self):
-        return self
-
-    def for_key(self, key):
-        return self
-
     def read_object(self, key):
-        with closing(self.bucket.get_object(key)) as stream:
-            return stream.read()
+        return self.objects[key]
+
+    def open_object(self, key, *, byte_range=None):
+        content = self.objects[key]
+        if byte_range:
+            start, end = parse_range(byte_range, len(content))
+            content = content[start:end]
+        return len(content), BytesIO(content)
+
+    def download_object(self, key, destination):
+        Path(destination).write_bytes(self.objects[key])
+
+    def write_preview(self, key, source, mime_type):
+        self.objects[key] = Path(source).read_bytes()
+
+    def object_size(self, key):
+        return len(self.objects[key])
+
+    def restore_file(self, file, source):
+        assert file.oss_object_key not in self.objects
+        self.objects[file.oss_object_key] = Path(source).read_bytes()
+
+    def abort(self, file, uid):
+        self.uploads.pop(uid, None)
 
     def initiate(self, file):
         self.initiations += 1
@@ -52,9 +68,6 @@ class FakeStorage(OSSStorage):
 
     def sign_part(self, file, uid, number):
         return "https://private.invalid/part"
-
-    def upload_part(self, file, uid, number, source):
-        self.uploads[uid]["parts"][number] = source.read()
 
     def parts(self, file, uid):
         return [
@@ -75,16 +88,11 @@ class FakeStorage(OSSStorage):
         if file.oss_object_key not in self.objects:
             return None
         content = self.objects[file.oss_object_key]
-        crc = oss2.utils.Crc64()
-        crc(content)
         return {
             "size": len(content),
-            "crc64": str(crc.crc),
+            "crc64": str(crc64_xz(content)),
             "sha256": hashlib.sha256(content).hexdigest(),
         }
-
-    def download_url(self, file, attachment=False):
-        return "https://private.invalid/signed-original"
 
     def original_status(self, file):
         return "ready"
@@ -92,16 +100,9 @@ class FakeStorage(OSSStorage):
     def restore_original(self, file):
         return "restoring"
 
-    def sign_get(self, key, expires, *, params=None):
-        self.last_expiry = expires
-        return "https://private.invalid/" + key
+    def read_thumbnail(self, key):
+        return self.objects[key]
 
-    def image_url(self, file, purpose, expires=300):
-        self.last_expiry = expires
-        return "https://private.invalid/" + purpose
-
-    def read_thumbnail(self, file, preview):
-        return self.objects[preview.thumbnail_key if preview and preview.status == "ready" else file.oss_object_key]
 
 @pytest.fixture(scope="session")
 def mysql_engine():
@@ -200,14 +201,12 @@ def context(tmp_path, monkeypatch, mysql_engine):
 def file_payload(
     content=b"unchanged-camera-original", name="camera.jpg", role="original"
 ):
-    crc = oss2.utils.Crc64()
-    crc(content)
     return {
         "original_filename": name,
         "mime_type": "image/jpeg",
         "file_size": len(content),
         "sha256": hashlib.sha256(content).hexdigest(),
-        "crc64": str(crc.crc),
+        "crc64": str(crc64_xz(content)),
         "file_role": role,
     }
 
@@ -248,6 +247,24 @@ def upload(
         response = client.post(f"/api/uploads/{task['id']}/complete", json={})
         assert response.status_code == 200, response.text
     return result
+
+
+def add_display_preview(context, result, data=b"synthetic-preview"):
+    from app.models import DisplayPreview, MediaFile
+
+    with context.db() as db:
+        fid = result["tasks"][0]["file_id"]
+        sha = db.get(MediaFile, fid).sha256
+        preview = DisplayPreview(
+            sha256=sha, status="ready",
+            thumbnail_key=f"previews/{sha}/thumbnail.webp", thumbnail_size=len(data),
+            image_key=f"previews/{sha}/preview.webp", image_size=len(data),
+        )
+        db.add(preview)
+        db.commit()
+    for key in (preview.thumbnail_key, preview.image_key):
+        context.storage.objects[key] = data
+    return preview
 
 
 def child(context, name="哥哥", birthday="2021-01-31"):

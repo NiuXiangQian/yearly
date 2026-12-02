@@ -1,7 +1,7 @@
 import Foundation
 
 // Every request, including the file-backed PUT, is intercepted. No production media,
-// credentials or OSS are used. Held requests let tests expire a lease mid-transfer.
+// credentials or COS are used. Held requests let tests expire a lease mid-transfer.
 private final class BackgroundHTTP: URLProtocol {
     static let lock = NSLock()
     static var hold: String?
@@ -85,7 +85,7 @@ private final class BackgroundHTTP: URLProtocol {
         } else if path.hasSuffix("/sign") {
             let number = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!.queryItems!.first!.value!
             let id = request.url!.pathComponents[4]
-            body = ["url": "https://yearly.invalid/yearly/api/upload-parts/\(id)/\(number)"]
+            body = ["url": "https://cos.invalid/parts/\(id)/\(number)"]
         } else if path.hasSuffix("/complete") {
             let id = request.url!.pathComponents[4]
             let size = Self.tasks[id]!["file_size"] as! Int
@@ -231,7 +231,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         reopenedDraft.batchNameDraft = ""
         precondition(reopenDraft().batchNameDraft == "")
 
-        BackgroundHTTP.reset(hold: "/upload-parts/")
+        BackgroundHTTP.reset(hold: "/parts/")
         let lease = ExecutionLease()
         var updates: [UploadQueue.BackgroundUpdate] = []
         let first = try queue("live", live: true, count: 2, execution: lease, updates: { updates.append($0) })
@@ -262,7 +262,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         let puts = BackgroundHTTP.captured().filter { $0.httpMethod == "PUT" }
         precondition(puts.count > 2)
         for put in puts {
-            precondition(put.value(forHTTPHeaderField: "X-Yearly-Part-Receipt") == "staged")
+            precondition(put.url?.host == "cos.invalid")
             for header in ["Cookie", "Origin", "X-CSRF-Token", "Authorization", "Idempotency-Key"] {
                 precondition(put.value(forHTTPHeaderField: header) == nil)
             }
@@ -336,7 +336,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         precondition(pipelined.items[0].phase == .complete)
         precondition(BackgroundHTTP.captured().filter { $0.url!.path.hasSuffix("/complete") }.count == 1)
 
-        BackgroundHTTP.reset(hold: "/upload-parts/")
+        BackgroundHTTP.reset(hold: "/parts/")
         let foreground = try queue("return-to-foreground")
         foreground.retryInterrupted()
         foreground.enteredBackground()
@@ -351,7 +351,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         try await wait("foreground upload completes") { !foreground.running }
         precondition(foreground.items[0].phase == .complete)
 
-        BackgroundHTTP.reset(hold: "/upload-parts/")
+        BackgroundHTTP.reset(hold: "/parts/")
         let paused = try queue("manual-pause")
         paused.retryInterrupted()
         try await wait("transfer to pause") { BackgroundHTTP.waiting() }
@@ -366,7 +366,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         try await wait("explicit resume completes") { !paused.running }
         precondition(paused.items[0].phase == .complete)
 
-        BackgroundHTTP.reset(hold: "/upload-parts/")
+        BackgroundHTTP.reset(hold: "/parts/")
         let immediate = try queue("immediate-resume")
         immediate.retryInterrupted()
         try await wait("transfer to immediately resume") { BackgroundHTTP.waiting() }
@@ -375,7 +375,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         try await wait("immediate resume settles") { !immediate.running }
         precondition(immediate.items[0].phase == .complete, "pause cleanup must not cancel the new transfer")
 
-        BackgroundHTTP.reset(hold: "/upload-parts/")
+        BackgroundHTTP.reset(hold: "/parts/")
         let cancelled = try queue("cancel")
         cancelled.retryInterrupted()
         try await wait("transfer to cancel") { BackgroundHTTP.waiting() }
@@ -516,7 +516,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         try await wait("bulk retry resumes paused and failed tasks") { !restored.running }
         precondition(restored.items.allSatisfy { $0.phase == .complete })
 
-        BackgroundHTTP.reset(hold: "/upload-parts/")
+        BackgroundHTTP.reset(hold: "/parts/")
         let systemLease = ExecutionLease()
         var notifications: [UploadQueue.BackgroundUpdate] = []
         let continued = try queue("continued-processing", count: 2, execution: systemLease, updates: { notifications.append($0) })
@@ -552,7 +552,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         precondition(done.remainingBytes == 0 && continued.uploadRate == nil)
         precondition(done.completedWork == done.totalWork && continued.expireContinuedExecution(for: continuedIDs) == .complete)
 
-        BackgroundHTTP.reset(hold: "/upload-parts/")
+        BackgroundHTTP.reset(hold: "/parts/")
         let handoffLease = ExecutionLease()
         var handoffUpdates: [UploadQueue.BackgroundUpdate] = []
         let handoff = try queue("continued-expiration", live: true, count: 2, execution: handoffLease,
@@ -623,7 +623,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         let otherPUTs = resumedPUTs.filter { $0.url!.lastPathComponent != "1" }
         precondition(otherPUTs.count == remainingPartCount)
 
-        BackgroundHTTP.reset(hold: "/upload-parts/")
+        BackgroundHTTP.reset(hold: "/parts/")
         let preparations = [UploadPhase.preparing, .selected, .paused].enumerated().map { index, phase in
             UploadItem(assetIdentifier: "library-\(index)", site: site.url.absoluteString, ownerID: 1,
                        name: "original-\(index)", mediaType: "photo", phase: phase)
@@ -712,7 +712,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         pausedUploads.resumePausedUploads()
         try await wait("explicit resume uploads both paused files") { !pausedUploads.running }
         precondition(pausedUploads.items.map(\.phase) == [.ready, .complete, .complete, .failed])
-        let firstPartPath = "/yearly/api/upload-parts/\(firstUploadID.uuidString.lowercased())-original/1"
+        let firstPartPath = "/parts/\(firstUploadID.uuidString.lowercased())-original/1"
         let firstPartPuts = BackgroundHTTP.captured().filter { $0.httpMethod == "PUT" && $0.url?.path == firstPartPath }
         precondition(firstPartPuts.count == 1, "Pausing must preserve server-confirmed parts")
 

@@ -3,12 +3,10 @@
   <CORSRule>
     <AllowedOrigin>https://yearly.example.com</AllowedOrigin>
     <AllowedMethod>PUT</AllowedMethod>
-    <AllowedMethod>GET</AllowedMethod>
-    <AllowedMethod>HEAD</AllowedMethod>
-    <AllowedHeader>*</AllowedHeader>
+    <AllowedHeader>content-type</AllowedHeader>
     <ExposeHeader>ETag</ExposeHeader>
-    <ExposeHeader>x-oss-hash-crc64ecma</ExposeHeader>
-    <ExposeHeader>x-oss-request-id</ExposeHeader>
+    <ExposeHeader>x-cos-hash-crc64ecma</ExposeHeader>
+    <ExposeHeader>x-cos-request-id</ExposeHeader>
     <MaxAgeSeconds>600</MaxAgeSeconds>
   </CORSRule>
 </CORSConfiguration>

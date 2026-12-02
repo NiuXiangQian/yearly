@@ -43,13 +43,6 @@ struct SiteOrigin {
         return path.hasPrefix(basePath) || path == String(basePath.dropLast())
     }
 
-    static func isAttachmentURL(_ url: URL) -> Bool {
-        guard AppConfiguration.httpsURL(url.absoluteString) != nil else { return false }
-        return URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains {
-            $0.name.lowercased() == "response-content-disposition"
-                && ($0.value ?? "").lowercased().hasPrefix("attachment")
-        } == true
-    }
 }
 
 enum AppConfiguration {

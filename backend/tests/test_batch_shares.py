@@ -3,7 +3,7 @@ from io import BytesIO
 from PIL import Image
 
 from app.models import Child, Media
-from conftest import child, upload
+from conftest import add_display_preview, child, upload
 from test_folders import folder
 from test_profile_shares import avatar_profile
 from test_shares import share
@@ -55,7 +55,9 @@ def test_disabling_batch_links_filters_old_shares_and_keeps_family_access(contex
     client = context.client
     name = "家庭回忆"
     profile = child(context)
-    mid = upload(context, batch_name=name)["media_id"]
+    uploaded = upload(context, batch_name=name)
+    add_display_preview(context, uploaded)
+    mid = uploaded["media_id"]
     other = upload(context)["media_id"]
     parent = folder(context)
     assert client.post("/api/folders/move-media", json={"folder_id": parent["id"], "media_ids": [mid]}).status_code == 200

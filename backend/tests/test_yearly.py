@@ -1,6 +1,6 @@
 from sqlalchemy import select, func
 from app.models import Media, MediaFile, MediaChild
-from conftest import child, upload
+from conftest import add_display_preview, child, upload
 from test_people import person
 
 
@@ -153,6 +153,7 @@ def test_trash_previews_respect_visibility_and_keep_media_deleted(context):
     hidden_mid = hidden["media_id"]
     hidden_fid = hidden["tasks"][0]["file_id"]
     resource = f"/api/media/{mid}/files/{fid}/url"
+    add_display_preview(context, result)
 
     assert client.put(f"/api/media/{hidden_mid}", json={"share_allowed": False}).status_code == 200
     assert client.get(resource, params={"status": "deleted"}).status_code == 404
@@ -163,9 +164,9 @@ def test_trash_previews_respect_visibility_and_keep_media_deleted(context):
     client.cookies.set("yearly_session", "viewer")
     client.headers["X-CSRF-Token"] = "csrf-viewer"
     for purpose in ("thumbnail", "preview"):
-        response = client.get(resource, params={"status": "deleted", "purpose": purpose, "via": "oss"})
+        response = client.get(resource, params={"status": "deleted", "purpose": purpose})
         assert response.status_code == 200
-        assert response.json()["url"] == f"https://private.invalid/{purpose}"
+        assert response.json()["url"].startswith("http://testserver/api/cached-preview?")
     for params in ({"purpose": "original"}, {"download": "true"}):
         assert client.get(resource, params={"status": "deleted", **params}).status_code == 404
     assert client.get(

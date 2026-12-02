@@ -3,7 +3,7 @@ import { cacheScope, cacheRevision, cachedImage, saveCachedImage } from "./local
 
 export type MediaResource = {
   url: string | null;
-  status: "ready" | "pending" | "processing" | "failed" | "archived" | "restoring";
+  status: "ready" | "pending" | "processing" | "failed" | "archived" | "restoring" | "unavailable";
   message?: string;
   mime_type?: string;
   file_size?: number;

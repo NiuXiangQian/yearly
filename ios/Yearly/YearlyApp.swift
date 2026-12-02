@@ -359,11 +359,9 @@ struct YearlyRootView: View {
 }
 
 struct NativeAppShell: View {
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @StateObject private var session: NativeSession
     @StateObject private var timeline: NativeTimelineStore
     @Binding var appearance: NativeAppearance
-    @AppStorage(MediaTransferRoute.previewKey) private var previewRoute: MediaTransferRoute = .server
     let queue: UploadQueue
     let editSite: () -> Void
     @State private var tab = 0
@@ -404,45 +402,6 @@ struct NativeAppShell: View {
         .accessibilityLabel("主题")
         .accessibilityValue(appearance.title)
         .accessibilityIdentifier("settings-appearance")
-    }
-
-    private var previewSettings: some View {
-        let title = "预览设置"
-        let symbol = "play.rectangle"
-        let cloud = "从云存储加载"
-        let server = "从服务器加载"
-        let value = previewRoute == .oss ? cloud : server
-        return NavigationLink {
-            Form {
-                Section {
-                    Picker(title, selection: $previewRoute) {
-                        Text(cloud).tag(MediaTransferRoute.oss)
-                        Text(server).tag(MediaTransferRoute.server)
-                    }
-                    .pickerStyle(.inline)
-                    .labelsHidden()
-                } footer: {
-                    Text("从服务器加载时，首次预览会边传输边缓存。缓存保留期间，再次查看会复用服务器上的文件。")
-                        .foregroundStyle(NativeTheme.secondaryText)
-                }
-            }
-            .scrollContentBackground(.hidden)
-            .background(NativeTheme.background)
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
-        } label: {
-            if dynamicTypeSize.isAccessibilitySize {
-                NativeSettingsLabel(title: title, symbol: symbol, detail: value)
-            } else {
-                HStack(spacing: 12) {
-                    NativeSettingsLabel(title: title, symbol: symbol)
-                    Text(value).foregroundStyle(NativeTheme.secondaryText)
-                }
-            }
-        }
-        .accessibilityLabel(title)
-        .accessibilityValue(value)
-        .accessibilityIdentifier("settings-preview-route")
     }
 
     var body: some View {
@@ -537,7 +496,6 @@ struct NativeAppShell: View {
                                         }.buttonStyle(.plain)
                                     }
                                 }
-                                Section { previewSettings }
                                 Section {
                                     appearanceSettings
                                     NavigationLink { NativePasswordView(session: session) } label: {

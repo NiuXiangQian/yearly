@@ -85,13 +85,7 @@ def test_backup_originals_and_restore_preflight(context, monkeypatch):
 
     result = upload(context, content=b"original-for-offline-backup")
 
-    class Bucket:
-        bucket_name = "test-target"
-
-        def get_object_to_file(self, key, path):
-            Path(path).write_bytes(context.storage.objects[key])
-
-    context.storage.bucket = Bucket()
+    context.storage.bucket_name = "test-target"
     directory = context.tmp_path / "backup"
     assert backup_objects(directory, context.storage) == 1
     assert backup_objects(directory, context.storage) == 1

@@ -175,7 +175,7 @@ OSS 路径包含 Team ID、主 Bundle ID 和证书 SHA-1。共用签名配置缺
 
 每个文件的上传阶段显示在该文件下方。续传时会先核对该文件的已传分片，其他文件可同时上传。文件传完后等待服务端校验时，队列可以提前开始后续文件。
 
-普通视频直传服务端为任务选定的 OSS 或 COS。普通照片和实况照片经家庭服务器上传，实况的静态图与配对视频使用同一个桶。账号页的“预览设置”控制预览来源。经服务器上传时，「已发送」计入服务器已暂存的分片。手机收到回执后继续发送，服务器后台负责转存。文件完成状态以云端合并后的完整性校验为准。 [双存储配置](../docs/storage-and-metadata.md#阿里云-oss-与腾讯云-cos)
+照片、实况照片、视频和头像均通过短期签名直传腾讯云 COS。续传按 COS 已确认的分片恢复，云端合并并通过完整性校验后标记完成。预览和原件通过家庭站点读取。 [COS 配置](../docs/storage-and-metadata.md#腾讯云-cos)
 
 切到后台时，App 将正在上传的分片交给 iOS 后台网络会话。系统授予的后台运行时间用于核对分片、请求签名和更新队列。如果运行时间在签名或校验时结束，队列会保存进度，并申请需要网络的后台处理机会，实际唤醒时间由 iOS 决定。需要暂时停传时，在“上传任务”的进度下方点“暂停上传”。要把文件退回待上传，打开右上角“…”菜单，选择“退回 N 项到待上传”。开启“后台上传提醒”后，可收到后台处理、等待续传和完成通知。
 
@@ -201,7 +201,7 @@ OSS 路径包含 Team ID、主 Bundle ID 和证书 SHA-1。共用签名配置缺
 | 续传 | `GET /api/uploads/{id}` 查询任务所在桶的分片，验证序号与大小后跳过已完成分片 |
 | 直传 | `POST /api/uploads/{id}/sign?number=N` → HTTPS 临时 URL → 独立无 Cookie 的 URLSession PUT |
 | 校验 | `POST /api/uploads/{id}/complete`，原服务合并、HEAD 比较大小/CRC64；每份资源成功后持久化，再完成整个逻辑媒体 |
-| 去重与关联 | 本机确认时跳过已有相同原件任务；服务端按原件角色、SHA-256、大小和媒体类型匹配，未完成重复返回 409，已完成重复返回空任务并合并人物关联。两者均不重复传 OSS；App 将重复项单独计为“重复已跳过”，保留旧日期和位置 |
+| 去重与关联 | 本机确认时跳过已有相同原件任务；服务端按原件角色、SHA-256、大小和媒体类型匹配，未完成重复返回 409，已完成重复返回空任务并合并人物关联。两者均直接跳过重复上传；App 将重复项单独计为“重复已跳过”，保留旧日期和位置 |
 | 清理 | 成功状态先原子写盘，再删除缓存；任一资源失败保留已完成状态，重试跳过成功资源 |
 
 客户端按任务返回的 `part_size` 分片，服务端默认 16 MiB。哈希读取固定 4 MiB，测试覆盖 4 MiB 和 16 MiB 分片。主 App 顺序准备原件，最多同时上传 3 项影像，有空位即开始下一项。系统相册分享扩展每次上传 1 项。经服务器上传时每项最多同时发送两个分片，续传复用服务器已暂存和云存储已确认的分片。视频直传时每次发送一个分片，续传跳过所在桶已确认的分片。
@@ -230,7 +230,7 @@ PhotoKit 的 `writeData` 能直接导出文件，但不返回可取消的 reques
 
 登录请求带 `captcha_id` 及 `captcha_position`，后者为卡片从初始到最右位置的整数千分比。服务端校验位置、五分钟有效期和一次性使用。
 
-API 网络使用 ephemeral URLSession，禁用共享 Cookie、凭据和响应缓存，拒绝重定向。OSS 上传与图片下载不附带账号凭据；AVPlayer 只接收签名预览 URL。站点地址兼容单域名子路径，如 `https://refblogs.com/yearly/`。无需关闭 CSRF 或放宽 Bucket。
+API 网络使用 ephemeral URLSession，禁用共享 Cookie、凭据和响应缓存，拒绝重定向。COS PUT 与站点签名下载均不附带账号凭据；AVPlayer 只接收签名预览 URL。站点地址兼容单域名子路径，如 `https://refblogs.com/yearly/`。无需关闭 CSRF 或放宽 Bucket。
 
 时间线复用 `/api/timeline` 的游标分页与 `child_id` 筛选；人物复用 `/api/children`；预览复用 `/api/media/{id}/files/{file_id}/url`；人物关联使用 `/api/media/batch-children`，避免覆盖原件日期或其他元数据。
 
@@ -246,7 +246,7 @@ Live Photo 读取图片 Apple MakerNote / XMP ContentIdentifier 与 MOV `com.app
 
 ## 本次实际执行的验证
 
-全部自动上传测试使用合成素材、URLProtocol Mock / FakeStorage 和隔离 `_test` MySQL；不上传私人照片到真实 OSS。
+全部自动上传测试使用合成素材、URLProtocol Mock / FakeStorage 和隔离 `_test` MySQL；不上传私人照片到真实 COS。
 
 - `./scripts/ios.sh verify`：plist、Xcode 源文件清单（禁止活动源码引入 WebKit）、Swift 语法/类型检查、46 项地址策略检查、6 项发行工具测试、143 项原生上传断言、独立上传 HTTP 与原生会话模拟测试。
 - 人物选择记忆专项测试使用独立 UserDefaults 测试域，覆盖重新创建实例、多选、显式清空、删除人物、账号/域名/子路径隔离；会话 Mock 验证切换标签不重复拉取，以及账号变化后重新拉取。本次体验优化实际重跑 iOS 验证和 Personal Team 真机构建；未修改后端或 Vue，下面的后端/前端全套结果来自此前分享功能交付。
@@ -261,7 +261,7 @@ Live Photo 读取图片 Apple MakerNote / XMP ContentIdentifier 与 MOV `com.app
 ### 尚需真机/部署验收
 
 - 需在 iPhone 验证 Personal Team 到期续签、真实系统选择器顺序和取消、有限图库授权更新、iCloud 下载进度及失败、编辑过的 Live Photo 原件选择和 ContentIdentifier。
-- 使用专用测试家庭服务和合成媒体，验证真实 HTTPS Cookie/CSRF、OSS 临时签名、合并/HEAD、后台/锁屏/强杀、网络切换、低空间、中途重新登录和实际 100 张/1GB 视频内存。自动测试不向真实生产 OSS 上传。
+- 使用专用测试家庭服务和合成媒体，验证真实 HTTPS Cookie/CSRF、COS 临时签名、合并/HEAD、后台/锁屏/强杀、网络切换、低空间、中途重新登录和实际 100 张/1GB 视频内存。自动测试不向真实生产 COS 上传。
 - 全套自动测试使用本地隔离 MySQL 8.4.13；0012 迁移还在独立临时库验证新建、降级撤销指定分享和重复升级，并已在现有 MySQL 5.7.43 的 `yearly_test` 测试库完成升级。高并发行为仍以本地事务测试为依据。
 - 不保证系统不可解析格式能提取所有元数据，不保证后台无限上传，不保证已在服务端完成的请求可被本机取消。网页和原生 Live Photo 预览都依赖既有预览进程；本轮未改变网页播放方式。
 
@@ -274,7 +274,7 @@ Live Photo 读取图片 Apple MakerNote / XMP ContentIdentifier 与 MOV `com.app
 - `Yearly/PhotoOriginals.swift`：PhotoKit 原始资源提取、iCloud 进度、取消和磁盘预算。
 - `Yearly/OriginalMetadata.swift`：ImageIO / AVFoundation 元数据与日期可信度。
 - `Yearly/UploadCore.swift`：持久化模型、原子队列文件、SHA/CRC、原件选择策略、分片续传与退避。
-- `Yearly/UploadAPI.swift`：现有 HTTPS Cookie/CSRF API 与隔离的 OSS PUT。
+- `Yearly/UploadAPI.swift`：现有 HTTPS Cookie/CSRF API 与隔离的 COS PUT。
 - `Yearly/UploadQueue.swift`：原件准备、三项并发上传、逐资源检查点与前后台恢复。
 - `Yearly/YearlyApp.swift`、`Yearly.xcodeproj/project.pbxproj`、`PrivacyInfo.xcprivacy`：入口、工程引用和仅本机磁盘空间用途声明。
 - `Tests/UploadTests.swift`、`Tests/UploadAPITests.swift`、`Tests/NativeSessionTests.swift`、`backend/tests/test_native_uploads.py`、`backend/tests/test_upload_dedup.py`：合成素材和服务模拟回归。

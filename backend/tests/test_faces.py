@@ -39,11 +39,7 @@ def image_media(context, people=(), **kwargs):
         file = db.scalar(select(MediaFile).where(MediaFile.media_id == mid))
         db.add(DisplayPreview(sha256=file.sha256, status="ready", image_key=f"previews/{mid}.webp"))
         db.commit()
-    class Bucket:
-        def get_object(self, key):
-            assert key.startswith("previews/") and key.endswith(".webp")
-            return io.BytesIO(b"compressed-preview")
-    context.storage.bucket = Bucket()
+    context.storage.objects[f"previews/{mid}.webp"] = b"compressed-preview"
     return mid
 
 
@@ -235,7 +231,6 @@ def test_disabled_missing_preview_and_old_search_still_work(context, detector, m
 def test_video_samples_compressed_preview_with_timestamps(context, detector, monkeypatch, multiple):
     import subprocess
     import imageio_ffmpeg
-    from pathlib import Path
     source = context.tmp_path / "compressed.mp4"
     subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
                     "color=c=blue:s=320x240:d=1", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(source)], check=True)
@@ -245,11 +240,7 @@ def test_video_samples_compressed_preview_with_timestamps(context, detector, mon
         db.get(Media, mid).duration_ms = 1000
         db.add(VideoPreview(sha256=file.sha256, status="ready", object_key="previews/compressed.mp4"))
         db.commit()
-    class Bucket:
-        def get_object_to_file(self, key, path):
-            assert key == "previews/compressed.mp4"
-            Path(path).write_bytes(source.read_bytes())
-    context.storage.bucket = Bucket()
+    context.storage.objects["previews/compressed.mp4"] = source.read_bytes()
     timestamps = []
     class Detector:
         def detect(self, raw, frame_seconds=None):

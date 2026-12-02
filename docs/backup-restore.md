@@ -4,13 +4,13 @@
 
 ## 备份内容
 
-完整备份包含 MySQL 全库 dump、便携 manifest.json、OSS 和 COS 原件的逐文件副本及 SHA-256 / CRC64 清单。JSON / CSV 下载只是清单，完整原件需通过 CLI 备份。完整 MySQL dump 含账户密码哈希及会话，便携清单主动排除 sys_user、user_session、captcha、login_guard、upload_task。
+完整备份包含 MySQL 全库 dump、便携 manifest.json、COS 原件的逐文件副本及 SHA-256 / CRC64 清单。JSON / CSV 下载只是清单，完整原件需通过 CLI 备份。完整 MySQL dump 含账户密码哈希及会话，便携清单主动排除 sys_user、user_session、captcha、login_guard、upload_task。
 
 yearly 清单保留孩子、媒体、物理文件、元数据、media_child、事件、event_media 顺序和 event_child 的稳定 ID。重命名昵称、头像不会改变关联。
 
 ## 备份操作
 
-使用与 MySQL 5.7 兼容的 mysqldump / mysql 客户端。先进入维护窗口，暂停创建或修改内容，等待上传任务结束。已有 Nginx 可临时只允许维护管理员访问。快照生成和下载原件期间不要修改数据库或进行 OSS 物理维护，保证一致性。
+使用与 MySQL 5.7 兼容的 mysqldump / mysql 客户端。先进入维护窗口，暂停创建或修改内容，等待上传任务结束。已有 Nginx 可临时只允许维护管理员访问。快照生成和下载原件期间不要修改数据库或进行 COS 物理维护，保证一致性。
 
 备份介质目录权限 700，以下 MySQL 客户端配置权限必须 600，用户名密码填写实际备份账户。密码不放命令行参数、不提交 Git。
 
@@ -36,7 +36,7 @@ CLI 输出 manifest.json 与 objects/<media_file.id>，逐份 HEAD 校验、下�
 
 必须等命令成功退出后才将此目录标记为完成。中途失败的备份不可作为唯一恢复来源。将整目录复制到异地加密存储，保留多个历史版本，定期抽查 SHA-256。
 
-`verify-oss` 核验 OSS 和 COS 的对象大小、CRC64 和声明的 SHA-256 元数据。`backup` 下载原件并校验完整字节的 SHA-256。
+`verify-cos` 核验 COS 的对象大小、CRC64 和声明的 SHA-256 元数据。`backup` 下载原件并校验完整字节的 SHA-256。
 
 ## 路径一，完整 MySQL 恢复
 
@@ -47,7 +47,7 @@ CLI 输出 manifest.json 与 objects/<media_file.id>，逐份 HEAD 校验、下�
   /secure-backups/yearly-20261103/mysql.sql.gz
 ```
 
-随后 `.env.production` 指向恢复库。MySQL dump 保留 Alembic 版本，不再重复执行初始建表。建议销毁已恢复的 user_session 记录或轮换 SESSION_SECRET，避免恢复旧会话。OSS Bucket / key 必须与数据库对应。若迁移到新 Bucket，使用便携恢复路径将 key 和校验关系统一重建。
+随后 `.env.production` 指向恢复库。MySQL dump 保留 Alembic 版本，不再重复执行初始建表。建议销毁已恢复的 user_session 记录或轮换 SESSION_SECRET，避免恢复旧会话。COS Bucket / key 必须与数据库对应。若迁移到新 Bucket，使用便携恢复路径将 key 和校验关系统一重建。
 
 ## 路径二，便携 JSON 与原件恢复
 
@@ -61,12 +61,12 @@ export APP_ENV=production
 export PYTHONPATH="$PWD/backend"
 .venv/bin/python -m app.cli restore /secure-backups/yearly-20261103/manifest.json \
   --owner-id 1 --objects /secure-backups/yearly-20261103/objects
-.venv/bin/python -m app.cli verify-oss
+.venv/bin/python -m app.cli verify-cos
 ```
 
-恢复命令分段读取 JSON，预检 objects 文件大小与 SHA-256。命令按清单中的对象键选择 OSS 或 COS，回写配置中的目标桶名。已存在的对象须通过校验。所有对象核验完毕后，在单个事务内恢复数据库表。目标内容库必须为空。恢复中断后可重跑，已核验的原件会被复用。
+恢复命令分段读取 JSON，预检 objects 文件大小与 SHA-256。命令按清单中的对象键写入配置的 COS 桶，并记录目标桶名。已存在的对象须通过校验。所有对象核验完毕后，在单个事务内恢复数据库表。目标内容库必须为空。恢复中断后可重跑，已核验的原件会被复用。
 
-`--objects` 省略时，仅恢复清单，适用于继续使用相同原 Bucket 的场景。此时必须保留原 Bucket / Key，恢复后马上执行 verify-oss。迁移目标 Bucket 不同必须带 --objects，否则数据库文件指向与实际存储可能不一致。
+`--objects` 省略时，仅恢复清单，适用于继续使用相同原 Bucket 的场景。此时必须保留原 Bucket / Key，恢复后马上执行 verify-cos。迁移目标 Bucket 不同必须带 --objects，否则数据库文件指向与实际存储可能不一致。
 
 已完成文件的 owner / created_by 映射到指定管理员，媒体、孩子、文件和日记的稳定 ID 不变。便携清单不恢复密码、会话和上传授权，家庭成员需重新创建。
 

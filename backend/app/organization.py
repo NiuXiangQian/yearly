@@ -308,8 +308,8 @@ def organize_background(watch=False, limit=10000):
     from .faces import analyze, process_face_work, unanalysed_media
     from .pets import analyze as analyze_pet, auto_link_pets, dog_media
     from .face_engine import availability
-    from .storage import get_transfer_storage
-    storage = get_transfer_storage()
+    from .storage import get_storage
+    storage = get_storage()
     completed = 0
     while completed < limit:
         with SessionLocal() as db:

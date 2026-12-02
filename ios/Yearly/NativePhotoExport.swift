@@ -21,7 +21,8 @@ enum NativePhotoExport {
                 waitingForRestore = true
             } else if resource.status == "restoring" {
                 waitingForRestore = true
-            } else if let url = resource.url.flatMap(AppConfiguration.httpsURL) {
+            } else if let url = resource.url.flatMap(AppConfiguration.httpsURL),
+                      session.site.contains(url), url.path == session.site.basePath + "api/original-files/\(file.id)" {
                 downloadable.append((file, type, url))
             } else {
                 throw UploadFailure(message: resource.message ?? "原件下载地址不可用。")

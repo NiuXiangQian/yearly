@@ -716,7 +716,7 @@ import Photos
                     items[index].message = error.localizedDescription
                 }
             }
-            if let http = error as? UploadHTTPError, !http.isOSS, !http.isServerPart {
+            if let http = error as? UploadHTTPError, !http.isCloudPart {
                 if http.status == 409 && items[index].phase == .failed {
                     switch http.detail {
                     case "相同原件已有未完成上传，请继续原任务，不能重复创建":
@@ -765,7 +765,7 @@ import Photos
         let id = items[index].id
         uploadGroup.insert(id)
         if recoveredTransferCleanup == nil, let backgroundTransport, !inBackground {
-            // All files must wait for the same cleanup before reconciling OSS state.
+            // All files must wait for the same cleanup before reconciling COS state.
             recoveredTransferCleanup = Task { await backgroundTransport.cancelRecoveredTransfers() }
         }
         await recoveredTransferCleanup?.value
@@ -839,14 +839,14 @@ import Photos
             try persist()
         }
         if !items[index].duplicate {
-            let route = items[index].uploadRoute
+            let concurrentParts = items[index].mediaType == "video" ? 1 : 2
             let lastPendingResource = items[index].resources.lastIndex { !$0.complete }
             for r in items[index].resources.indices {
                 try Task.checkCancellation()
                 let resource = items[index].resources[r]
                 if resource.complete { continue }
-                try await MultipartUploader.upload(resource, file: store.file(resource, itemID: id), service: service, route: route,
-                                                   concurrentParts: route == .server ? 2 : 1, progress: reportProgress, activity: { stages in
+                try await MultipartUploader.upload(resource, file: store.file(resource, itemID: id), service: service,
+                                                   concurrentParts: concurrentParts, progress: reportProgress, activity: { stages in
                     reportActivity(stages)
                     if r == lastPendingResource, stages.contains(.verifyingFile), self.workers[id]?.verifyingFinalResource == false {
                         self.workers[id]?.verifyingFinalResource = true

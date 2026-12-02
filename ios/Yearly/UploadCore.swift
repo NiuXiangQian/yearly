@@ -7,26 +7,13 @@ struct UploadFailure: LocalizedError {
     var errorDescription: String? { message }
 }
 
-enum MediaTransferRoute: String, CaseIterable {
-    case oss, server
-
-    static let previewKey = "yearlyPreviewRoute"
-    static var previewPreference: Self {
-        UserDefaults.standard.string(forKey: previewKey).flatMap(Self.init(rawValue:)) ?? .server
-    }
-}
 struct UploadHTTPError: LocalizedError {
     let status: Int
-    let isOSS: Bool
+    let isCloudPart: Bool
     var detail: String? = nil
-    var isServerPart = false
     var retryAfter: TimeInterval?
     var errorDescription: String? {
-        if isOSS { return "云存储上传失败（\(status)），已保留分片，可重试。" }
-        if isServerPart {
-            if status == 507 { return "服务器上传空间不足，原件和已确认分片已保留。服务器释放空间后可重试。" }
-            if status != 410 { return "服务器分片上传失败（\(status)），已完成分片可继续使用。" }
-        }
+        if isCloudPart { return "云存储上传失败（\(status)），已保留分片，可重试。" }
         switch status {
         case 401: return "登录已失效，请在 App 重新登录后继续。"
         case 403: return "没有上传权限、登录账号已变化或安全校验失败，请重新登录。"
@@ -96,7 +83,6 @@ struct RemotePart: Codable { let number: Int; let size: Int64 }
 struct RemoteStatus: Decodable {
     let status: String
     let parts: [RemotePart]
-    var staged_parts: [RemotePart]?
 }
 struct UploadCreation: Decodable {
     let media_id: Int
@@ -159,7 +145,6 @@ struct UploadItem: Codable, Identifiable {
     var hasDuplicateResult: Bool { phase == .skipped || (phase == .failed && duplicateSource != nil) }
     var hasVisibleDuplicateRecord: Bool { hasDuplicateResult && duplicateRecordCleared != true }
     var archivedMediaID: Int? { phase == .complete || phase == .skipped ? mediaID : nil }
-    var uploadRoute: MediaTransferRoute { mediaType == "video" ? .oss : .server }
     var size: Int64 { resources.reduce(0) { $0 + $1.size } }
     static func commonBatchName(in items: [UploadItem]) -> String? {
         guard let name = items.first?.batchName, !name.isEmpty,
@@ -339,7 +324,7 @@ struct UploadStore {
 
 enum FileIntegrity {
     static let blockSize = 4 * 1024 * 1024
-    // CRC64/XZ (reflected ECMA polynomial, init/xorout all ones), identical to hash-wasm / OSS.
+    // CRC64/XZ (reflected ECMA polynomial, init/xorout all ones), identical to hash-wasm and COS.
     private static let table: [UInt64] = (0..<256).map { index in
         var crc = UInt64(index)
         for _ in 0..<8 { crc = (crc >> 1) ^ ((crc & 1) == 1 ? 0xC96C5795D7870F42 : 0) }
@@ -394,8 +379,8 @@ enum PhotoResourcePolicy {
 
 @MainActor protocol UploadService {
     func create(body: Data, key: UUID, withPermissions: Bool) async throws -> UploadCreation
-    func status(_ task: RemoteUpload, route: MediaTransferRoute) async throws -> RemoteStatus
-    func sign(_ task: RemoteUpload, number: Int, route: MediaTransferRoute) async throws -> URL
+    func status(_ task: RemoteUpload) async throws -> RemoteStatus
+    func sign(_ task: RemoteUpload, number: Int) async throws -> URL
     func put(_ data: Data, to url: URL, progress: @escaping @MainActor (Int64?) -> Void) async throws
     func complete(_ task: RemoteUpload) async throws
 }
@@ -456,7 +441,7 @@ enum UploadActivity: String, CaseIterable {
             catch {
                 if error is CancellationError { throw error }
                 let partError = error as? UploadHTTPError
-                let refreshSignature = partError.map { ($0.isOSS || $0.isServerPart) && [403, 409].contains($0.status) } ?? false
+                let refreshSignature = partError.map { $0.isCloudPart && [403, 409].contains($0.status) } ?? false
                 let retryable = UploadRetry.isTransient(error) || refreshSignature
                 guard retryable && attempt < 2 else { throw error }
                 onRetry()
@@ -466,7 +451,7 @@ enum UploadActivity: String, CaseIterable {
         }
         throw UploadFailure(message: "重试次数已用完。")
     }
-    static func upload(_ resource: UploadResource, file: URL, service: UploadService, route: MediaTransferRoute = .server,
+    static func upload(_ resource: UploadResource, file: URL, service: UploadService,
                        concurrentParts: Int = 1, progress: @escaping @MainActor (Int64, Int64) -> Void = { _, _ in },
                        activity: @escaping @MainActor (Set<UploadActivity>) -> Void = { _ in },
                        checkpoint: (Int64, Bool) throws -> Void) async throws {
@@ -477,7 +462,7 @@ enum UploadActivity: String, CaseIterable {
         }
         let status = try await retry(onRetry: { activity([.retrying]) }) {
             activity([.checkingParts])
-            return try await service.status(task, route: route)
+            return try await service.status(task)
         }
         if status.status == "complete" { try checkpoint(resource.size, true); return }
         guard ["pending", "uploading"].contains(status.status) else { throw UploadFailure(message: "任务当前不可续传。") }
@@ -485,17 +470,12 @@ enum UploadActivity: String, CaseIterable {
         let count = Int((resource.size + size - 1) / size)
         guard count <= 10000 else { throw UploadFailure(message: "分片数超出协议限制。") }
         var uploaded = Set<Int>(), completed: Int64 = 0
-        let staged = route == .server ? status.staged_parts ?? [] : []
-        for parts in [status.parts, staged] {
-            var numbers = Set<Int>()
-            for part in parts {
-                guard (1...count).contains(part.number), numbers.insert(part.number).inserted,
-                      part.size == min(size, resource.size - Int64(part.number - 1) * size) else {
-                    throw UploadFailure(message: "服务端分片大小或序号异常，未继续上传。")
-                }
-                // The part can be visible on both sides while the server relays it.
-                if uploaded.insert(part.number).inserted { completed += part.size }
+        for part in status.parts {
+            guard (1...count).contains(part.number), uploaded.insert(part.number).inserted,
+                  part.size == min(size, resource.size - Int64(part.number - 1) * size) else {
+                throw UploadFailure(message: "服务端分片大小或序号异常，未继续上传。")
             }
+            completed += part.size
         }
         try checkpoint(completed, false)
         var inFlight: [Int: Int64] = [:]
@@ -513,7 +493,7 @@ enum UploadActivity: String, CaseIterable {
             let data = try await Task.detached(priority: .utility) { try FileIntegrity.block(file, offset: offset, count: length) }.value
             try await retry(onRetry: { updatePart(number, .retrying) }) {
                 updatePart(number, .requestingPartURL)
-                let url = try await service.sign(task, number: number, route: route)
+                let url = try await service.sign(task, number: number)
                 updatePart(number, .transferring)
                 try await service.put(data, to: url) { bytes in
                     let previous = inFlight[number] ?? 0

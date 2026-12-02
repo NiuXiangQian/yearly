@@ -1,5 +1,4 @@
 import io
-from types import SimpleNamespace
 import pytest
 from PIL import Image
 from sqlalchemy import select
@@ -37,7 +36,7 @@ def dog_detector(context, monkeypatch):
 
     def photo(people=()):
         mid = image_media(context, people)
-        context.storage.bucket = SimpleNamespace(get_object=lambda key: io.BytesIO(raw))
+        context.storage.objects[f"previews/{mid}.webp"] = raw
         with context.db() as db:
             db.add(
                 MediaSearchIndex(
@@ -72,7 +71,7 @@ def test_short_video_samples_later_frames_and_uses_only_the_compressed_preview(c
     def download(key,path):
         assert key=="compressed-dog.mp4"
         Path(path).write_bytes(b"mock compressed video")
-    context.storage.bucket=SimpleNamespace(get_object_to_file=download)
+    context.storage.download_object = download
     def frames(args,**kwargs):
         assert args[args.index("-frames:v")+1]=="3"
         for n in range(1,4):Path(args[-1].replace("%02d",f"{n:02d}")).write_bytes(raw)

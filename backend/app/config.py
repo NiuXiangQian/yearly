@@ -4,7 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
-from pydantic import AwareDatetime, Field, field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
@@ -19,21 +19,11 @@ class Settings(BaseSettings):
     cookie_secure: bool = True
     allowed_origin: str = "https://yearly.example.com"
     app_base_path: str = ""
-    oss_endpoint: str = "https://oss-cn-hangzhou.aliyuncs.com"
-    oss_region: str = "cn-hangzhou"
-    oss_bucket: str = ""
-    oss_access_key_id: str = ""
-    oss_access_key_secret: str = ""
-    oss_custom_domain: str = ""
-    oss_internal_endpoint: str = ""
-    oss_archive_originals: bool = False
-    cos_start_at: AwareDatetime | None = None
     cos_region: str = ""
     cos_bucket: str = ""
     cos_secret_id: str = Field(default="", repr=False)
     cos_secret_key: str = Field(default="", repr=False)
     cos_custom_domain: str = ""
-    cos_use_internal_endpoint: bool = False
     media_transfer_directory: Path = PROJECT_ROOT / ".local" / "media-transfer"
     preview_cache_max_bytes: int = Field(default=8 * 1024**3, gt=0)
     upload_part_size: int = 16 * 1024 * 1024
@@ -50,11 +40,6 @@ class Settings(BaseSettings):
     face_matching_enabled: bool = False
     face_auto_link_enabled: bool = False
     face_model_directory: str = str(PROJECT_ROOT / ".local" / "face-models")
-
-    @field_validator("cos_start_at", mode="before")
-    @classmethod
-    def empty_cutover(cls, value):
-        return None if value == "" else value
 
     @field_validator("cos_custom_domain")
     @classmethod

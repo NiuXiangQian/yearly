@@ -1,15 +1,16 @@
 from contextlib import closing
 from dataclasses import dataclass
-from urllib.parse import quote, urlsplit
+from urllib.parse import urlsplit
 
 from fastapi import HTTPException
 from qcloud_cos import CosConfig, CosS3Client
 from qcloud_cos.cos_exception import CosServiceError
+from requests import Session
+from requests.structures import CaseInsensitiveDict
 
 from .config import settings
 
 
-COS_PREFIX = "cos/"
 COS_MIN_PART_SIZE = 1024 * 1024
 
 
@@ -30,16 +31,15 @@ class COSStorage:
             Region=cfg.cos_region, SecretId=cfg.cos_secret_id, SecretKey=cfg.cos_secret_key,
             Scheme="https", Timeout=30, SignHost=True,
         )
+        session = Session()
+        session.trust_env = False
         self.client = CosS3Client(CosConfig(
-            EnableOldDomain=not cfg.cos_use_internal_endpoint,
-            EnableInternalDomain=cfg.cos_use_internal_endpoint,
+            EnableOldDomain=False,
+            EnableInternalDomain=True,
             **options,
-        ))
+        ), session=session)
         signing_domain = urlsplit(cfg.cos_custom_domain).netloc or None
-        self.signer = (
-            CosS3Client(CosConfig(Domain=signing_domain, **options))
-            if signing_domain or cfg.cos_use_internal_endpoint else self.client
-        )
+        self.signer = CosS3Client(CosConfig(Domain=signing_domain, **options))
 
     @staticmethod
     def original_headers(file):
@@ -78,12 +78,6 @@ class COSStorage:
             Params={"uploadId": upload_id, "partNumber": str(number)},
         )
 
-    def upload_part(self, file, upload_id, number, source):
-        self.client.upload_part(
-            Bucket=self.bucket_name, Key=file.oss_object_key, UploadId=upload_id,
-            PartNumber=number, Body=source, EnableMD5=True,
-        )
-
     def complete(self, file, upload_id, parts):
         self.client.complete_multipart_upload(
             Bucket=self.bucket_name, Key=file.oss_object_key, UploadId=upload_id,
@@ -93,7 +87,7 @@ class COSStorage:
 
     def head(self, file):
         try:
-            headers = self.client.head_object(Bucket=self.bucket_name, Key=file.oss_object_key)
+            headers = self.object_headers(file.oss_object_key)
         except CosServiceError as error:
             if error.get_status_code() == 404:
                 return None
@@ -113,23 +107,27 @@ class COSStorage:
             if error.get_error_code() != "NoSuchUpload":
                 raise
 
-    def sign_get(self, key, expires, *, params=None):
-        return self.signer.get_presigned_download_url(
-            Bucket=self.bucket_name, Key=key, Expired=expires, Params=params or {},
+    def open_object(self, key, *, byte_range=None):
+        options = {"Range": byte_range} if byte_range else {}
+        result = CaseInsensitiveDict(
+            self.client.get_object(Bucket=self.bucket_name, Key=key, **options)
         )
-
-    def download_url(self, file, attachment=False):
-        params = {}
-        if attachment:
-            params["response-content-disposition"] = (
-                "attachment; filename*=UTF-8''" + quote(file.original_filename)
-            )
-        return self.sign_get(file.oss_object_key, 300, params=params)
-
-    def open_object(self, key, process=""):
-        result = self.client.get_object(Bucket=self.bucket_name, Key=key)
         length = int(result["Content-Length"]) if "Content-Length" in result else None
         return length, result["Body"].get_raw_stream()
+
+    def read_object(self, key):
+        _, stream = self.open_object(key)
+        with closing(stream):
+            return stream.read()
+
+    def read_thumbnail(self, key):
+        _, stream = self.open_object(key)
+        with closing(stream):
+            limit = 1024 * 1024
+            data = stream.read(limit + 1)
+            if len(data) > limit:
+                raise OSError("Thumbnail exceeds size limit")
+            return data
 
     def download_object(self, key, destination):
         result = self.client.get_object(Bucket=self.bucket_name, Key=key)
@@ -145,7 +143,10 @@ class COSStorage:
         )
 
     def object_size(self, key):
-        return int(self.client.head_object(Bucket=self.bucket_name, Key=key)["Content-Length"])
+        return int(self.object_headers(key)["Content-Length"])
+
+    def object_headers(self, key):
+        return CaseInsensitiveDict(self.client.head_object(Bucket=self.bucket_name, Key=key))
 
     def restore_file(self, file, source):
         self.client.upload_file(
@@ -154,7 +155,12 @@ class COSStorage:
         )
 
     def original_status(self, file):
-        headers = self.client.head_object(Bucket=self.bucket_name, Key=file.oss_object_key)
+        try:
+            headers = self.object_headers(file.oss_object_key)
+        except CosServiceError as error:
+            if error.get_status_code() == 404:
+                return "unavailable"
+            raise
         if headers.get("x-cos-storage-class") not in {"ARCHIVE", "MAZ_ARCHIVE", "DEEP_ARCHIVE"}:
             return "ready"
         restore = headers.get("x-cos-restore", "")
@@ -164,6 +170,8 @@ class COSStorage:
 
     def restore_original(self, file):
         status = self.original_status(file)
+        if status == "unavailable":
+            raise HTTPException(404, "原件暂未在云存储中就绪")
         if status != "archived":
             return status
         try:

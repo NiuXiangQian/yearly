@@ -660,7 +660,7 @@ class UploadQueue(
                     val coroutine = currentCoroutineContext()
                     val requestBody =
                         object : RequestBody() {
-                            // OSS signs an empty Content-Type for multipart PUTs.
+                            // The multipart PUT signature uses the host header.
                             override fun contentType(): okhttp3.MediaType? = null
 
                             override fun contentLength() = length

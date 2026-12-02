@@ -8,7 +8,7 @@ from sqlalchemy import select, delete
 from .db import SessionLocal, now
 from .models import User, UploadTask, MediaFile, Media, UserSession, LoginGuard, Captcha
 from .security import passwords
-from .storage import get_storage, get_transfer_storage, verify_object
+from .storage import get_storage, verify_object
 from .backup import backup_objects, restore_manifest
 
 
@@ -18,8 +18,7 @@ def main():
     user = sub.add_parser("create-admin")
     user.add_argument("username")
     sub.add_parser("cleanup")
-    sub.add_parser("verify-oss", help="核验 OSS 和 COS 原件的完整性元数据")
-    sub.add_parser("configure-archive")
+    sub.add_parser("verify-cos", help="经 COS 内网核验原件的完整性元数据")
     previews = sub.add_parser("generate-previews")
     previews.add_argument("--watch", action="store_true")
     previews.add_argument("--retry-failed", action="store_true")
@@ -39,7 +38,6 @@ def main():
     restore.add_argument("--owner-id", required=True, type=int)
     restore.add_argument("--objects")
     args = parser.parse_args()
-    logging.getLogger("oss2").setLevel(logging.WARNING)
     logging.getLogger("qcloud_cos").setLevel(logging.WARNING)
     if args.command == "organize-memories":
         from .organization import organize_background
@@ -55,7 +53,7 @@ def main():
             parser.error("--limit 必须大于 0")
         logging.basicConfig(level=logging.INFO)
         logging.getLogger("httpx").setLevel(logging.WARNING)
-        storage = None if args.sync_only else get_transfer_storage()
+        storage = None if args.sync_only else get_storage()
         count = build_index(storage, args.limit, args.watch, args.retry_failed, args.sync_only)
         print("已同步向量:" if args.sync_only else "已处理索引:", count)
     elif args.command == "generate-previews":
@@ -69,12 +67,9 @@ def main():
 
         signal.signal(signal.SIGTERM, stop_worker)
         try:
-            generate_previews(get_transfer_storage(), args.watch, args.retry_failed)
+            generate_previews(get_storage(), args.watch, args.retry_failed)
         except KeyboardInterrupt:
             pass
-    elif args.command == "configure-archive":
-        get_storage().oss.configure_archive()
-        print("已配置深度冷归档生命周期，仅匹配预览就绪标记的 originals/ 对象，上传满1天后转换")
     elif args.command == "create-admin":
         password = getpass.getpass("新管理员密码（至少12位）: ")
         if len(password) < 12 or password != getpass.getpass("再次输入密码: "):
@@ -101,8 +96,8 @@ def main():
             get_storage() if args.objects else None,
             args.objects,
         )
-        print("清单及关联恢复完成，请运行 verify-oss 验证原件")
-    elif args.command == "verify-oss":
+        print("清单及关联恢复完成，请运行 verify-cos 验证原件")
+    elif args.command == "verify-cos":
         storage = get_storage()
         count = 0
         with SessionLocal() as db:
@@ -111,13 +106,13 @@ def main():
                 .where(MediaFile.upload_status == "complete")
                 .execution_options(yield_per=100)
             ):
-                verify_object(file, storage.for_key(file.oss_object_key).head(file))
+                verify_object(file, storage.head(file))
                 count += 1
         print(
             f"已验证 {count} 个对象的大小、CRC64 和 SHA-256 元数据。字节 SHA-256 审计请运行 backup。"
         )
     elif args.command == "cleanup":
-        from .media_transfer import clean_transfer_directory, discard_upload
+        from .media_transfer import clean_transfer_directory
 
         with SessionLocal() as db:
             tasks = db.scalars(
@@ -130,12 +125,11 @@ def main():
             for task in tasks:
                 file = db.get(MediaFile, task.file_id)
                 if task.oss_upload_id:
-                    storage.for_key(file.oss_object_key).abort(file, task.oss_upload_id)
+                    storage.abort(file, task.oss_upload_id)
                 task.status = "expired"
                 file.upload_status = "expired"
                 # Completed original objects remain recoverable and are never deleted by cleanup.
                 db.get(Media, task.media_id).status = "uploading"
-                discard_upload(file)
             db.execute(delete(UserSession).where(UserSession.expires_at < now()))
             db.execute(delete(Captcha).where(Captcha.expires_at < now()))
             db.execute(delete(LoginGuard).where(LoginGuard.reset_at < now()))

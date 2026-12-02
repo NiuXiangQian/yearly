@@ -146,7 +146,7 @@ async function logout() {
       <div class="section-heading">
         <h2>{{ t("存储与系统") }}</h2>
         <span class="chip" :class="{ warning: !config.storage_configured }">{{
-          config.storage_configured ? t("OSS 已配置") : t("OSS 待配置")
+          config.storage_configured ? t("COS 已配置") : t("COS 待配置")
         }}</span>
       </div>
       <div class="setting-row">

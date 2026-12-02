@@ -1,15 +1,11 @@
 import hashlib
 import json
 import math
-import shutil
-from datetime import timedelta, timezone
-from pathlib import Path, PurePath
-from tempfile import NamedTemporaryFile
-from typing import Literal
+from datetime import timedelta
+from pathlib import PurePath
 from uuid import UUID, uuid4
-from fastapi import APIRouter, Depends, HTTPException, Query, Header, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Header
 from sqlalchemy import select
-from starlette.concurrency import run_in_threadpool
 from .db import get_db, now
 from .models import Media, MediaFile, MediaMetadata, UploadTask, User
 from .schemas import UploadIn
@@ -17,16 +13,12 @@ from .security import editor
 from .accounts import require_editable, can_edit
 from .services import pin_manual_people, require_row, set_children, apply_time, validate_children
 from .models import MediaChild
-from .storage import get_storage, get_transfer_storage, verify_object
-from .cos_storage import COS_MIN_PART_SIZE, COS_PREFIX
+from .storage import get_storage, verify_object
+from .cos_storage import COS_MIN_PART_SIZE
 from .config import settings
-from .media_transfer import DISK_RESERVE, transfer_url, upload_directory, verify_transfer
-from .upload_relay import persist_part, relay_directory, staged_parts
 from .visibility import visible_query
 
 router = APIRouter(prefix="/api/uploads", tags=["uploads"])
-UPLOAD_PARTS_PATH = "/api/upload-parts"
-parts_router = APIRouter(prefix=UPLOAD_PARTS_PATH, tags=["uploads"])
 EXTENSIONS = {
     "jpg",
     "jpeg",
@@ -248,13 +240,7 @@ def create_upload(
             "notice": notice,
         }
     created_at = now()
-    use_cos = (
-        cfg.cos_start_at is not None
-        and created_at.replace(tzinfo=timezone.utc) >= cfg.cos_start_at
-    )
-    prefix = COS_PREFIX if use_cos else ""
-    bucket = storage.for_key(prefix).bucket_name
-    minimum_part_size = max(cfg.upload_part_size, COS_MIN_PART_SIZE) if use_cos else cfg.upload_part_size
+    minimum_part_size = max(cfg.upload_part_size, COS_MIN_PART_SIZE)
     fields = data.model_dump(exclude={"files", "metadata", "child_ids", "time_source"} | permission_fields)
     media = Media(**fields, **permissions, owner_id=user.id, original_time_source=data.time_source)
     apply_time(media)
@@ -295,8 +281,8 @@ def create_upload(
         file = MediaFile(
             **{**f.model_dump(), "mime_type": mime},
             media_id=media.id,
-            oss_bucket=bucket,
-            oss_object_key=f"{prefix}{directory}/{created_at:%Y/%m}/{uuid4().hex}{ext}",
+            oss_bucket=storage.bucket_name,
+            oss_object_key=f"{directory}/{created_at:%Y/%m}/{uuid4().hex}{ext}",
             created_at=created_at,
         )
         db.add(file)
@@ -338,30 +324,24 @@ def list_uploads(db=Depends(get_db), user=Depends(editor)):
 
 @router.get("/{tid}")
 def upload_status(
-    tid: str, include_staged: bool = False, db=Depends(get_db), user=Depends(editor), storage=Depends(get_storage)
+    tid: str, db=Depends(get_db), user=Depends(editor), storage=Depends(get_storage)
 ):
     task, file = owned_task(db, tid, user)
-    # Read the spool before cloud storage so a part being promoted is visible in at least one list.
-    staged = staged_parts(tid) if include_staged and task.status == "uploading" else []
     parts = (
-        storage.for_key(file.oss_object_key).parts(file, task.oss_upload_id)
+        storage.parts(file, task.oss_upload_id)
         if task.oss_upload_id and task.status == "uploading"
         else []
     )
-    result = {
+    return {
         **task_data(task, file),
         "parts": [{"number": p.part_number, "size": p.size} for p in parts],
     }
-    if include_staged:
-        result["staged_parts"] = staged
-    return result
 
 
 @router.post("/{tid}/sign")
 def sign_part(
     tid: str,
     number: int = Query(ge=1, le=10000),
-    via: Literal["oss", "server"] = "server",
     db=Depends(get_db),
     user=Depends(editor),
     storage=Depends(get_storage),
@@ -380,77 +360,12 @@ def sign_part(
     )
     if task.status not in ("pending", "uploading"):
         raise HTTPException(409, "任务当前不可上传")
-    provider = storage.for_key(file.oss_object_key)
     if not task.oss_upload_id:
-        task.oss_upload_id = provider.initiate(file)
+        task.oss_upload_id = storage.initiate(file)
         task.status = "uploading"
         db.commit()
-    url = (
-        transfer_url(f"{UPLOAD_PARTS_PATH}/{tid}/{number}", 900)
-        if via == "server" else provider.sign_part(file, task.oss_upload_id, number)
-    )
+    url = storage.sign_part(file, task.oss_upload_id, number)
     return {"url": url, "expires_in": 900}
-
-
-def authorized_part(
-    tid: str, number: int, expires: int, signature: str = Query(pattern=r"^[a-f0-9]{64}$"), db=Depends(get_db),
-):
-    verify_transfer(f"{UPLOAD_PARTS_PATH}/{tid}/{number}", expires, signature)
-    task = require_row(db, UploadTask, tid)
-    if task.expires_at < now():
-        raise HTTPException(410, "上传任务已过期")
-    if task.status != "uploading" or not task.oss_upload_id:
-        raise HTTPException(409, "任务当前不可上传")
-    file = require_row(db, MediaFile, task.file_id)
-    expected = min(task.part_size, file.file_size - (number - 1) * task.part_size)
-    upload_id = task.oss_upload_id
-    db.close()
-    return file, upload_id, expected
-
-
-@parts_router.put("/{tid}/{number}", status_code=204)
-async def receive_part(
-    tid: str, number: int, request: Request, part=Depends(authorized_part), storage=Depends(get_transfer_storage),
-):
-    file, upload_id, expected = part
-    length = request.headers.get("content-length")
-    if length is not None and (not length.isdigit() or int(length) != expected):
-        raise HTTPException(422, "分片大小不正确")
-    staged = request.headers.get("x-yearly-part-receipt") == "staged"
-    keep = file.mime_type.startswith("video/")
-    if staged:
-        directory = relay_directory(tid)
-    else:
-        directory = upload_directory(file) if keep else settings().media_transfer_directory / "incoming"
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if shutil.disk_usage(directory).free < expected + DISK_RESERVE:
-        raise HTTPException(507, "服务器上传空间不足，请稍后重试")
-
-    # Keep the phone's uplink independent of the cloud connection and its timeouts.
-    # Only a complete, size-checked part can be forwarded or retained for previews.
-    with NamedTemporaryFile(dir=directory, delete=False) as target:
-        temporary = Path(target.name)
-        received = 0
-        try:
-            async for chunk in request.stream():
-                received += len(chunk)
-                if received > expected:
-                    raise HTTPException(422, "分片大小不正确")
-                if chunk:
-                    await run_in_threadpool(target.write, chunk)
-            if received != expected:
-                raise HTTPException(422, "分片大小不正确")
-            if staged:
-                await run_in_threadpool(persist_part, target, temporary, number)
-                return Response(status_code=202)
-            await run_in_threadpool(target.seek, 0)
-            provider = storage.for_key(file.oss_object_key)
-            await run_in_threadpool(provider.upload_part, file, upload_id, number, target.file)
-            if keep:
-                temporary.replace(directory / f"{number}.part")
-        finally:
-            temporary.unlink(missing_ok=True)
-    return Response(status_code=204)
 
 
 @router.post("/{tid}/complete")
@@ -470,15 +385,11 @@ def complete_upload(
     if task.status != "uploading":
         raise HTTPException(409, "请先上传文件分片")
     # HEAD recovers a completion whose cloud response or following DB commit was interrupted.
-    provider = storage.for_key(file.oss_object_key)
-    info = provider.head(file)
+    info = storage.head(file)
     if info is None:
-        parts = provider.parts(file, task.oss_upload_id)
+        parts = storage.parts(file, task.oss_upload_id)
         count = math.ceil(file.file_size / task.part_size)
         if [p.part_number for p in parts] != list(range(1, count + 1)):
-            missing = set(range(1, count + 1)).difference(p.part_number for p in parts)
-            if missing and missing.issubset(p["number"] for p in staged_parts(tid)):
-                raise HTTPException(503, "服务器已接收分片，正在转存到对象存储", headers={"Retry-After": "15"})
             raise HTTPException(409, "分片不完整")
         for p in parts:
             expected = min(
@@ -486,8 +397,8 @@ def complete_upload(
             )
             if p.size != expected:
                 raise HTTPException(409, "分片大小不正确")
-        provider.complete(file, task.oss_upload_id, parts)
-        info = provider.head(file)
+        storage.complete(file, task.oss_upload_id, parts)
+        info = storage.head(file)
     verify_object(file, info)
     file.upload_status = "complete"
     task.status = "complete"

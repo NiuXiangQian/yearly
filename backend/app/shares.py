@@ -394,7 +394,7 @@ def share_avatar(
     ttl = min(60, int((share.expires_at - now()).total_seconds()))
     if ttl < 1:
         raise HTTPException(404, "分享已失效或不存在")
-    resource = preview_resource(db, storage, file, "thumbnail", via="server", expires=ttl)
+    resource = preview_resource(db, file, "thumbnail", expires=ttl)
     if not resource["url"]:
         raise HTTPException(404, "分享头像正在准备")
     if redirect:
@@ -711,7 +711,6 @@ def preview_url(
     live: bool = False,
     share=Depends(public_share),
     db=Depends(get_db),
-    storage=Depends(get_storage),
 ):
     media_query, _ = shared_queries(share)
     media = db.scalar(media_query.where(Media.id == mid))
@@ -727,7 +726,7 @@ def preview_url(
     if ttl < 1:
         raise HTTPException(404, "分享已失效或不存在")
     source = original if purpose == "preview" and original.mime_type.startswith("video/") else file
-    resource = preview_resource(db, storage, source, purpose, via="server", expires=ttl)
-    if not resource["url"]:
-        return {"status": "pending", "url": None}
-    return {**resource, "expires_in": ttl}
+    resource = preview_resource(db, source, purpose, expires=ttl)
+    if resource["url"]:
+        resource["expires_in"] = ttl
+    return resource

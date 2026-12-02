@@ -7,7 +7,7 @@ from PIL import Image
 
 from app.db import now
 from app.models import Child, Media, TimelineShare
-from conftest import child, upload
+from conftest import add_display_preview, child, upload
 from test_folders import folder
 from test_people import person as create_person
 from test_pets import pet
@@ -17,7 +17,9 @@ from test_shares import preview_ticket, share
 def avatar_profile(context, name, color, sort_order=0):
     image = BytesIO()
     Image.new("RGB", (96, 64), color).save(image, format="PNG")
-    media = upload(context, content=image.getvalue(), purpose="avatar")["media_id"]
+    uploaded = upload(context, content=image.getvalue(), purpose="avatar")
+    add_display_preview(context, uploaded, image.getvalue())
+    media = uploaded["media_id"]
     profile = child(context, name)
     response = context.client.put(f"/api/children/{profile['id']}", json={
         "name": name, "birthday": profile["birthday"], "avatar_media_id": media, "sort_order": sort_order,
@@ -132,7 +134,9 @@ def test_public_cards_show_capture_ages_for_tagged_children(context):
 
 @pytest.mark.parametrize("unavailable", ["revoked", "expired"])
 def test_person_metadata_and_avatar_follow_link_expiry_and_escape_titles(context, unavailable):
-    avatar = upload(context)["media_id"]
+    uploaded = upload(context)
+    add_display_preview(context, uploaded)
+    avatar = uploaded["media_id"]
     person = child(context, '小禾 <script>')
     updated = context.client.put(f'/api/children/{person["id"]}', json={
         "name": person["name"], "birthday": person["birthday"], "avatar_media_id": avatar,

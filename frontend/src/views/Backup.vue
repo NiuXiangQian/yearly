@@ -109,7 +109,7 @@ const yearly = useYearly();
             <pre>
 python -m app.cli restore /secure-backups/yearly/manifest.json \
   --owner-id 1 --objects /secure-backups/yearly/objects
-python -m app.cli verify-oss</pre>
+python -m app.cli verify-cos</pre>
           </div>
         </li>
         <li>

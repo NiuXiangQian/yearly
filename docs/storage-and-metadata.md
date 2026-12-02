@@ -2,28 +2,21 @@
 
 **简体中文** | [English](en/storage-and-metadata.md) · [返回首页](../README.md)
 
-## 阿里云 OSS 与腾讯云 COS
+## 腾讯云 COS
 
-在目标环境的 `.env.test` 或 `.env.production` 配置 COS。下面以北京时间 2027 年 1 月 1 日零点为例。
+在与私有 COS 桶同地域的腾讯云 CVM 上部署 API 和媒体工作进程。在 `.env.test` 或 `.env.production` 配置以下值，桶名含 APPID 后缀。
 
 ```dotenv
-COS_START_AT=2027-01-01T00:00:00+08:00
 COS_REGION=ap-beijing
 COS_BUCKET=your-bucket-1250000000
 COS_SECRET_ID=
 COS_SECRET_KEY=
 COS_CUSTOM_DOMAIN=
-COS_USE_INTERNAL_ENDPOINT=false
 ```
 
-- 按服务端创建上传任务的时间选择存储。切换时刻起的新任务写入 COS，此前创建的任务继续写 OSS。一条实况照片的所有资源使用同一个桶，断点续传和重复提交沿用原任务。
-- `COS_START_AT` 留空时，新任务写 OSS。存量文件和已生成的预览按已记录的位置读取。有文件在用时，继续保留对应桶的配置和访问权限。
-- 使用私有 COS 桶，桶名含 APPID 后缀。为应用账号授予 `cos/` 下的读写、分片及查询权限，归档原件需要取回权限。恢复大文件时 SDK 还会列举桶内未完成的分片上传。网页所用的精确来源加入桶 CORS，COS 的签名域名加入站点 CSP 的 `img-src`、`media-src` 和 `connect-src`。若默认域名限制浏览器预览，填写已绑定 COS 的 HTTPS 自定义域名。 [腾讯云上传与权限](https://cloud.tencent.com/document/product/436/65820) · [COS 签名域名](https://cloud.tencent.com/document/faq/436/106517)
-- 安装更新后的 `backend/requirements.txt`，重启 API 和预览工作进程。COS 照片由 `generate-previews --watch` 校验原件并生成 WebP，视频沿用 FFmpeg 生成压缩预览和封面。预览完成后可通过云存储或服务器缓存浏览。原件使用标准存储，`OSS_ARCHIVE_ORIGINALS` 控制 OSS 的自动归档标记。
+浏览器和 App 用短期分片签名直传 COS。签名默认使用桶的公网域名，`COS_CUSTOM_DOMAIN` 可指定已绑定 COS 的 HTTPS 域名。API、预览、搜索及备份访问 `<BucketName-APPID>.cos-internal.<Region>.tencentcos.cn`。客户端从站点同源链接获取预览和原件。部署前在 CVM 验证内网域名可解析并可访问。 [COS 内网域名](https://cloud.tencent.com/document/product/436/67768)
 
-### 腾讯云内网访问
-
-后端部署在与 COS 桶同地域的腾讯云 CVM 时，默认桶域名可经腾讯云 DNS 解析到内网。设置 `COS_USE_INTERNAL_ENDPOINT=true` 可让服务端直接使用专用内网域名 `<BucketName-APPID>.cos-internal.<Region>.tencentcos.cn`，适用于上传转存、预览回源和备份。客户端直传、直读和原件下载仍使用公网签名域名，优先使用 `COS_CUSTOM_DOMAIN`。重启 API 和预览进程后，可在部署服务器通过 `nslookup` 核对桶域名解析。 [腾讯云 CVM 访问 COS](https://intl.cloud.tencent.com/zh/document/product/213/43475) · [COS 专用内网域名](https://cloud.tencent.com/document/product/436/67768)
+已有站点切换时，复制对象需保留数据库记录的原键和文件内容，以及原件的 `x-cos-meta-sha256` 元数据。已复制的预览可以独立浏览。缺失原件会显示暂不可下载，复制到对应键后可重新请求。`verify-cos` 核对原件的大小、CRC64 和 SHA-256 元数据。
 
 ## 人物与宠物关联
 
@@ -31,24 +24,17 @@ COS_USE_INTERNAL_ENDPOINT=false
 
 ## 数据流与完整性
 
-浏览器选择原件 → 范围读取元数据 → 4 MiB 分块计算 SHA-256 和 CRC64/XZ → 用户确认 → API 创建媒体和上传任务 → 浏览器 PUT 到服务器，由服务器写入指定的对象存储 → API 查询分片并完成合并 → HEAD 验证大小与 CRC64 → 全部资源完成后发布媒体。
+客户端流式计算 SHA-256 与 CRC64/XZ。API 创建上传任务，返回短期签名，客户端直接向 COS PUT。API 查询已上传分片、合并并经内网验证对象大小和 CRC64。全部资源完成后发布影像。新原件使用 `originals/YYYY/MM/UUID.ext`，上传的预览使用 `previews/YYYY/MM/UUID.ext`，头像使用 `avatars/`。合并时禁止覆盖。完整备份会重新计算原件字节的 SHA-256。 [COS CRC64 校验](https://intl.cloud.tencent.com/document/product/436/44906)
 
-原件使用 `originals/YYYY/MM/UUID.ext`，附带的预览使用 `previews/YYYY/MM/UUID.ext`。COS 的对象键带 `cos/` 前缀。服务端使用唯一键，并在合并请求中附带对应云的禁止覆盖请求头。分片 ETag 用于标识分片，整文件 CRC64 由服务端比对云存储返回的 `x-oss-hash-crc64ecma` 或 `x-cos-hash-crc64ecma`。SHA-256 记录在数据库和对象元数据。CLI 完整备份会读取全部字节并重新计算 SHA-256。 [COS CRC64 校验](https://intl.cloud.tencent.com/document/product/436/44906)
+客户端按任务返回的分片大小续传，查询 COS 已确认的分片。签名有效 15 分钟，任务有效 7 天。iOS 后台 URLSession 继续从本机文件发送分片。
 
-上传保留 EXIF 和原件字节。列表、头像和日记封面使用最长边 480px 的 WebP，详情使用最长边 1600px 的 WebP，视频列表仅加载封面。OSS 在后台预览尚未就绪时支持实时图片处理。私有签名有效期 300 秒。`/media/{mid}/files/{fid}/url` 默认 `purpose=preview`，显式请求 `purpose=original` 或 `download=true` 才返回原件。回收站指定 `status=deleted`，仅可预览账号可见的已删除影像。
-
-原生 iOS 按影像类型选择上传路线。普通视频传 `via=oss` 请求云存储直传地址，服务端按任务返回 OSS 或 COS 的签名。普通照片和实况照片传 `via=server`，分片由家庭服务器接收。账号中的「预览设置」控制预览来源，默认从服务器加载。
-
-- 经服务器上传的照片和实况照片使用短期签名的 `PUT /api/upload-parts/{tid}/{number}`。iOS 主 App 可同时上传 3 项影像，经服务器上传的每项最多同时发送两个分片。主 App 请求暂存回执时，服务器校验长度、持久保存分片并立即回执，再由后台转存。续传会跳过服务器已暂存或云存储已确认的分片。云端合并并通过完整性校验后标记完成。
-- 「预览设置 → 从服务器加载」向媒体地址接口传 `via=server`。首个请求从对象所在桶拉取缩略图或预览，同时写入服务器磁盘并向 App 流式传输。短期签名的预览链接支持 `HEAD` 和单个 HTTP `Range`。后续请求直接读取缓存。查看或下载原件使用该原件所在桶的签名。
+列表、头像和日记封面使用最长边 480px 的 WebP，详情使用最长边 1600px 的 WebP，视频列表加载封面。预览生成后，API 首次从 COS 内网读取并边传输边缓存。原件由 API 从 COS 内网流式读取。`/media/{mid}/files/{fid}/url` 返回 5 分钟有效的同源地址。查看原件使用 `purpose=original`，下载使用 `download=true`。预览和原件支持 `HEAD` 与单个 HTTP `Range`。回收站的 `status=deleted` 仅授权预览可见的已删除影像。
 
 视频由独立 `generate-previews` 工作进程生成 H.264 / AAC MP4，最长边不超过 1280px、短边不超过 720px，最高 30fps，CRF 28、码率上限 2.2 Mbps、faststart。HLG / PQ 输入通过 FFmpeg tone mapping 转为 SDR。按 SHA-256 去重，每个唯一视频只需读取一次原件，生成 `previews/video-v1/{sha256}.mp4`，完成后播放只读取该副本。工作进程下载到临时目录，检查大小和实际 SHA-256，再转码上传；结束清理临时文件。缓存状态保存在 MySQL `video_preview`，不计入原件清单和备份，丢失后可重新生成。MySQL 命名锁确保同一个库只有一个生成进程，异常退出的 processing 任务下次启动重试；failed 任务通过 `generate-previews --retry-failed` 重试。新增已完成上传和历史视频都由工作进程自动发现。
 
 图片支持按钮、滚轮、双指缩放与放大后拖动。视频播放器提供进度、音量、倍速和全屏，点击播放才加载视频数据；Live Photo 默认使用照片和视频叠放预览，电脑悬停、手机长按或点击 LIVE 时播放，结束、松手或滑动取消后淡回静态照片。原文件按钮标注原件大小，HEIC 原件仅在用户主动查看时使用 heic-to 兼容解码。生产 CSP 保留 `worker-src 'self' blob:`。预览不支持的格式显示提示，绝不自动回退下载原件；原始视频编码是否可播放仍取决于浏览器，可下载原件在系统播放器打开。
 
-OSS 图片处理与截帧可能有处理费用，生成视频预览也有首次读取流量、额外对象存储和 CPU 开销；节省的是后续重复浏览与播放的流量。生产建议把工作进程放在 OSS 同地域服务器，并按实际账单检查收益。
-
-浏览器每份文件顺序分片上传，每片失败自动重试 3 次并重新签名。任务有效 7 天，签名有效 15 分钟，下载 URL 有效 5 分钟。重新打开页面后从“接着珍藏”选择原文件，SHA-256 和大小必须一致，恢复时读取 OSS 已上传分片并跳过它们。浏览器没有后台永久运行保证，大视频上传时应保持前台。多个 Live Photo 资源分别恢复，最后一份完成后媒体出现。
+浏览器从「接着珍藏」续传时，需要重新选择 SHA-256 和大小一致的原文件。实况照片的资源分别续传，最后一份完成后媒体出现。
 
 完整性错误返回 409，媒体不会发布。若已合并对象与声明不一致，保留记录供核查，重新创建上传任务。每日清理会中止过期分片，保留已完成对象以供恢复调查，不执行自动物理删除。
 
@@ -58,35 +44,11 @@ OSS 图片处理与截帧可能有处理费用，生成视频预览也有首次�
 
 iOS 提交限制性权限使用 `POST /api/uploads/with-permissions`，其余分片及完成接口相同。续传使用首次提交的权限。检测到相同原件且权限与现有记录不一致时返回 409，现有权限保持原值。升级时先执行迁移 `0032_link_sharing`，再更新 API。
 
-## Bucket 与 RAM
+## Bucket 权限与网页 CORS
 
-1. Bucket 访问权限为私有，关闭公共读写，开启阻止公共访问。
-2. 开启版本控制。应用不授予删除权限，清理器只中止分片。版本控制与离线备份共同使用。
-3. RAM 专用用户参考 `deploy/oss-ram-policy.json`，将 bucket 名替换为实际值，仅授予 originals / previews 前缀的 GetObject / PutObject / AbortMultipartUpload / ListParts。备份工具使用同范围权限即可。
-4. `OSS_REGION` 必须是如 `cn-hangzhou` 的地域标识，endpoint 为 `https://oss-cn-hangzhou.aliyuncs.com`。使用官方 SDK AuthV4 签名，永久密钥从不下发浏览器。
-5. 浏览器 CORS 参考 `deploy/oss-cors.xml`。AllowedOrigin 精确为家庭站点 origin，允许 PUT / GET / HEAD，允许签名与内容头，暴露 ETag 和 CRC64。开发时单独添加 `http://127.0.0.1:5173`，生产移除开发来源。
-6. URL 签名由数据库中的文件 ID 推导 Key。接口没有任意对象 Key 签名能力，且上传授权仅任务创建人可以获取。
-
-不要关闭 SDK 的 CRC 检查，不要授予 Bucket 公共访问来解决跨域问题。调试 CORS、签名时查看 OSS request-id，请勿把完整带签名 URL 粘贴到日志或公开问题单。
-
-从本地环境发布到服务器后，必须在 Bucket CORS 中增加浏览器实际访问的 origin。修改应用的 `ALLOWED_ORIGIN` 或 Nginx CSP 不会同步修改 OSS；仅允许本地开发地址时，文件仍可入队、任务仍可创建，但直传会报“OSS 网络请求失败”。HTTP 和 HTTPS、不同端口分别属于不同 origin，不能互相替代。
-
-可用下面的无文件写入预检核对实际站点；替换示例域名和地域。成功响应应允许请求中的 Origin、PUT 和 Content-Type；预检成功后，再从该站点使用合成文件验证真实上传及完整性。
-
-```bash
-curl -i -X OPTIONS 'https://your-private-bucket.oss-cn-hangzhou.aliyuncs.com/verification/cors-probe' \
-  -H 'Origin: https://yearly.example.com' \
-  -H 'Access-Control-Request-Method: PUT' \
-  -H 'Access-Control-Request-Headers: content-type'
-```
-
-## 中国内地 Endpoint 与自定义域名
-
-新开通的中国内地 OSS 账户可能受到默认公网域名访问、默认域名预览或流量接入限制。实际限制以当前账户控制台和 OSS 官方提示为准，不假设仅填 Bucket endpoint 就一定可用。
-
-可行部署路径是准备已备案域名，例如 `media.example.com`，在 OSS 控制台完成域名绑定，按控制台要求配置 CNAME、HTTPS 证书，再设置 `OSS_CUSTOM_DOMAIN=https://media.example.com`。SDK 使用 `is_cname=True`，仍保留正确 `OSS_REGION` 进行 V4 签名。前端 CSP 和 CORS 同时匹配站点与 OSS 域名。该域名必须直接指向 OSS，避免将数 GB 媒体流量绕回应用 Nginx。
-
-签名时使用的域名必须与实际上传请求域名完全一致，不要在生成 V4 URL 后自行替换 Host。HTTPS 页面不得使用 HTTP OSS endpoint。使用适用地域的 OSS 自定义域名路径，并按账户能力复核下载 / 预览响应，所有上传大小与校验不受格式预览能力影响。
+- 使用私有 Bucket。应用账号按需授予 `originals/`、`previews/` 和 `avatars/` 的读写与分片权限。原件启用归档时需恢复对象权限。
+- 按 [CORS 模板](../deploy/cos-cors.xml) 将网页实际来源加入 COS CORS，允许签名 PUT 和 Content-Type。Nginx CSP 的 `connect-src` 添加上传签名域名，图片和视频保持同源。 [COS CORS](https://cloud.tencent.com/document/product/436/13318)
+- 验收时检查浏览器 PUT 的目标及完整性校验结果，再验证同源预览和原件下载。
 
 ## 照片解析
 
@@ -155,7 +117,7 @@ Mac「照片」App 直接拖拽到浏览器通常只交付静态导出副本。�
 
 PhotoKit 读取 PHAsset 的未修改 `.photo` / `.video`，Live Photo 同组 `.photo + .pairedVideo`；只有完整尺寸编辑后资源可用时会明确提示，不混用不同版本。原始字节直接写入私有缓存，不转 HEIC/JPEG、不转码 MOV。使用可取消的 PHAssetResourceManager 字节流，以支持 iCloud 下载进度、取消和磁盘预算。
 
-原生端按 4 MiB 流式计算 SHA-256 与 CRC64/XZ，上传按 API 任务实际返回的 `part_size`（当前代码默认 **16 MiB**，与上文历史 4 MiB 文案不同）。复用 `/uploads`、`/{id}`、`/{id}/sign`、`/{id}/complete` 及现有去重、关联和 HEAD 校验。一次创建 Live Photo 两份资源，全部完成才发布。原生请求可选携带 `Idempotency-Key`，服务端用原有元数据 JSON 保存回执，避免创建响应丢失后重复创建；无需数据库迁移。创建阶段锁定当前读，阻止不同账号并发创建相同原件；重复未完成任务返回 409，同一幂等请求仍能恢复。已完成重复跳过 OSS 上传并合并关联。
+原生端按 4 MiB 流式计算 SHA-256 与 CRC64/XZ，上传按 API 任务实际返回的 `part_size`（当前代码默认 **16 MiB**，与上文历史 4 MiB 文案不同）。复用 `/uploads`、`/{id}`、`/{id}/sign`、`/{id}/complete` 及现有去重、关联和 HEAD 校验。一次创建 Live Photo 两份资源，全部完成才发布。原生请求可选携带 `Idempotency-Key`，服务端用原有元数据 JSON 保存回执，避免创建响应丢失后重复创建；无需数据库迁移。创建阶段锁定当前读，阻止不同账号并发创建相同原件；重复未完成任务返回 409，同一幂等请求仍能恢复。已完成重复跳过 COS 上传并合并关联。
 
 任务和缓存跨启动保存；进入后台暂停，前台续传；强制结束后需继续任务，不承诺无限后台运行。缓存上限 8 GiB，预留 512 MiB。原生元数据中 PhotoKit 辅助日期/GPS 与原始嵌入值分开，不把导入时间当拍摄时间。详见[中文 iOS 开发、使用、免费安装与续签说明](../ios/README.md)，包含实际测试范围和未完成的真机验收项。免费 Personal Team 的签名需按 Apple 的 7 天有效期重新安装续签。
 
@@ -195,7 +157,7 @@ WebKit 已登记[多选照片准备期间没有反馈的问题](https://bugs.web
 
 孩子档案支持直接选择 JPG、PNG、WebP、HEIC / HEIF 图片（最大 20 MB），本地预览后随档案保存上传。浏览器按中心裁出正方形并压缩到不超过 512×512 的 JPEG，不携带原图 EXIF / GPS。独立头像仅保存压缩副本，原始家庭影像仍需从正常上传入口收藏。
 
-头像沿用私有 OSS、分片完整性校验和短期签名读取，按 `purpose=avatar` 与普通影像隔离；不会出现在媒体列表、日历 / 年龄时间线或回忆数量中。头像对象保存在 `avatars/` 下，计入实际存储用量并包含在原有完整备份 / 恢复流程中。已有照片仍可直接设为头像。更换或清除只改变档案引用，不删除家庭原件。
+头像沿用私有 COS、分片完整性校验和短期签名读取，按 `purpose=avatar` 与普通影像隔离；不会出现在媒体列表、日历 / 年龄时间线或回忆数量中。头像对象保存在 `avatars/` 下，计入实际存储用量并包含在原有完整备份 / 恢复流程中。已有照片仍可直接设为头像。更换或清除只改变档案引用，不删除家庭原件。
 
 
 ## 拖动整理与恢复默认排序

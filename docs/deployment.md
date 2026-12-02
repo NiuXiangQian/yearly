@@ -58,21 +58,11 @@ export PYTHONPATH="$PWD/backend"
 
 也可手动导入 `deploy/schema-mysql57.sql`，之后执行 `alembic -c backend/alembic.ini stamp 0013`。然后运行 `./scripts/manage.sh production migrate` 同步后续迁移。两个入口任选其一。已有库执行该迁移命令后再启动新版后端。账户与日志迁移为 `0013`，历史文件夹和档案缺少创建人时由管理员管理，修改日志从升级后开始记录。所有表为 InnoDB / utf8mb4，ID 使用 BIGINT，时间为 DATETIME(3)，坐标为 DECIMAL，原始元数据为 JSON。模型没有 MySQL 8 专属 SQL。
 
-## 3. 配置私有对象存储
+## 3. 配置腾讯云 COS
 
-按 [存储与元数据说明](storage-and-metadata.md) 创建或选择私有 Bucket，配置 V4 所需地域、CORS、RAM 权限及 HTTPS 域名。生产配置使用独立 RAM 用户密钥，禁止使用主账号密钥。只将密钥放在服务器 `.env.production`。
+按 [存储与元数据说明](storage-and-metadata.md#腾讯云-cos) 配置私有 COS 桶、网页 CORS 和上传签名域名。将密钥保存于服务器的环境文件。API 和媒体工作进程部署在与桶相同的腾讯云地域。
 
-同时使用腾讯云 COS 时，按 [双存储配置](storage-and-metadata.md#阿里云-oss-与腾讯云-cos) 设置桶和启用时间。更新 Nginx 的 COS 签名域名和 COS 桶 CORS，更新依赖并重启 API 及预览服务。
-
-### 原件深度冷归档与独立预览
-
-执行数据库迁移 `0015`，安装更新后的 `backend/requirements.txt`，并启动现有 `generate-previews --watch` 服务。任务同时保存照片的 480px / 1600px WebP、视频 MP4 与 WebP 封面。旧文件自动补齐，失败任务可通过 `generate-previews --retry-failed` 重新生成。OSS 拒绝处理超大图片时，后台从已校验原件本地生成 WebP，HEIC 由 pillow-heif 解码。
-
-新上传原件使用标准存储。部署时保持 `OSS_ARCHIVE_ORIGINALS=false`，并在对应 OSS 桶禁用生命周期规则 `yearly-originals-deep-archive-v1`。升级配置后重启预览任务，使其停止给原件添加归档标签。照片和视频的独立预览照常生成。同地域 ECS 后台可配置 `OSS_INTERNAL_ENDPOINT`，API 为浏览器签发地址继续使用公网 Endpoint / 自定义域名。
-
-新增权限见 `deploy/oss-ram-policy.json`。原件深度冷归档采用本地冗余，最短保留期 180 天。查看原件接口返回 archived / restoring 状态，登录用户可通过 POST `/api/media/{mid}/files/{fid}/restore` 申请 Bulk 解冻，通常 48 小时，完成后提供 1 天下载窗口。Web 展示解冻申请与状态，iOS 保存到相册时为 Live Photo 的两份原件一起申请解冻。公开分享继续读取独立预览。
-
-`backup` 会为缺少本地备份的归档原件申请解冻，保留本次已下载文件并提示解冻后重试。清单恢复会清除旧 Bucket 的归档就绪标记，目标环境照常生成预览。
+安装 `backend/requirements.txt`，重启 API、预览和搜索等后台进程。原件写入标准存储，`generate-previews --watch` 生成 WebP 及压缩 MP4 预览，失败项可用 `generate-previews --retry-failed` 重试。已有站点切换时，COS 对象沿用数据库记录中的键。
 
 ## 4. 构建静态前端
 
@@ -86,7 +76,7 @@ npm run build
 cd ..
 ```
 
-前端固定使用同源 `/api`，无需向前端注入数据库密码或 OSS 永久密钥。更新应用时先构建到临时发布目录，再原子切换版本目录，避免用户加载到半份 dist。
+前端固定使用同源 `/api`，无需向前端注入数据库密码或 COS 永久密钥。更新应用时先构建到临时发布目录，再原子切换版本目录，避免用户加载到半份 dist。
 
 ## 5. 启动 systemd
 
@@ -118,7 +108,7 @@ journalctl -u yearly-previews.service
 
 iOS 的服务器传输模式使用 `MEDIA_TRANSFER_DIRECTORY`。systemd 单元共用 `/var/lib/yearly-media`。Docker 部署时，将同一个持久卷挂载给 API、视频预览和清理进程，设置 `MEDIA_TRANSFER_DIRECTORY` 为容器内的挂载路径，并让进程有读写权限。预览缓存默认上限为 8 GiB，可通过 `PREVIEW_CACHE_MAX_BYTES` 调整，超限时清理最久未访问的预览副本。更新 Nginx 时保留专门的 `/api/upload-parts/` 路由及其 64 MiB 请求上限，其余元数据接口继续使用 2 MiB 上限。
 
-把 `deploy/nginx.conf` 合并到已有 Nginx 的 `http {}` 范围，替换站点域名、证书、静态根路径与 CSP 中的 OSS / 自定义域名。`log_format` 和 `limit_req_zone` 属于 http 级别，不要放入 server 块。此文件供已有 Nginx 使用。
+把 `deploy/nginx.conf` 合并到已有 Nginx 的 `http {}` 范围，替换站点域名、证书、静态根路径与 CSP 中的 COS / 自定义域名。`log_format` 和 `limit_req_zone` 属于 http 级别，不要放入 server 块。此文件供已有 Nginx 使用。
 
 ```bash
 sudo nginx -t
@@ -132,14 +122,14 @@ curl --fail https://yearly.example.com/api/health
 
 例如部署到 `https://example.com/yearly/` 时，后端设置 `APP_BASE_PATH=/yearly`、`ALLOWED_ORIGIN=https://example.com`、`COOKIE_SECURE=true`。Origin 只包含协议、域名和可选端口。Cookie 作用路径会设置为 `/yearly/`。
 
-在 `frontend/` 执行 `npm run build -- --base /yearly/`，将 dist 放在 `/opt/yearly/www/yearly/`。在主域名的 HTTPS server 块 include [子路径配置](../deploy/nginx-yearly-subpath.conf)，设置实际静态目录、上游端口和 OSS 域名，并按主配置定义 `yearly_auth` 限速区。代理把 `/yearly/api/` 转为后端 `/api/`。验证 `https://example.com/yearly/api/health`，并将 `https://example.com` 加入私有 OSS 的 CORS 精确来源以支持网页直传。
+在 `frontend/` 执行 `npm run build -- --base /yearly/`，将 dist 放在 `/opt/yearly/www/yearly/`。在主域名的 HTTPS server 块 include [子路径配置](../deploy/nginx-yearly-subpath.conf)，设置实际静态目录、上游端口和 COS 域名，并按主配置定义 `yearly_auth` 限速区。代理把 `/yearly/api/` 转为后端 `/api/`。验证 `https://example.com/yearly/api/health`，并将 `https://example.com` 加入私有 COS 的 CORS 精确来源以支持网页直传。
 
 iPhone 的站点地址填完整 `https://example.com/yearly/`。同域的不同路径共享浏览器的同源权限，应只与受信任的站点内容共用域名。
 
 ## 7. 发布检查
 
 1. 浏览器登录，确认 Cookie 有 HttpOnly、Secure、SameSite=Strict。
-2. 新增两个不同生日的孩子，上传一份共同照片。网络面板应显示 PUT 目标为 OSS 域名，API 不出现文件二进制。
+2. 新增两个不同生日的孩子，上传一份共同照片。网络面板应显示 PUT 目标为 COS 域名，API 不出现文件二进制。
 3. 核对两个孩子时间线及全部时间线数量，下载原件比较 SHA-256。
 4. 测试大视频分片中断，刷新后重新选择同一原件恢复，旧分片应跳过。
 5. HEIC / MOV 的本机兼容性、Live Photo 双文件、GPS 和拍摄时间需用实际设备原件复核。
@@ -147,8 +137,8 @@ iPhone 的站点地址填完整 `https://example.com/yearly/`。同域的不同�
 
 ## 运维
 
-- `journalctl -u yearly.service` 查看不含访问参数的服务日志。应用隐藏 SQL 参数，OSS SDK 日志级别为 WARNING，错误接口不返回 OSS SDK 原始签名 URL。
-- `yearly-cleanup.timer` 每日清理过期授权、未完成分片及认证记录。原始对象始终保留。OSS 生命周期另设“清理未完成分片”，不要给 originals 配置自动过期。
+- `journalctl -u yearly.service` 查看不含访问参数的服务日志。应用隐藏 SQL 参数，COS SDK 日志级别为 WARNING，错误接口不返回 COS SDK 原始签名 URL。
+- `yearly-cleanup.timer` 每日清理过期授权、未完成分片及认证记录。原始对象始终保留。COS 生命周期另设“清理未完成分片”，不要给 originals 配置自动过期。
 - 备份任务与恢复在维护窗口运行，停写后创建完整快照。系统导出包含家庭隐私，备份目录设为 700，文件 600，加密异地保存。
 - 修改 SESSION_SECRET 会使所有已登录会话失效。密码修改会注销该账户所有会话。
-- 首次真实部署前执行 `scripts/test.sh`，确认 Nginx / MySQL / OSS 参数符合本机环境。仓库提供部署能力，本地开发验证不代表线上发布。
+- 首次真实部署前执行 `scripts/test.sh`，确认 Nginx / MySQL / COS 参数符合本机环境。仓库提供部署能力，本地开发验证不代表线上发布。

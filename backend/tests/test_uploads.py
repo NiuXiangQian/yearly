@@ -1,9 +1,7 @@
 import hashlib
 import pytest
-import oss2
 from sqlalchemy import select
 from app.models import Media, MediaFile, UploadTask
-from app.storage import OSSStorage
 from conftest import upload, child, file_payload
 
 
@@ -135,20 +133,3 @@ def test_upload_validation_and_ownership(context):
     client.cookies.set("yearly_session", "member")
     client.headers["X-CSRF-Token"] = "csrf-member"
     assert client.get(f"/api/uploads/{task['id']}").status_code == 403
-
-
-def test_production_v4_scoped_signature(monkeypatch):
-    from app.config import settings
-
-    cfg = settings()
-    monkeypatch.setattr(cfg, "oss_bucket", "example-private-bucket")
-    monkeypatch.setattr(cfg, "oss_access_key_id", "test-id")
-    monkeypatch.setattr(cfg, "oss_access_key_secret", "test-secret")
-    storage = OSSStorage()
-    f = MediaFile(oss_object_key="originals/uuid.jpg", original_filename="原始.jpg")
-    url = storage.sign_part(f, "opaque-upload-id", 1)
-    assert "OSS4-HMAC-SHA256" in url
-    assert "partNumber=1" in url
-    assert "uploadId=opaque-upload-id" in url
-    assert "originals" in url
-    assert "test-secret" not in url

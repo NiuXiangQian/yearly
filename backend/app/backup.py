@@ -136,18 +136,17 @@ def backup_objects(directory, storage):
             .where(MediaFile.upload_status == "complete")
             .execution_options(yield_per=100)
         ):
-            provider = storage.for_key(file.oss_object_key)
-            verify_object(file, provider.head(file))
+            verify_object(file, storage.head(file))
             target = directory / "objects" / str(file.id)
             if not target.exists() or hash_file(target) != file.sha256:
-                status = provider.original_status(file)
+                status = storage.original_status(file)
                 if status != "ready":
                     if status == "archived":
-                        provider.restore_original(file)
+                        storage.restore_original(file)
                     waiting_for_restore += 1
                     continue
                 temporary = target.with_suffix(".partial")
-                provider.download_object(file.oss_object_key, temporary)
+                storage.download_object(file.oss_object_key, temporary)
                 if (
                     temporary.stat().st_size != file.file_size
                     or hash_file(temporary) != file.sha256
@@ -219,12 +218,11 @@ def restore_manifest(path, owner_id, storage=None, object_directory=None):
                 ):
                     raise ValueError(f"备份原件缺失或 SHA-256 不一致 file_id={row['id']}")
                 file = MediaFile(**row)
-                provider = storage.for_key(file.oss_object_key)
-                file.oss_bucket = provider.bucket_name
-                info = provider.head(file)
+                file.oss_bucket = storage.bucket_name
+                info = storage.head(file)
                 if info is None:
-                    provider.restore_file(file, source)
-                    info = provider.head(file)
+                    storage.restore_file(file, source)
+                    info = storage.head(file)
                 verify_object(file, info)
         avatars = []
         for model in TABLES:
@@ -233,7 +231,7 @@ def restore_manifest(path, owner_id, storage=None, object_directory=None):
             for original in rows(model.__tablename__):
                 row = dict(original)
                 if model is MediaFile and storage and object_directory:
-                    row["oss_bucket"] = storage.for_key(row["oss_object_key"]).bucket_name
+                    row["oss_bucket"] = storage.bucket_name
                 if model is MediaFile:
                     # Eligibility belongs to the target bucket and its newly generated derivatives.
                     row["archive_tagged_at"] = None

@@ -5,8 +5,6 @@ import secrets
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta
 from typing import Literal
-import anyio
-import oss2
 from fastapi import FastAPI, Depends, HTTPException, Request, Response, Query
 from fastapi.encoders import jsonable_encoder
 from fastapi.exception_handlers import request_validation_exception_handler
@@ -18,8 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from argon2.exceptions import VerificationError
 from qcloud_cos.cos_exception import CosException, CosServiceError
 from .config import settings
-from .db import get_db, now, SessionLocal
-from .upload_relay import relay_uploads
+from .db import get_db, now
 from .models import (
     User,
     UserSession,
@@ -82,11 +79,13 @@ from .media_map import router as media_map_router
 from .media_batches import router as media_batches_router
 from .visibility import MediaRestriction, visible_media_query, visible_query, visible_row
 from .accounts import require_editable
-from .storage import get_storage, get_transfer_storage, preview_resource
-from .media_transfer import CACHED_PREVIEW_PATH, verify_transfer
+from .storage import get_storage, preview_resource
+from .media_transfer import (
+    CACHED_PREVIEW_PATH, ORIGINAL_FILE_PATH, original_response, transfer_url, verify_transfer,
+)
 from .preview_cache import get_preview_cache
 from .shares import router as share_router
-from .uploads import UPLOAD_PARTS_PATH, parts_router, router as upload_router
+from .uploads import router as upload_router
 from .ai_search import router as ai_search_router
 from .faces import router as face_router
 from .curation import router as curation_router
@@ -102,7 +101,6 @@ from .folders import (
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s"
 )
-logging.getLogger("oss2").setLevel(logging.WARNING)
 logging.getLogger("qcloud_cos").setLevel(logging.WARNING)
 
 
@@ -115,12 +113,7 @@ async def lifespan(app):
         not cfg.cookie_secure or not cfg.allowed_origin.startswith("https://")
     ):
         raise RuntimeError("生产环境需要 HTTPS 和 Secure Cookie")
-    async with anyio.create_task_group() as tasks:
-        tasks.start_soon(relay_uploads)
-        try:
-            yield
-        finally:
-            tasks.cancel_scope.cancel()
+    yield
 
 
 app = FastAPI(
@@ -134,7 +127,6 @@ app = FastAPI(
 from .organization import router as organization_router
 app.include_router(organization_router)
 app.include_router(upload_router)
-app.include_router(parts_router)
 app.include_router(folder_router)
 app.include_router(share_router)
 app.include_router(ai_search_router)
@@ -148,13 +140,11 @@ app.include_router(media_batches_router)
 
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
-    path = request.url.path.removeprefix(settings().app_base_path)
-    part_upload = request.method == "PUT" and path.startswith(UPLOAD_PARTS_PATH + "/")
-    if request.method in ("POST", "PUT", "PATCH") and not part_upload:
+    if request.method in ("POST", "PUT", "PATCH"):
         length = request.headers.get("content-length")
         if length is None or not length.isdigit() or int(length) > 2 * 1024 * 1024:
             return JSONResponse(
-                {"detail": "API 仅接受不超过 2 MiB 的 JSON，请使用原件分片上传接口"},
+                {"detail": "API 仅接受不超过 2 MiB 的 JSON，请使用云存储分片上传地址"},
                 status_code=413,
             )
     response = await call_next(request)
@@ -165,10 +155,9 @@ async def security_headers(request: Request, call_next):
     return response
 
 
-@app.exception_handler(oss2.exceptions.OssError)
 @app.exception_handler(CosException)
 def object_storage_error(request, exc):
-    status = exc.get_status_code() if isinstance(exc, CosServiceError) else getattr(exc, "status", None)
+    status = exc.get_status_code() if isinstance(exc, CosServiceError) else None
     logging.getLogger("yearly").warning(
         "Object storage operation failed type=%s status=%s",
         type(exc).__name__,
@@ -821,7 +810,6 @@ def file_url(
     download: bool = False,
     purpose: Literal["thumbnail", "preview", "original"] = "preview",
     status: Literal["active", "deleted"] = "active",
-    via: Literal["oss", "server"] = "server",
     db=Depends(get_db),
     user=Depends(current_user),
     storage=Depends(get_storage),
@@ -838,18 +826,22 @@ def file_url(
     if not file:
         raise HTTPException(404, "原件不存在")
     if download or purpose == "original":
-        provider = storage.for_key(file.oss_object_key)
-        status = provider.original_status(file)
-        if status != "ready":
-            return {"url": None, "status": status, "message": "原件已深度归档，解冻通常需要48小时，完成后可下载1天。"}
+        availability = storage.original_status(file)
+        if availability != "ready":
+            message = (
+                "原件暂未在云存储中就绪"
+                if availability == "unavailable"
+                else "原件已深度归档，解冻通常需要48小时，完成后可下载1天。"
+            )
+            return {"url": None, "status": availability, "message": message}
         return {
-            "url": provider.download_url(file, download),
+            "url": transfer_url(f"{ORIGINAL_FILE_PATH}/{fid}", 300, download=download),
             "expires_in": 300,
             "mime_type": file.mime_type,
             "file_size": file.file_size,
             "status": "ready",
         }
-    resource = preview_resource(db, storage, file, purpose, via=via)
+    resource = preview_resource(db, file, purpose)
     if resource["url"]:
         resource["expires_in"] = 300
     return resource
@@ -857,13 +849,34 @@ def file_url(
 
 @app.api_route(CACHED_PREVIEW_PATH, methods=["GET", "HEAD"], include_in_schema=False)
 def cached_preview(
-    request: Request, expires: int, key: str = Query(max_length=512),
-    process: str = Query(max_length=256), mime: Literal["image/jpeg", "image/webp", "video/mp4"] = "image/webp",
+    request: Request, expires: int, mime: Literal["image/webp", "video/mp4"],
+    key: str = Query(max_length=512),
     signature: str = Query(pattern=r"^[a-f0-9]{64}$"),
+    storage=Depends(get_storage),
 ):
-    verify_transfer(CACHED_PREVIEW_PATH, expires, signature, key=key, process=process, mime=mime)
+    verify_transfer(CACHED_PREVIEW_PATH, expires, signature, key=key, mime=mime)
     return get_preview_cache().response(
-        get_transfer_storage().for_key(key), key, process, mime, request.headers.get("range"), request.method == "HEAD",
+        storage, key, mime, request.headers.get("range"), request.method == "HEAD",
+    )
+
+
+@app.api_route(ORIGINAL_FILE_PATH + "/{fid}", methods=["GET", "HEAD"], include_in_schema=False)
+def original_file(
+    fid: int, request: Request, expires: int, download: bool,
+    signature: str = Query(pattern=r"^[a-f0-9]{64}$"),
+    db=Depends(get_db), storage=Depends(get_storage),
+):
+    verify_transfer(f"{ORIGINAL_FILE_PATH}/{fid}", expires, signature, download=download)
+    file = db.scalar(
+        select(MediaFile).join(Media, Media.id == MediaFile.media_id).where(
+            MediaFile.id == fid, MediaFile.upload_status == "complete", Media.status == "active",
+        )
+    )
+    if not file:
+        raise HTTPException(404, "原件不存在")
+    db.close()
+    return original_response(
+        storage, file, download=download, byte_range=request.headers.get("range"), head=request.method == "HEAD",
     )
 
 
@@ -876,7 +889,7 @@ def restore_original(
     file = next((f for f in media.files if f.id == fid and f.upload_status == "complete"), None)
     if not file:
         raise HTTPException(404, "原件不存在")
-    return {"status": storage.for_key(file.oss_object_key).restore_original(file),
+    return {"status": storage.restore_original(file),
             "message": "解冻通常需要48小时，完成后可下载1天。"}
 
 
@@ -994,15 +1007,15 @@ def system_settings(user=Depends(admin)):
     cfg = settings()
     return {
         "storage_configured": bool(
-            cfg.oss_bucket and cfg.oss_access_key_id and cfg.oss_access_key_secret
+            cfg.cos_bucket and cfg.cos_region and cfg.cos_secret_id and cfg.cos_secret_key
         ),
-        "bucket": cfg.oss_bucket,
-        "region": cfg.oss_region,
-        "custom_domain": cfg.oss_custom_domain,
+        "bucket": cfg.cos_bucket,
+        "region": cfg.cos_region,
+        "custom_domain": cfg.cos_custom_domain,
         "max_file_size": cfg.max_file_size,
         "part_size": cfg.upload_part_size,
         "registration": False,
-        "preview_policy": "原件独立保存，可选上传兼容预览，不执行服务端转码",
+        "preview_policy": "浏览预览和原件通过家庭站点读取",
         "yearly_permissions": "管理员拥有全部管理权限，普通账户只能编辑自己添加的内容，历史访客只读",
     }
 

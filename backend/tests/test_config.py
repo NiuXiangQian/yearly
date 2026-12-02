@@ -1,5 +1,4 @@
 import pytest
-from datetime import datetime, timezone
 from app import config
 
 
@@ -67,18 +66,4 @@ def test_production_profile_rejects_test_database(monkeypatch):
 def test_invalid_profile_is_rejected(monkeypatch):
     monkeypatch.setenv("APP_ENV", "development")
     with pytest.raises(ValueError, match="APP_ENV"):
-        config.settings()
-
-
-def test_cos_cutover_requires_an_explicit_timezone(monkeypatch):
-    monkeypatch.setenv("COS_START_AT", "")
-    assert config.settings().cos_start_at is None
-    config.settings.cache_clear()
-    monkeypatch.setenv("COS_START_AT", "2027-01-01T00:00:00+08:00")
-    assert config.settings().cos_start_at.astimezone(timezone.utc) == datetime(
-        2026, 12, 31, 16, tzinfo=timezone.utc
-    )
-    config.settings.cache_clear()
-    monkeypatch.setenv("COS_START_AT", "2027-01-01T00:00:00")
-    with pytest.raises(ValueError, match="timezone"):
         config.settings()

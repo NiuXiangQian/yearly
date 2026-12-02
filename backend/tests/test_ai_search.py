@@ -213,12 +213,11 @@ def test_index_uses_previews_and_does_not_repeat(context, provider):
     image = Image.new("RGB", (256, 256), "blue")
     raw = io.BytesIO(); image.save(raw, "PNG")
     reads = []
-    class Bucket:
-        def get_object(self, key):
-            reads.append(key)
-            assert key == "previews/test.webp"
-            return io.BytesIO(raw.getvalue())
-    context.storage.bucket = Bucket()
+    def read(key):
+        reads.append(key)
+        assert key == "previews/test.webp"
+        return raw.getvalue()
+    context.storage.read_object = read
     with context.db() as db:
         assert ai.index_one(db, context.storage) is False
         file = db.scalar(select(MediaFile).where(MediaFile.media_id == mid))

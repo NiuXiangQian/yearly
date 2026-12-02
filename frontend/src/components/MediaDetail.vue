@@ -289,8 +289,8 @@ async function trash() {
               <Download :size="14" /> {{ t("下载") }}
               {{ f.file_role === "preview" ? t("预览") : t("原件") }}
             </button>
-            <p v-if="downloadStates[f.id]?.status === 'archived' || downloadStates[f.id]?.status === 'restoring'" class="notice" role="status">
-              {{ t(downloadStates[f.id]?.message || "原件正在解冻") }}
+            <p v-if="downloadStates[f.id]?.message" class="notice" role="status">
+              {{ t(downloadStates[f.id]?.message ?? "") }}
               <button v-if="downloadStates[f.id]?.status === 'archived'" class="button small" :disabled="restoringFile === f.id" @click="restoreOriginal(f)">
                 {{ t("申请解冻原件 · 通常48小时") }}
               </button>
