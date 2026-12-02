@@ -365,10 +365,18 @@ def test_legacy_share_can_be_copied_without_invalidating_its_url(context):
 def test_video_only_returns_compressed_preview(context):
     file = file_payload(name="clip.mp4")
     file["mime_type"] = "video/mp4"
-    uploaded = upload(context, files=[file], media_type="video")
+    uploaded = upload(context, files=[file], media_type="video", duration_ms=90_750)
     mid = uploaded["media_id"]
     data = share(context)
     base = public(context, data)
+    for path in (base, base + "/days/2024-03-31"):
+        response = context.client.get(path)
+        assert response.status_code == 200
+        payload = response.json()
+        item = (payload["days"][0] if "days" in payload else payload)["items"][0]
+        assert item == {
+            "kind": "media", "id": mid, "title": "", "media_type": "video", "duration_ms": 90_750,
+        }
     assert context.client.get(f"{base}/media/{mid}/url").json()["url"] is None
     with context.db() as db:
         db.add(

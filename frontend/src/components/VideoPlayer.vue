@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { t } from "../lib/i18n";
+import { formatVideoTime } from "../lib/media-time";
 import { ref, nextTick, onMounted, onBeforeUnmount } from "vue";
 import {
   Play,
@@ -14,6 +15,7 @@ const props = defineProps<{
   poster?: string;
   autoplay?: boolean;
   initialSeconds?: number;
+  durationMs?: number;
 }>();
 const root = ref<HTMLElement>(),
   video = ref<HTMLVideoElement>();
@@ -37,8 +39,6 @@ onMounted(() => {
 onBeforeUnmount(() =>
   document.removeEventListener("fullscreenchange", fullscreenChanged),
 );
-const stamp = (seconds: number) =>
-  `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
 async function toggle() {
   if (playing.value) {
     video.value?.pause();
@@ -180,7 +180,8 @@ function keydown(e: KeyboardEvent) {
           <Pause v-if="playing" :size="20" /><Play v-else :size="20" />
         </button>
         <span class="player-time"
-          >{{ stamp(current) }} <span>/ {{ stamp(duration) }}</span></span
+          >{{ formatVideoTime(current) }}
+          <span>/ {{ formatVideoTime(duration || (durationMs ?? 0) / 1000) }}</span></span
         >
         <span class="player-spacer"></span>
         <button

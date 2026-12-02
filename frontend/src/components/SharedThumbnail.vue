@@ -1,10 +1,14 @@
 <script setup lang="ts">
-import { ref, onMounted, onBeforeUnmount } from "vue";
+import { computed, ref, onMounted, onBeforeUnmount } from "vue";
 import { Play, ImageOff } from "lucide-vue-next";
-import { cachedMediaResource, releaseMediaResource, waitForThumbnail } from "../lib/media-resource";
+import { cachedMediaResource, releaseMediaResource, waitForThumbnail, type SharedMedia } from "../lib/media-resource";
+import { formatVideoTime } from "../lib/media-time";
 import { t } from "../lib/i18n";
 import LivePhotoIcon from "./LivePhotoIcon.vue";
-const props = defineProps<{ base: string; media: any }>();
+const props = defineProps<{ base: string; media: SharedMedia }>();
+const duration = computed(() =>
+  props.media.duration_ms ? formatVideoTime(props.media.duration_ms / 1000) : "",
+);
 const root = ref<HTMLElement>(),
   url = ref(""),
   failed = ref(false),
@@ -60,7 +64,10 @@ onBeforeUnmount(() => {
     >
       <ImageOff v-if="failed" :size="24" />
     </div>
-    <span v-if="media.media_type === 'video'" class="type-icon shared-video-badge" :aria-label="t('视频')" role="img"><Play :size="13" fill="currentColor" /></span>
+    <span v-if="media.media_type === 'video'" class="type-icon shared-video-badge"
+      :class="{ 'above-caption': media.title.trim() }"
+      :aria-label="duration ? `${t('视频')} ${duration}` : t('视频')" role="img"
+    ><Play :size="13" fill="currentColor" aria-hidden="true" />{{ duration }}</span>
     <span
       v-else-if="media.media_type === 'live_photo'"
       class="type-icon shared-live-badge"
@@ -102,7 +109,21 @@ onBeforeUnmount(() => {
   backdrop-filter: blur(8px);
   pointer-events: none;
 }
-.shared-video-badge { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; }
+.shared-video-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.shared-video-badge.above-caption { top: 7px; bottom: auto; }
 .shared-live-badge {
   right: auto;
   left: 7px;

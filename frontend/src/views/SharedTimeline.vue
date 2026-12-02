@@ -23,7 +23,7 @@ import TimelineOrder from "../components/TimelineOrder.vue";
 import TimelineRail from "../components/TimelineRail.vue";
 import SharedMediaCardContent from "../components/SharedMediaCardContent.vue";
 import LivePhotoViewer from "../components/LivePhotoViewer.vue";
-import { cachedMediaResource, releaseMediaResource, type MediaResource } from "../lib/media-resource";
+import { cachedMediaResource, releaseMediaResource, type MediaResource, type SharedMedia } from "../lib/media-resource";
 import ImageViewer from "../components/ImageViewer.vue";
 import VideoPlayer from "../components/VideoPlayer.vue";
 const route = useRoute();
@@ -35,7 +35,6 @@ const base = `/public/shares/${encodeURIComponent(String(route.params.token))}`;
 const timelineOrder = ref(
   localStorage.getItem("yearly-shared-order") === "asc" ? "asc" : "desc",
 );
-type SharedMedia = { kind: "media"; id: number; title: string; media_type: string; child_ages?: { name: string; age: string }[] };
 type SharedDiary = { kind: "event"; id: number; title: string; content: string };
 type SharedItem = SharedMedia | SharedDiary;
 type SharedDay = { day: string; total: number; items: SharedItem[] };
@@ -639,7 +638,8 @@ onBeforeUnmount(() => {
         <div class="shared-viewer" @pointerdown.capture="beginSwipe" @pointerup.capture="endSwipe" @pointercancel.capture="swipe = undefined">
           <LivePhotoViewer v-if="live && preview" :key="selected.id" :src="preview" :alt="selected.title"
             :load-motion="motionSource" autoplay @error="previewFailed" />
-          <VideoPlayer v-else-if="video && !previewLoading" :key="selected.id" :poster="preview || undefined" :load-source="videoSource" />
+          <VideoPlayer v-else-if="video && !previewLoading" :key="selected.id"
+            :poster="preview || undefined" :duration-ms="selected.duration_ms" :load-source="videoSource" />
           <ImageViewer v-else-if="preview" :key="selected.id" :src="preview" :alt="selected.title"
             :min-zoom="1" :max-zoom="4" @error="previewFailed" />
           <div v-else class="shared-status">

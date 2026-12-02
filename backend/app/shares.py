@@ -581,6 +581,8 @@ def public_media(media, child_ages=None):
         "title": media.title,
         "media_type": media.media_type,
     }
+    if media.media_type == "video" and (media.duration_ms or 0) > 0:
+        item["duration_ms"] = media.duration_ms
     if child_ages:
         item["child_ages"] = child_ages
     return item
@@ -611,7 +613,7 @@ def entries(db, share, day, offset=0, limit=8, order="desc"):
     media_map = {
         m.id: m
         for m in db.execute(
-            select(Media.id, Media.title, Media.media_type).where(
+            select(Media.id, Media.title, Media.media_type, Media.duration_ms).where(
                 Media.id.in_(media_ids)
             )
         )

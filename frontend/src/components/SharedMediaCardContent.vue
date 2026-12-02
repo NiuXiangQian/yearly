@@ -1,15 +1,11 @@
 <script setup lang="ts">
 import SharedThumbnail from "./SharedThumbnail.vue";
 import { ageLabel } from "../lib/i18n";
+import type { SharedMedia } from "../lib/media-resource";
 
 defineProps<{
   base: string;
-  media: {
-    id: number;
-    title: string;
-    media_type: string;
-    child_ages?: { name: string; age: string }[];
-  };
+  media: SharedMedia;
 }>();
 </script>
 
@@ -19,7 +15,7 @@ defineProps<{
     <span
       v-if="media.title.trim()"
       class="shared-caption"
-      :class="{ 'with-live-badge': media.media_type === 'live_photo', 'with-video-badge': media.media_type === 'video' }"
+      :class="{ 'with-live-badge': media.media_type === 'live_photo' }"
     >{{ media.title }}</span>
   </div>
   <span v-if="media.child_ages?.length" class="shared-child-ages">
@@ -53,7 +49,6 @@ defineProps<{
 .shared-caption.with-live-badge {
   padding-left: 68px;
 }
-.shared-caption.with-video-badge { padding-right: 44px; }
 .shared-child-ages {
   display: block;
   padding: 5px 0 0;

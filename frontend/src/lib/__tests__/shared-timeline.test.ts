@@ -386,6 +386,28 @@ it("reveals a folded date and fetches an unloaded date only on navigation", asyn
   }
 });
 
+it("shows the duration of a shared video before downloading it", async () => {
+  const data = {
+    ...response(),
+    days: [{
+      day: "2024-01-02",
+      total: 1,
+      items: [{ ...items[0], media_type: "video", duration_ms: 90_750 }],
+    }],
+  };
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (path.includes("/url?")) return { url: "/poster.jpg", status: "ready" };
+    return data;
+  });
+  await mount();
+  await vi.waitFor(() => expect(host.querySelector(".shared-card")).not.toBeNull());
+  host.querySelector<HTMLButtonElement>(".shared-card")!.click();
+  await vi.waitFor(() =>
+    expect(document.querySelector(".player-time")?.textContent).toContain("/ 1:30"),
+  );
+  expect(vi.mocked(api).mock.calls.every(([path]) => !path.includes("purpose=preview"))).toBe(true);
+});
+
 it("plays layered Live Photos using only share-authorized preview URLs", async () => {
   const data = response();
   data.days = [{ day: "2024-01-02", total: 1, items: [{ ...items[0], media_type: "live_photo" }] }];

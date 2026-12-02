@@ -8,6 +8,16 @@ export type MediaResource = {
   mime_type?: string;
   file_size?: number;
 };
+
+export type SharedMedia = {
+  kind: "media";
+  id: number;
+  title: string;
+  media_type: string;
+  duration_ms?: number;
+  child_ages?: { name: string; age: string }[];
+};
+
 const cache = new Map<string, { expires: number; value: MediaResource }>();
 const pending = new Map<string, Promise<MediaResource>>();
 const references = new Map<string, number>();

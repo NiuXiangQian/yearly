@@ -31,6 +31,8 @@ Media cards in both date-range and selected-media shares show each tagged child'
 
 Recipients need no account. The shared timeline follows the iOS archive layout. Authorized media from folders appear directly under their date, and folder sharing permissions still apply. Each day shows eight items at first and expands on demand. Selected-media links keep their chosen order in a flat list.
 
+Public lists return `duration_ms` when a video has a recorded duration. The card and player show that duration before the video loads on play.
+
 The **Archive** menu switches between newest first and oldest first. The browser remembers the choice. Changing direction reloads from that end while preserving manual item priority.
 
 Tap a month to expand or collapse it. The top-right menu refreshes the timeline or expands and collapses both the months and the extra items within each day. Month headers show the number of loaded days.
