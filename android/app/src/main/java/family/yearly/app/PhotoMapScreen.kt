@@ -645,17 +645,29 @@ private fun MapSurface(
 
 private suspend fun readMapLocation(context: Context): Location? = withTimeoutOrNull(8_000) {
     val manager = context.getSystemService(LocationManager::class.java)
-    val provider = listOf("fused", LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER)
-        .firstOrNull { it in manager.getProviders(true) } ?: return@withTimeoutOrNull null
+    val enabled = manager.getProviders(true)
+    val providers = listOf("fused", LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER).filter { it in enabled }
+    if (providers.isEmpty()) return@withTimeoutOrNull null
     suspendCancellableCoroutine { continuation ->
-        val signal = CancellationSignal()
-        continuation.invokeOnCancellation { signal.cancel() }
-        try {
-            LocationManagerCompat.getCurrentLocation(manager, provider, signal, ContextCompat.getMainExecutor(context)) {
-                continuation.resume(it)
+        val requests = providers.associateWith { CancellationSignal() }
+        val executor = ContextCompat.getMainExecutor(context)
+        var remaining = requests.size
+        fun accept(location: Location?) {
+            if (!continuation.isActive) return
+            remaining--
+            if (location != null || remaining == 0) {
+                continuation.resume(location)
+                requests.values.forEach(CancellationSignal::cancel)
             }
-        } catch (_: SecurityException) {
-            continuation.resume(null)
+        }
+        continuation.invokeOnCancellation { requests.values.forEach(CancellationSignal::cancel) }
+        for ((provider, signal) in requests) {
+            if (!continuation.isActive) break
+            try {
+                LocationManagerCompat.getCurrentLocation(manager, provider, signal, executor) { accept(it) }
+            } catch (_: SecurityException) {
+                accept(null)
+            }
         }
     }
 }
