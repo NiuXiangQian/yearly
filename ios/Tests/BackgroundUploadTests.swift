@@ -742,6 +742,37 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         precondition(cloudQueue.items.map(\.phase) == [.ready, .ready, .ready, .complete] && cloudQueue.preparations.isEmpty)
 
         BackgroundHTTP.reset()
+        let priorityOriginals = [
+            ("earlier-cloud", UploadPhase.waitingForICloud, false),
+            ("second-cloud", .waitingForICloud, false),
+            ("earlier-local", .selected, false),
+            ("confirmed-cloud", .waitingForICloud, true),
+            ("confirmed-local", .selected, true),
+        ].map { name, phase, confirmed in
+            UploadItem(assetIdentifier: name, site: site.url.absoluteString, ownerID: 1,
+                       name: "\(name).jpg", mediaType: "photo", phase: phase, confirmed: confirmed)
+        }
+        let priorityGate = PreparationGate()
+        let priorityQueue = try queue("confirmed-preparation-priority", count: 0, preparations: priorityOriginals,
+                                      prepareOriginals: { item, store, allowICloud, _ in
+            if allowICloud || item.confirmed { try await priorityGate.wait(for: item.id) }
+            var prepared = item
+            prepared.resources = [try original("original", data: Data(item.name.utf8), item: item, store: store)]
+            prepared.phase = .ready
+            return prepared
+        })
+        try await wait("confirmed originals get the first local and iCloud slots") {
+            priorityQueue.items.map(\.phase) == [.preparing, .waitingForICloud, .selected, .preparing, .preparing]
+        }
+        await priorityGate.open(priorityOriginals[4].id)
+        try await wait("the confirmed local original uploads while other cloud originals prepare") {
+            priorityQueue.items.map(\.phase) == [.preparing, .waitingForICloud, .ready, .preparing, .complete]
+        }
+        for item in priorityOriginals { await priorityGate.open(item.id) }
+        try await wait("waiting unconfirmed originals still get their slots without uploading") { !priorityQueue.running }
+        precondition(priorityQueue.items.map(\.phase) == [.ready, .ready, .ready, .complete, .complete])
+
+        BackgroundHTTP.reset()
         let batchOriginals = ["first", "review", "returned", "excluded"].map { name in
             UploadItem(assetIdentifier: "batch-\(name)", site: site.url.absoluteString, ownerID: 1,
                        name: "\(name).jpg", mediaType: "photo")

@@ -703,8 +703,13 @@ import Photos
         }
         let address = session.site.url.absoluteString
         let now = Date()
-        let checkingSpace = !preparationsWaitingForSpace.isEmpty || items.contains {
-            $0.site == address && $0.ownerID == ownerID && $0.phase.isPendingPreparation && $0.minimumPreparationBytes != nil
+        let candidates = items.indices.filter { index in
+            let item = items[index]
+            return item.site == address && item.ownerID == ownerID && workers[item.id] == nil &&
+                (item.phase == .queued || item.phase.isPendingPreparation)
+        }
+        let checkingSpace = !preparationsWaitingForSpace.isEmpty || candidates.contains { index in
+            items[index].phase.isPendingPreparation && items[index].minimumPreparationBytes != nil
         }
         var availableSpace = checkingSpace ? try? store.availableOriginalBytes() : nil
         var waitingForSpace: Set<UUID> = []
@@ -716,10 +721,11 @@ import Photos
         var canPrepareLocally = !workers.values.contains { $0.work == .localPreparation }
         // A slow cloud original leaves room for another cloud original and for local reads.
         var availableICloudPreparations = 2 - workers.values.filter { $0.work == .iCloudPreparation }.count
-        for index in items.indices {
+        // Fill free slots with confirmed work first, keeping the order within each group.
+        let schedule = candidates.filter { items[$0].confirmed } + candidates.filter { !items[$0].confirmed }
+        for index in schedule {
             if !checkingSpace && availableUploads <= 0 && !canPrepareLocally && availableICloudPreparations == 0 { break }
             let item = items[index]
-            guard item.site == address, item.ownerID == ownerID, workers[item.id] == nil else { continue }
             let required = max(1, item.minimumPreparationBytes ?? 0, item.sourceByteCount ?? 0)
             if item.phase.isPendingPreparation, let availableSpace, required < UploadStore.cacheLimit, required > availableSpace {
                 waitingForSpace.insert(item.id)

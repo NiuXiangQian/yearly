@@ -201,12 +201,15 @@ struct NativeUploadView: View {
 
     private var uploadSummary: some View {
         let active = activeTransfers
-        let preparingCount = preparingTransfers.count
-        let waitingForSpace = preparingTransfers.filter { queue.preparationsWaitingForSpace.contains($0.id) }.count
+        let preparing = preparingTransfers
+        let waitingForSpace = preparing.filter { queue.preparationsWaitingForSpace.contains($0.id) }.count
         let completed = finished.filter { $0.phase == .complete && queue.uploadGroup.contains($0.id) }
         let group = active + completed
-        let progress = ByteProgress(processed: group.reduce(0) { $0 + queue.bytesSent($1) },
-                                    total: preparingCount == 0 ? group.reduce(0) { $0 + $1.size } : nil)
+        let knownOriginalSizes = preparing.compactMap(\.sourceByteCount)
+        let total = knownOriginalSizes.count == preparing.count
+            ? group.reduce(0) { $0 + $1.size } + knownOriginalSizes.reduce(0, +)
+            : nil
+        let progress = ByteProgress(processed: group.reduce(0) { $0 + queue.bytesSent($1) }, total: total)
         let remainingBytes = active.reduce(0) { $0 + $1.size - queue.bytesSent($1) }
         let activeIDs = Set(active.map(\.id))
         let sending = active.filter { $0.phase == .uploading }.count
@@ -218,7 +221,7 @@ struct NativeUploadView: View {
                 .accessibilityAddTraits(.isHeader)
             let waiting = active.count - sending - retrying
             Text([(sending, "进行中"), (waiting, "排队"), (retrying, "等待自动重试"),
-                  (preparingCount - waitingForSpace, "准备原件"), (waitingForSpace, "等待存储空间")]
+                  (preparing.count - waitingForSpace, "准备原件"), (waitingForSpace, "等待存储空间")]
                 .filter { $0.0 > 0 }.map { "\($0.0) 项\($0.1)" }.joined(separator: "，"))
                 .font(.subheadline)
                 .foregroundStyle(NativeTheme.secondaryText)
@@ -230,19 +233,19 @@ struct NativeUploadView: View {
             if let name = UploadItem.commonBatchName(in: active) {
                 Text("批次：\(name)").font(.subheadline)
             }
-            if let fraction = progress.fraction, let percent {
-                ProgressView(value: fraction).accessibilityLabel("上传进度")
-                Text("已发送 \(progressLabel(progress)) · \(percent)").monospacedDigit()
-                    .font(.caption).foregroundStyle(NativeTheme.secondaryText)
-            } else if progress.processed > 0 {
-                Text("已发送 \(bytesLabel(progress.processed))").monospacedDigit()
-                    .font(.caption).foregroundStyle(NativeTheme.secondaryText)
+            if let fraction = progress.fraction {
+                ProgressView(value: fraction)
+                    .accessibilityLabel("上传进度")
+                    .accessibilityIdentifier("upload-batch-progress")
             }
+            let sent = "已发送 \(progressLabel(progress))"
+            Text(percent.map { "\(sent) · \($0)" } ?? sent).monospacedDigit()
+                .font(.caption).foregroundStyle(NativeTheme.secondaryText)
             if sending > 0 {
                 let activity = queue.uploadActivity(for: active)
                 TimelineView(.periodic(from: .now, by: 1)) { _ in
                     let rate = activity == .transferring ? queue.uploadRate.map { "\(bytesLabel(Int64($0)))/秒" } : nil
-                    let seconds = preparingCount == 0 ? queue.uploadRemainingTime(bytes: remainingBytes, for: activeIDs) : nil
+                    let seconds = preparing.isEmpty ? queue.uploadRemainingTime(bytes: remainingBytes, for: activeIDs) : nil
                     let estimate = seconds.map { "预计剩余 \(ByteProgress.remainingTimeLabel($0))" }
                     let stage = rate == nil ? (activity?.rawValue ?? "正在启动上传任务") : nil
                     Text([rate, stage, estimate].compactMap { $0 }.joined(separator: " · "))
