@@ -24,6 +24,7 @@ struct NativeUploadView: View {
     @State private var useArchiveDate = false
     @State private var archiveDate = Date()
     @State private var permissions = UploadPermissions()
+    @State private var uploadWhilePreparing = false
     @State private var showPicker = false
     @State private var addingCount = 0
     @State private var excluded: Set<UUID> = []
@@ -62,10 +63,10 @@ struct NativeUploadView: View {
         if !permissions.linkSharingAllowed { details.insert("禁止分享", at: 0) }
         if permissions.adminsOnly { details.insert("仅管理员可见", at: 0) }
         if !title.isEmpty { details.insert(title, at: 0) }
+        if uploadWhilePreparing { details.insert("边准备边上传", at: 0) }
         return details.joined(separator: " · ")
     }
     private var items: [UploadItem] { queue.items(for: session) }
-    private var ready: [UploadItem] { readyItems.filter { !excluded.contains($0.id) } }
     private var pending: [UploadItem] { items.filter { !$0.isTerminal } }
     private var selections: [UploadItem] { pending.filter { !$0.confirmed } }
     private var transfers: [UploadItem] { pending.filter(\.confirmed) }
@@ -77,9 +78,13 @@ struct NativeUploadView: View {
         selections.filter { $0.phase == .preparing } + selections.filter { $0.phase.isPendingPreparation }
     }
     private var readyItems: [UploadItem] { selections.reversed().filter { $0.phase == .ready } }
+    private var uploadCandidates: [UploadItem] { uploadWhilePreparing ? readyItems + preparing : readyItems }
+    private var selectedUploads: [UploadItem] { uploadCandidates.filter { !excluded.contains($0.id) } }
     private var activeTransfers: [UploadItem] {
         transfers.filter { $0.phase == .uploading } + transfers.filter { $0.phase == .queued }
     }
+    private var preparingTransfers: [UploadItem] { transfers.filter { $0.phase.needsPreparation } }
+    private var awaitingApproval: [UploadItem] { transfers.filter(\.awaitsOriginalApproval) }
     private var interruptionTasks: [UploadItem] {
         let tasks = currentStage == .selection ? selections : transfers
         return tasks.filter { $0.phase == .failed } + tasks.filter { $0.phase == .paused }
@@ -88,12 +93,12 @@ struct NativeUploadView: View {
         let interruptions = interruptionTasks.filter { expandedInterruptions.contains($0.phase) }
         switch currentStage {
         case .selection: return (showingPreparationTasks ? preparing : []) + interruptions + readyItems
-        case .transfers: return interruptions + activeTransfers
+        case .transfers: return interruptions + activeTransfers + awaitingApproval + preparingTransfers
         case .history: return Array(finished.reversed())
         }
     }
     private var canAdd: Bool { account != nil && !openingPicker && addingCount == 0 }
-    private var canUpload: Bool { account != nil && addingCount == 0 && !ready.isEmpty && batchNameError == nil }
+    private var canUpload: Bool { account != nil && session.canEdit && addingCount == 0 && !selectedUploads.isEmpty && batchNameError == nil }
     private var batchResult: (title: String, detail: String, ids: [Int], success: Bool)? {
         let group = items.filter { queue.uploadGroup.contains($0.id) }
         guard !group.isEmpty, group.allSatisfy({ $0.isTerminal || $0.phase == .failed }) else { return nil }
@@ -188,10 +193,11 @@ struct NativeUploadView: View {
 
     private var uploadSummary: some View {
         let active = activeTransfers
+        let preparingCount = preparingTransfers.count
         let completed = finished.filter { $0.phase == .complete && queue.uploadGroup.contains($0.id) }
         let group = active + completed
         let progress = ByteProgress(processed: group.reduce(0) { $0 + queue.bytesSent($1) },
-                                    total: group.reduce(0) { $0 + $1.size })
+                                    total: preparingCount == 0 ? group.reduce(0) { $0 + $1.size } : nil)
         let remainingBytes = active.reduce(0) { $0 + $1.size - queue.bytesSent($1) }
         let activeIDs = Set(active.map(\.id))
         let sending = active.filter { $0.phase == .uploading }.count
@@ -202,7 +208,7 @@ struct NativeUploadView: View {
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
             let waiting = active.count - sending - retrying
-            Text([(sending, "进行中"), (waiting, "排队"), (retrying, "等待自动重试")]
+            Text([(sending, "进行中"), (waiting, "排队"), (retrying, "等待自动重试"), (preparingCount, "准备原件")]
                 .filter { $0.0 > 0 }.map { "\($0.0) 项\($0.1)" }.joined(separator: "，"))
                 .font(.subheadline)
                 .foregroundStyle(NativeTheme.secondaryText)
@@ -214,26 +220,29 @@ struct NativeUploadView: View {
                 ProgressView(value: fraction).accessibilityLabel("上传进度")
                 Text("已发送 \(progressLabel(progress)) · \(percent)").monospacedDigit()
                     .font(.caption).foregroundStyle(NativeTheme.secondaryText)
-                if sending > 0 {
-                    let activity = queue.uploadActivity(for: active)
-                    TimelineView(.periodic(from: .now, by: 1)) { _ in
-                        let rate = activity == .transferring ? queue.uploadRate.map { "\(bytesLabel(Int64($0)))/秒" } : nil
-                        let estimate = queue.uploadRemainingTime(bytes: remainingBytes, for: activeIDs)
-                            .map { "预计剩余 \(ByteProgress.remainingTimeLabel($0))" }
-                        let stage = rate == nil ? (activity?.rawValue ?? "正在启动上传任务") : nil
-                        Text([rate, stage, estimate].compactMap { $0 }.joined(separator: " · "))
-                            .monospacedDigit()
-                    }
-                    .font(.caption)
-                    .foregroundStyle(NativeTheme.secondaryText)
+            } else if progress.processed > 0 {
+                Text("已发送 \(bytesLabel(progress.processed))").monospacedDigit()
+                    .font(.caption).foregroundStyle(NativeTheme.secondaryText)
+            }
+            if sending > 0 {
+                let activity = queue.uploadActivity(for: active)
+                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    let rate = activity == .transferring ? queue.uploadRate.map { "\(bytesLabel(Int64($0)))/秒" } : nil
+                    let seconds = preparingCount == 0 ? queue.uploadRemainingTime(bytes: remainingBytes, for: activeIDs) : nil
+                    let estimate = seconds.map { "预计剩余 \(ByteProgress.remainingTimeLabel($0))" }
+                    let stage = rate == nil ? (activity?.rawValue ?? "正在启动上传任务") : nil
+                    Text([rate, stage, estimate].compactMap { $0 }.joined(separator: " · "))
+                        .monospacedDigit()
                 }
+                .font(.caption)
+                .foregroundStyle(NativeTheme.secondaryText)
             }
             Button { queue.pauseUploads() } label: {
                 Label("暂停上传", systemImage: "pause")
             }
             .buttonStyle(UploadTaskActionStyle(emphasized: true))
             .disabled(!session.canEdit)
-            .accessibilityHint("暂停正在上传和排队的文件")
+            .accessibilityHint("暂停这些文件的上传和原件准备")
             .accessibilityIdentifier("upload-pause-queue")
         }
         .padding(.vertical, 8)
@@ -506,10 +515,11 @@ struct NativeUploadView: View {
                 .accessibilityLabel("批次设置")
                 .accessibilityValue(batchNameError ?? batchSettingsSummary)
                 .accessibilityIdentifier("upload-batch-settings")
-                if !readyItems.isEmpty {
-                    let count = ready.count
+                if !uploadCandidates.isEmpty {
+                    let count = selectedUploads.count
+                    let action = uploadWhilePreparing ? "边准备边上传 \(count) 项" : "上传所选 \(count) 项"
                     Button { requestUpload() } label: {
-                        Text(count == 0 ? "请选择要上传的文件" : "上传所选 \(count) 项")
+                        Text(count == 0 ? "请选择要上传的文件" : action)
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(NativeActionStyle(kind: .primary))
@@ -527,6 +537,13 @@ struct NativeUploadView: View {
     private var batchSettings: some View {
         NavigationStack {
             Form {
+                Section {
+                    Toggle("边准备边上传", isOn: $uploadWhilePreparing)
+                        .accessibilityIdentifier("upload-while-preparing")
+                } footer: {
+                    Text("点上传后，本批文件准备好就自动上传。有原件说明的文件需单独确认。")
+                }
+                .listRowBackground(NativeTheme.surface)
                 Section {
                     NativeBatchNameField(session: session, name: $queue.batchNameDraft, error: batchNameError)
                     Toggle("设置本批归档日期", isOn: $useArchiveDate)
@@ -583,12 +600,13 @@ struct NativeUploadView: View {
         let progress = taskProgress(item)
         let iCloudFraction = item.phase == .preparing ? queue.preparations[item.id]?.iCloudFraction : nil
         let isActive = item.phase == .preparing || item.phase == .uploading
-        let isExcluded = item.phase == .ready && excluded.contains(item.id)
+        let canSelect = !item.confirmed && (item.phase == .ready || (uploadWhilePreparing && item.phase.needsPreparation))
+        let isExcluded = canSelect && excluded.contains(item.id)
         let status: String
         switch item.phase {
         case .selected: status = "等待准备"
         case .preparing: status = iCloudFraction == nil ? "准备中" : "iCloud 下载"
-        case .ready: status = isExcluded ? "未选入本批" : "待上传"
+        case .ready: status = item.awaitsOriginalApproval ? "待确认原件" : isExcluded ? "未选入本批" : "待上传"
         case .queued: status = item.retry == nil ? "排队上传" : "等待自动重试"
         case .uploading: status = queue.uploadStatus(for: item)
         case .complete: status = "已上传"
@@ -650,7 +668,7 @@ struct NativeUploadView: View {
                 .buttonStyle(.plain)
                 .accessibilityValue(expanded ? "已展开" : "已收起")
                 .accessibilityHint(expanded ? "收起任务详情" : "展开任务详情")
-                if item.phase == .ready {
+                if canSelect {
                     Button {
                         if isExcluded { excluded.remove(item.id) } else { excluded.insert(item.id) }
                     } label: {
@@ -726,7 +744,14 @@ struct NativeUploadView: View {
                     .disabled(!session.canEdit)
                 uploadActionLayout {
                     let operation = item.confirmed ? "上传" : "准备"
-                    if [.paused, .failed].contains(item.phase) {
+                    if item.awaitsOriginalApproval {
+                        Button("确认上传") {
+                            IOSUploadNotifications.requestPermission()
+                            queue.approvePreparedUpload(item.id)
+                        }
+                        .buttonStyle(UploadTaskActionStyle(emphasized: true))
+                        .disabled(!session.canEdit)
+                    } else if [.paused, .failed].contains(item.phase) {
                         Button(item.phase == .failed ? "重试\(operation)" : "继续\(operation)") {
                             if item.confirmed { IOSUploadNotifications.requestPermission() }
                             queue.resume(item.id)
@@ -771,7 +796,7 @@ struct NativeUploadView: View {
                 }
                 duplicateButton.listRowBackground(NativeTheme.background)
             case .transfers:
-                if !activeTransfers.isEmpty {
+                if !activeTransfers.isEmpty || !preparingTransfers.isEmpty {
                     uploadSummary
                         .listRowBackground(NativeTheme.surface)
                         .listRowSeparator(.hidden)
@@ -779,6 +804,14 @@ struct NativeUploadView: View {
                 interruptionSection(.failed)
                 interruptionSection(.paused)
                 ForEach(activeTransfers) { taskRow($0) }
+                if !awaitingApproval.isEmpty {
+                    Section {
+                        ForEach(awaitingApproval) { taskRow($0) }
+                    } header: {
+                        Text("待确认原件 \(awaitingApproval.count) 项").monospacedDigit()
+                    }
+                }
+                ForEach(preparingTransfers) { taskRow($0) }
                 completionBanner
                     .listRowBackground(NativeTheme.background)
                     .listRowSeparator(.hidden)
@@ -920,9 +953,9 @@ struct NativeUploadView: View {
 
     private func requestUpload() {
         guard canUpload else { return }
-        let selected = ready
+        let selected = selectedUploads
         let ids = Set(selected.map(\.id))
-        if selected.contains(where: { !$0.warning.isEmpty }) { warningConfirmation = ids }
+        if !uploadWhilePreparing, selected.contains(where: { !$0.warning.isEmpty }) { warningConfirmation = ids }
         else { startUpload(ids) }
     }
 
@@ -934,7 +967,8 @@ struct NativeUploadView: View {
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd"
         queue.confirm(ids: ids, childIDs: Array(children), batchName: batchName,
-                      archiveDate: useArchiveDate ? formatter.string(from: archiveDate) : nil, permissions: permissions)
+                      archiveDate: useArchiveDate ? formatter.string(from: archiveDate) : nil, permissions: permissions,
+                      includePreparing: uploadWhilePreparing)
         showStage(.transfers)
     }
 

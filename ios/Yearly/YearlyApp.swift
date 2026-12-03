@@ -91,7 +91,9 @@ final class YearlyAppDelegate: NSObject, UIApplicationDelegate {
     func recoverUploads(whileBackgrounded: Bool) async {
         let address = UserDefaults.standard.string(forKey: "yearlySite") ?? AppConfiguration.defaultSite
         guard let site = SiteOrigin(address),
-              uploads.items.contains(where: { $0.site == site.url.absoluteString && $0.confirmed && $0.phase == .queued }) else { return }
+              uploads.items.contains(where: {
+                  $0.site == site.url.absoluteString && $0.confirmed && ($0.phase == .queued || $0.phase.needsPreparation)
+              }) else { return }
         if whileBackgrounded { uploads.enteredBackground() }
         let session = session(for: site)
         if session.account == nil {
@@ -227,6 +229,7 @@ final class YearlyAppDelegate: NSObject, UIApplicationDelegate {
         if progress.succeeded { return "已完成 \(progress.totalItems) 项" }
         let count = "\(progress.completedItems)/\(progress.totalItems) 项"
         if !progress.hasActiveUploads { return "上传已中断 · \(count)" }
+        if progress.preparingItems > 0 { return "\(count) · \(progress.preparingItems) 项准备原件" }
         let sent = ByteCountFormatter.string(fromByteCount: progress.uploadedBytes, countStyle: .file)
         let total = ByteCountFormatter.string(fromByteCount: progress.totalBytes, countStyle: .file)
         let estimate: String

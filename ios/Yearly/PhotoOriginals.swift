@@ -162,7 +162,7 @@ enum PhotoOriginals {
                 throw UploadFailure(message: "家庭站点暂不支持该原件格式：\(ext)。未转换文件。")
             }
         }
-        try store.removeFiles(item.id) // Only unconfirmed extraction reaches this method.
+        try store.removeFiles(item.id) // Restart extraction from the original resource.
         let directory = store.itemDirectory(item.id)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var prepared = item

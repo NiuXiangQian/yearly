@@ -673,11 +673,11 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
             concurrent.items[0].phase == .ready && concurrent.preparations[secondOriginal] != nil
         }
         precondition(!concurrent.items[0].confirmed)
-        concurrent.confirm(ids: [firstOriginal], childIDs: [], batchName: "", archiveDate: nil)
+        concurrent.confirm(ids: [firstOriginal, secondOriginal], childIDs: [], batchName: "", archiveDate: nil)
         try await wait("a newly confirmed original uploads during the next preparation") {
             concurrent.items[0].phase == .complete
         }
-        precondition(concurrent.items[1].phase == .preparing)
+        precondition(concurrent.items[1].phase == .preparing && !concurrent.items[1].confirmed)
         await gate.open(secondOriginal)
         try await wait("preparation completes independently") { !concurrent.running }
         precondition(concurrent.items.map(\.phase) == [.complete, .ready, .paused, .complete, .complete])
@@ -740,6 +740,64 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         await cloudGate.open(cloudVideo.id)
         try await wait("the remaining iCloud originals finish preparation") { !cloudQueue.running }
         precondition(cloudQueue.items.map(\.phase) == [.ready, .ready, .ready, .complete] && cloudQueue.preparations.isEmpty)
+
+        BackgroundHTTP.reset()
+        let batchOriginals = ["first", "review", "returned", "excluded"].map { name in
+            UploadItem(assetIdentifier: "batch-\(name)", site: site.url.absoluteString, ownerID: 1,
+                       name: "\(name).jpg", mediaType: "photo")
+        }
+        let automaticIDs = Set(batchOriginals.prefix(3).map(\.id))
+        let batchGate = PreparationGate()
+        let prepareBatchOriginal: UploadQueue.PrepareOriginals = { item, store, _, _ in
+            if item.name != "excluded.jpg" { try await batchGate.wait(for: item.id) }
+            var prepared = item
+            prepared.resources = [try original("original", data: Data(item.name.utf8), item: item, store: store)]
+            if item.name == "review.jpg" { prepared.warning = "编辑版本需要确认" }
+            prepared.phase = .ready
+            return prepared
+        }
+        let automatic = try queue("upload-as-prepared", count: 0, preparations: batchOriginals, prepareOriginals: prepareBatchOriginal)
+        try await wait("upload can be confirmed while the first original is already preparing") { automatic.items[0].phase == .preparing }
+        automatic.confirm(ids: automaticIDs, childIDs: [5, 2], batchName: "  家庭照片  ", archiveDate: "2026-12-01",
+                          permissions: UploadPermissions(linkSharingAllowed: false, adminsOnly: true), includePreparing: true)
+        precondition(automatic.activeConfirmedUploadIDs == automaticIDs && automatic.uploadGroup == automaticIDs)
+        precondition(automatic.batchProgress(for: automaticIDs).preparingItems == 3 && BackgroundHTTP.captured().isEmpty)
+        let automaticStore = try UploadStore(directory: root.appendingPathComponent("upload-as-prepared"))
+        let savedAutomatic = try automaticStore.load(resumeActiveWork: true)
+        precondition(savedAutomatic[0].phase == .selected && savedAutomatic[0].confirmed && !savedAutomatic[3].confirmed)
+        automatic.batchNameDraft = "新批次"
+        await batchGate.open(batchOriginals[0].id)
+        try await wait("the first prepared original uploads while the next is still preparing") {
+            automatic.items[0].phase == .complete && automatic.items[1].phase == .preparing
+        }
+        let uploaded = automatic.items[0]
+        precondition(uploaded.batchName == "家庭照片" && uploaded.childIDs == [2, 5] && uploaded.archiveDate == "2026-12-01")
+        precondition(uploaded.permissions == UploadPermissions(linkSharingAllowed: false, adminsOnly: true))
+        automatic.pauseUploads()
+        precondition(automatic.activeConfirmedUploadIDs.isEmpty && automatic.pausedConfirmedUploadIDs.count == 2)
+        precondition(automatic.items[1].phase == .paused && automatic.items[2].phase == .paused)
+        automatic.resumePausedUploads()
+        await batchGate.open(batchOriginals[1].id)
+        try await wait("an original with a warning needs approval while the next one prepares") {
+            automatic.items[1].awaitsOriginalApproval && automatic.items[2].phase == .preparing
+        }
+        automatic.restoreSelection([batchOriginals[2].id])
+        precondition(!automatic.items[2].confirmed && automatic.items[2].phase == .preparing)
+        await batchGate.open(batchOriginals[2].id)
+        try await wait("the returned and unselected originals prepare without sending") { !automatic.running }
+        precondition(automatic.items.map(\.phase) == [.complete, .ready, .ready, .ready])
+        precondition(BackgroundHTTP.captured().filter { $0.httpMethod == "POST" && $0.url?.path.hasSuffix("/with-permissions") == true }.count == 1)
+        let review = try automaticStore.load(resumeActiveWork: true)[1]
+        precondition(review.awaitsOriginalApproval && review.batchName == "家庭照片")
+        automatic.approvePreparedUpload(review.id)
+        try await wait("approval uploads the warned original with the confirmed batch settings") { automatic.items[1].phase == .complete }
+        precondition(automatic.items[1].archiveDate == "2026-12-01" && automatic.items[1].permissions == uploaded.permissions)
+
+        BackgroundHTTP.reset()
+        let recoveredAutomatic = try queue("restore-upload-as-prepared", count: 0, preparations: [savedAutomatic[0]],
+                                           prepareOriginals: prepareBatchOriginal)
+        try await wait("reopening a confirmed preparation starts its upload") { recoveredAutomatic.items[0].phase == .complete }
+        precondition(recoveredAutomatic.items[0].childIDs == [2, 5] && recoveredAutomatic.items[0].batchName == "家庭照片")
 
         BackgroundHTTP.reset(hold: "later part signatures")
         let waitingOriginal = UploadItem(assetIdentifier: "waiting-original", site: site.url.absoluteString, ownerID: 1,
@@ -838,6 +896,6 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         try await wait("confirmed replacement completes") { !replacementQueue.running }
         precondition(replacementQueue.items[1].phase == .complete)
 
-        print("Passed background upload checks: daemon handoff, continued processing, file bytes, Live Photo continuation, lease recovery, credential isolation, pause/resume, relaunch, notices, extension lifetime, bulk retry, parallel uploads, and independent local and iCloud preparation.")
+        print("Passed background upload checks: daemon handoff, continued processing, file bytes, Live Photo continuation, lease recovery, credential isolation, pause/resume, relaunch, notices, extension lifetime, bulk retry, local and iCloud preparation, and uploading as each original is ready.")
     }
 }

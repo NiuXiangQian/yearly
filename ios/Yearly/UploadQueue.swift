@@ -51,6 +51,7 @@ import Photos
         let remainingBytes: Int64
         let completedItems: Int
         let totalItems: Int
+        let preparingItems: Int
         let hasActiveUploads: Bool
         let succeeded: Bool
 
@@ -172,7 +173,7 @@ import Photos
 
     var activeConfirmedUploadIDs: Set<UUID> {
         confirmedUploadIDs {
-            $0.phase == .queued || $0.phase == .uploading || pendingResumes.contains($0.id)
+            $0.phase.canPause || pendingResumes.contains($0.id)
         }
     }
 
@@ -192,7 +193,7 @@ import Photos
     func batchProgress(for ids: Set<UUID>) -> BatchProgress {
         let batch = items.filter { ids.contains($0.id) }
         let transfers = batch.filter { $0.phase != .skipped && $0.phase != .cancelled }
-        let active = transfers.filter { $0.phase == .queued || $0.phase == .uploading || pendingResumes.contains($0.id) }
+        let active = transfers.filter { $0.confirmed && ($0.phase.canPause || pendingResumes.contains($0.id)) }
         let uploaded = transfers.reduce(Int64(0)) { $0 + bytesSent($1) }
         let checked = transfers.reduce(Int64(0)) { bytes, item in
             if item.phase == .complete { return bytes + item.size }
@@ -201,8 +202,10 @@ import Photos
         }
         let remaining = active.reduce(Int64(0)) { $0 + ($1.size - bytesSent($1)) }
         let completed = batch.filter { $0.phase == .complete || $0.phase == .skipped }.count
-        return BatchProgress(uploadedBytes: uploaded, checkedBytes: checked, totalBytes: transfers.reduce(0) { $0 + $1.size }, remainingBytes: remaining,
-                             completedItems: completed, totalItems: batch.count,
+        let preparing = active.filter { $0.phase.needsPreparation }.count
+        let total = transfers.reduce(Int64(0)) { $0 + ($1.phase.needsPreparation ? $1.sourceByteCount ?? 0 : $1.size) }
+        return BatchProgress(uploadedBytes: uploaded, checkedBytes: checked, totalBytes: total, remainingBytes: remaining,
+                             completedItems: completed, totalItems: batch.count, preparingItems: preparing,
                              hasActiveUploads: !active.isEmpty, succeeded: !batch.isEmpty && completed == batch.count)
     }
 
@@ -271,7 +274,7 @@ import Photos
         let remaining = batch.filter { $0.phase != .complete && $0.phase != .skipped }
         guard !remaining.isEmpty else { return .complete }
         guard (!suspended || deferredForBackgroundExecution),
-              remaining.allSatisfy({ $0.confirmed && ($0.phase == .queued || $0.phase == .uploading) }) else { return .interrupted }
+              remaining.allSatisfy({ $0.confirmed && $0.phase.canPause }) else { return .interrupted }
         // Close the system activity as a successful handoff only after the queue
         // can recover every unfinished item, including a create/sign request in flight.
         do { try persist() } catch { return .interrupted }
@@ -353,37 +356,69 @@ import Photos
         guard let item = items.first(where: { $0.id == id }), let resource = item.resources.first else { return nil }
         return try? store?.file(resource, itemID: id)
     }
-    func confirm(ids: Set<UUID>, childIDs: [Int], batchName: String, archiveDate: String?, permissions: UploadPermissions = .init()) {
-        guard session?.canEdit == true else { return }
+    func confirm(ids: Set<UUID>, childIDs: [Int], batchName: String, archiveDate: String?,
+                 permissions: UploadPermissions = .init(), includePreparing: Bool = false) {
+        guard let session, session.canEdit, let ownerID = session.account?.id else { return }
         let batchName = batchName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard batchName.unicodeScalars.count <= 255 else { error = "批次名称最多 255 个字符，请缩短后上传。"; return }
+        let targets = items.indices.filter { index in
+            let item = items[index]
+            guard ids.contains(item.id), item.ownerID == ownerID, item.site == session.site.url.absoluteString else { return false }
+            return (item.phase == .ready && !item.awaitsOriginalApproval) ||
+                (includePreparing && item.phase.needsPreparation && !item.confirmed)
+        }
+        guard !targets.isEmpty else { return }
         let requestedPermissions = permissions == UploadPermissions() ? nil : permissions
+        let childIDs = childIDs.sorted()
         beginBatchIfNeeded()
         var skipped: [UUID] = []
-        for index in items.indices where ids.contains(items[index].id) && items[index].phase == .ready && items[index].ownerID == session?.account?.id && items[index].site == site?.url.absoluteString {
+        for index in targets {
             uploadGroup.insert(items[index].id)
-            if !items[index].requestStarted,
-               let original = items.first(where: {
-                   $0.id != items[index].id && $0.confirmed && !$0.isTerminal &&
-                   $0.permissions == requestedPermissions && $0.sameOriginals(as: items[index])
-               }) {
-                items[index].skipDuplicate(of: original.id)
-                skipped.append(items[index].id)
-                continue
-            }
             if !items[index].requestStarted {
-                items[index].childIDs = childIDs.sorted()
+                items[index].childIDs = childIDs
                 items[index].batchName = batchName
-                items[index].archiveDate = archiveDate ?? items[index].albumArchiveDay()
+                items[index].archiveDate = archiveDate
                 items[index].permissions = requestedPermissions
             }
             items[index].confirmed = true
-            items[index].phase = .queued
-            items[index].message = ""
+            if items[index].phase == .ready, !includePreparing || items[index].warning.isEmpty,
+               let duplicateID = enqueuePreparedUpload(at: index) {
+                skipped.append(duplicateID)
+            }
         }
+        startConfirmedUploads(skipping: skipped)
+    }
+
+    func approvePreparedUpload(_ id: UUID) {
+        guard let session, session.canEdit, let index = items.firstIndex(where: {
+            $0.id == id && $0.ownerID == session.account?.id && $0.site == session.site.url.absoluteString && $0.awaitsOriginalApproval
+        }) else { return }
+        beginBatchIfNeeded()
+        uploadGroup.insert(id)
+        let skipped = enqueuePreparedUpload(at: index).map { [$0] } ?? []
+        startConfirmedUploads(skipping: skipped)
+    }
+
+    private func enqueuePreparedUpload(at index: Int) -> UUID? {
+        let item = items[index]
+        if !item.requestStarted,
+           let original = items.first(where: {
+               $0.id != item.id && $0.confirmed && !$0.isTerminal && !$0.awaitsOriginalApproval &&
+                   $0.permissions == item.permissions && $0.sameOriginals(as: item)
+           }) {
+            items[index].skipDuplicate(of: original.id)
+            return item.id
+        }
+        if !item.requestStarted, item.archiveDate == nil { items[index].archiveDate = item.albumArchiveDay() }
+        items[index].phase = .queued
+        items[index].message = ""
+        return nil
+    }
+
+    private func startConfirmedUploads(skipping skipped: [UUID]) {
         do {
             try persist()
-            for id in skipped { try store?.removeFiles(id) }
+            for id in skipped { try? store?.removeFiles(id) }
             suspended = false
             if !activeConfirmedUploadIDs.isEmpty { requestContinuedExecution?() }
             start()
@@ -459,7 +494,7 @@ import Photos
         items[index].duplicateRecordCleared = nil
     }
     private func beginBatchIfNeeded() {
-        if !items.contains(where: { uploadGroup.contains($0.id) && ($0.phase.canPause || $0.phase == .paused) }) {
+        if !items.contains(where: { uploadGroup.contains($0.id) && !$0.isTerminal && $0.phase != .failed }) {
             uploadGroup = []
             uploadTiming = UploadTiming()
         }
@@ -517,9 +552,10 @@ import Photos
         for index in items.indices where targets.contains(items[index].id) {
             let item = items[index]
             pendingResumes.remove(item.id)
-            workers[item.id]?.task.cancel()
             items[index].confirmed = false
             items[index].retainsCancelledSelection = nil
+            if item.phase.needsPreparation { continue }
+            workers[item.id]?.task.cancel()
             requeue(at: index)
         }
         uploadGroup.subtract(targets)
@@ -593,21 +629,18 @@ import Photos
 
     private func reportBackgroundStart() {
         guard inBackground, !suspended, !hasContinuedExecution, uploadWorkerCount > 0,
-              backgroundBatch.isEmpty, let site, let ownerID = configuredOwnerID else { return }
-        let running = items.filter { $0.site == site.url.absoluteString && $0.ownerID == ownerID &&
-            $0.confirmed && ($0.phase == .queued || $0.phase == .uploading) }
-        guard !running.isEmpty else { return }
-        backgroundBatch = Set(running.map(\.id))
-        reportBackgroundUpdate(.started(running.count))
+              backgroundBatch.isEmpty else { return }
+        backgroundBatch = activeConfirmedUploadIDs
+        if !backgroundBatch.isEmpty { reportBackgroundUpdate(.started(backgroundBatch.count)) }
     }
 
     private func reportBackgroundResult() {
         guard inBackground, !backgroundBatch.isEmpty else { return }
         let observed = items.filter { backgroundBatch.contains($0.id) }
-        guard observed.allSatisfy({ !$0.confirmed || $0.isTerminal || $0.phase == .paused || $0.phase == .failed }) else { return }
+        guard observed.allSatisfy({ !$0.confirmed || !$0.phase.canPause }) else { return }
         backgroundBatch = []
         let completed = observed.filter { $0.phase == .complete || $0.phase == .skipped }.count
-        let interrupted = observed.filter { $0.phase == .paused || $0.phase == .failed }.count
+        let interrupted = observed.filter { $0.phase == .paused || $0.phase == .failed || $0.awaitsOriginalApproval }.count
         if completed > 0 || interrupted > 0 { reportBackgroundUpdate(.finished(completed: completed, interrupted: interrupted)) }
     }
 
@@ -703,7 +736,8 @@ import Photos
         let shouldRecover = inBackground && !hasBackgroundRetryExecution && (!suspended || deferredForBackgroundExecution)
             && items.contains { item in
                 item.confirmed && item.ownerID == configuredOwnerID && item.site == site?.url.absoluteString
-                    && (item.phase == .uploading || (item.phase == .queued && (item.retry?.notBefore ?? now) <= now))
+                    && (item.phase.needsPreparation || item.phase == .uploading ||
+                        (item.phase == .queued && (item.retry?.notBefore ?? now) <= now))
             }
         // A lease can expire before any request is handed off. In that case there is
         // no session completion to wake us and start the next queued file.
@@ -727,8 +761,8 @@ import Photos
                 inFlightBytes[id] = nil
                 checkedBytes[id] = nil
                 setUploadActivity(nil, for: id)
-                reportBackgroundResult()
             }
+            reportBackgroundResult()
             start()
             if work == .upload, uploadWorkerCount == 0, activeConfirmedUploadIDs.isEmpty { uploadTiming = UploadTiming() }
             if !running { backgroundExecution?.end() }
@@ -818,10 +852,19 @@ import Photos
                 }
             }
         }
-        let prepared = try await withTaskCancellationHandler { try await extraction.value } onCancel: { extraction.cancel() }
+        var prepared = try await withTaskCancellationHandler { try await extraction.value } onCancel: { extraction.cancel() }
         try Task.checkCancellation()
+        // The user can confirm or return this item while PhotoKit is preparing its bytes.
+        let current = items[index]
+        prepared.confirmed = current.confirmed
+        prepared.childIDs = current.childIDs
+        prepared.batchName = current.batchName
+        prepared.archiveDate = current.archiveDate
+        prepared.permissions = current.permissions
         items[index] = prepared
+        let skipped = prepared.confirmed && prepared.warning.isEmpty ? enqueuePreparedUpload(at: index) : nil
         try persist()
+        if let skipped { try? store.removeFiles(skipped) }
     }
 
     private func uploadItem(at index: Int, session: NativeSession, store: UploadStore) async throws {

@@ -51,7 +51,8 @@ struct UploadRetry: Codable {
 enum UploadPhase: String, Codable {
     case selected, waitingForICloud, preparing, ready, queued, uploading, paused, failed, complete, cancelled, skipped
     var isPendingPreparation: Bool { self == .selected || self == .waitingForICloud }
-    var canPause: Bool { isPendingPreparation || [.preparing, .queued, .uploading].contains(self) }
+    var needsPreparation: Bool { isPendingPreparation || self == .preparing }
+    var canPause: Bool { needsPreparation || self == .queued || self == .uploading }
     var label: String {
         switch self {
         case .selected: return "等待提取"
@@ -151,6 +152,7 @@ struct UploadItem: Codable, Identifiable {
     var retry: UploadRetry?
 
     var isTerminal: Bool { phase == .complete || phase == .cancelled || phase == .skipped }
+    var awaitsOriginalApproval: Bool { confirmed && phase == .ready && !warning.isEmpty }
     var canRestoreSelection: Bool { phase == .cancelled && retainsCancelledSelection == true }
     var hasDuplicateResult: Bool { phase == .skipped || (phase == .failed && duplicateSource != nil) }
     var hasVisibleDuplicateRecord: Bool { hasDuplicateResult && duplicateRecordCleared != true }
@@ -339,7 +341,7 @@ struct UploadStore {
             if resumeActiveWork, items[i].confirmed, items[i].phase == .queued || items[i].phase == .uploading {
                 items[i].phase = .queued
                 if items[i].retry == nil { items[i].message = "等待续传，将核对服务端分片。" }
-            } else if resumeActiveWork, !items[i].confirmed, items[i].phase.isPendingPreparation || items[i].phase == .preparing {
+            } else if resumeActiveWork, items[i].phase.needsPreparation {
                 if items[i].phase == .preparing { items[i].phase = .selected }
                 items[i].message = items[i].phase == .waitingForICloud ? "" : "等待重新读取原件。"
             } else {
