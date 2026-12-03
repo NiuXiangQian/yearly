@@ -173,7 +173,7 @@ xcrun devicectl device process launch --device "$YEARLY_DEVICE_ID" family.yearly
 - “显示与管理”可以设置主题色、显示顺序和启用／归档状态。归档保留资料和已有的影像关联。
 - 头像可以从已有时间线照片选择，也可以从手机相册选一张。手机照片会生成专用头像，点“保存”后走现有头像上传流程，头像文件独立于家庭时间线。
 
-资源缓存最多 8 GiB，至少预留 512 MiB；临近上限先上传已准备的项目，再重试剩余项目。单份原件也必须装得下剩余预算。不会同时把几百张原件载入内存。所有未完成状态和已确认参数保存在 `Application Support/NativeUploads/queue.json`；文件位于每个 UUID 子目录，排除 iCloud 备份并设置 iOS Data Protection。
+资源缓存最多 8 GiB，至少预留 512 MiB。空间不足的原件会等待，装得下的文件可继续准备，已确认上传的文件继续传输。上传释放缓存或手机腾出空间后，等待的原件会自动继续准备。所有未完成状态和已确认参数保存在 `Application Support/NativeUploads/queue.json`。文件位于每个 UUID 子目录，排除 iCloud 备份并设置 iOS Data Protection。
 
 在 iOS 26 及以上，开始上传或重试时，App 会自动申请后台运行时间。系统进度条计入原件校验和分片上传的实际字节，旁边的已传大小只统计传输进度。
 

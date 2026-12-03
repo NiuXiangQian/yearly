@@ -7,6 +7,16 @@ struct UploadFailure: LocalizedError {
     var errorDescription: String? { message }
 }
 
+struct OriginalSpaceRequired: LocalizedError {
+    let bytes: Int64
+    var errorDescription: String? { "原件空间不足。请先上传已就绪文件或释放手机空间。" }
+
+    static let previousFailureMessages: Set<String> = [
+        "原件缓存达到 8 GiB 或可用空间不足 512 MiB。请先完成部分上传或删除已取消任务的缓存，再重试。",
+        "原件超过剩余缓存预算。请先完成部分上传或删除已取消任务的缓存，再重试。",
+    ]
+}
+
 struct UploadHTTPError: LocalizedError {
     let status: Int
     let isCloudPart: Bool
@@ -136,6 +146,7 @@ struct UploadItem: Codable, Identifiable {
     var warning = ""
     var message = ""
     var sourceByteCount: Int64?
+    var minimumPreparationBytes: Int64?
     var childIDs: [Int] = []
     var batchName = ""
     var archiveDate: String?
@@ -382,12 +393,15 @@ struct UploadStore {
         return total
     }
     func checkSpace() throws {
-        _ = try availableCacheBytes()
+        guard try availableOriginalBytes() > 0 else { throw OriginalSpaceRequired(bytes: 1) }
     }
 
-    func beginOriginalWrite() throws {
+    func beginOriginalWrite(minimumBytes: Int64 = 1) throws {
         try originalWriteBudget.lock.withLock {
-            originalWriteBudget.remaining = try availableCacheBytes()
+            originalWriteBudget.remaining = try availableOriginalBytes()
+            guard originalWriteBudget.remaining >= minimumBytes else {
+                throw OriginalSpaceRequired(bytes: minimumBytes)
+            }
         }
     }
 
@@ -396,23 +410,27 @@ struct UploadStore {
             let size = Int64(data.count)
             if size > originalWriteBudget.remaining {
                 // Completed uploads may have released cache space since the last write.
-                originalWriteBudget.remaining = try availableCacheBytes()
+                originalWriteBudget.remaining = try availableOriginalBytes()
             }
             guard size <= originalWriteBudget.remaining else {
-                throw UploadFailure(message: "原件超过剩余缓存预算。请先完成部分上传或删除已取消任务的缓存，再重试。")
+                throw OriginalSpaceRequired(bytes: size)
             }
             originalWriteBudget.remaining -= size
-            try file.write(contentsOf: data)
+            do { try file.write(contentsOf: data) }
+            catch {
+                let failure = error as NSError
+                if (failure.domain == NSCocoaErrorDomain && failure.code == CocoaError.fileWriteOutOfSpace.rawValue) ||
+                    (failure.domain == NSPOSIXErrorDomain && failure.code == Int(POSIXErrorCode.ENOSPC.rawValue)) {
+                    throw OriginalSpaceRequired(bytes: size)
+                }
+                throw error
+            }
         }
     }
 
-    private func availableCacheBytes() throws -> Int64 {
+    func availableOriginalBytes() throws -> Int64 {
         let free = try FileManager.default.attributesOfFileSystem(forPath: directory.path)[.systemFreeSize] as? NSNumber
-        let available = min(Self.cacheLimit - (try cacheBytes()), (free?.int64Value ?? 0) - Self.freeReserve)
-        guard available > 0 else {
-            throw UploadFailure(message: "原件缓存达到 8 GiB 或可用空间不足 512 MiB。请先完成部分上传或删除已取消任务的缓存，再重试。")
-        }
-        return available
+        return max(0, min(Self.cacheLimit - (try cacheBytes()), (free?.int64Value ?? 0) - Self.freeReserve))
     }
 }
 

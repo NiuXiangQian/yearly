@@ -133,6 +133,10 @@ struct NativeUploadView: View {
         let preparingItems = preparing
         let ready = readyItems
         if !preparingItems.isEmpty {
+            let waitingForSpace = preparingItems.filter { queue.preparationsWaitingForSpace.contains($0.id) }.count
+            let allWaitingForSpace = waitingForSpace == preparingItems.count
+            let spaceStatus = "\(waitingForSpace) 项等待存储空间"
+            let spaceHint = "已就绪的文件可先上传。腾出空间后会自动继续准备。"
             let samples = preparingItems.filter { $0.phase == .preparing }.compactMap { queue.preparations[$0.id] }
             let readyBytes = ready.reduce(Int64(0)) { $0 + $1.size }
             let knownSizes = preparingItems.compactMap(\.sourceByteCount)
@@ -151,14 +155,18 @@ struct NativeUploadView: View {
                 } label: {
                     HStack(alignment: .top, spacing: 12) {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("正在准备原件").font(.subheadline.weight(.semibold))
-                            Text(count).font(.caption).foregroundStyle(NativeTheme.secondaryText).monospacedDigit()
-                            if let fraction = progress.fraction { ProgressView(value: fraction) }
-                            else { ProgressView() }
+                            Text(allWaitingForSpace ? "等待存储空间" : "正在准备原件").font(.subheadline.weight(.semibold))
+                            Text(waitingForSpace > 0 && !allWaitingForSpace ? "\(count) · \(spaceStatus)" : count)
+                                .font(.caption).foregroundStyle(NativeTheme.secondaryText).monospacedDigit()
+                            if !allWaitingForSpace {
+                                if let fraction = progress.fraction { ProgressView(value: fraction) }
+                                else { ProgressView() }
+                            }
                             Group {
-                                if iCloud != nil { Text(summary) }
+                                if allWaitingForSpace { Text(spaceHint) }
+                                else if iCloud != nil { Text(summary) }
                                 else if progress.fraction == 1 { Text("原件已读取，正在校验") }
-                                else if progress.total != nil, samples.count == 1, let sample = samples.first,
+                                else if waitingForSpace == 0, progress.total != nil, samples.count == 1, let sample = samples.first,
                                         !preparingItems.contains(where: { $0.phase == .waitingForICloud }) {
                                     TimelineView(.periodic(from: .now, by: 1)) { context in
                                         if context.date.timeIntervalSince(sample.sampledAt) < 5,
@@ -180,7 +188,7 @@ struct NativeUploadView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("准备原件")
-                .accessibilityValue("\(count)，\(summary)，\(showingPreparationTasks ? "已展开" : "已收起")")
+                .accessibilityValue("\(count)，\(waitingForSpace > 0 ? spaceStatus : summary)，\(showingPreparationTasks ? "已展开" : "已收起")")
                 .accessibilityHint(showingPreparationTasks ? "收起准备任务列表" : "展开准备任务列表")
                 .accessibilityIdentifier("upload-preparation-tasks")
                 if showingPreparationTasks {
@@ -194,6 +202,7 @@ struct NativeUploadView: View {
     private var uploadSummary: some View {
         let active = activeTransfers
         let preparingCount = preparingTransfers.count
+        let waitingForSpace = preparingTransfers.filter { queue.preparationsWaitingForSpace.contains($0.id) }.count
         let completed = finished.filter { $0.phase == .complete && queue.uploadGroup.contains($0.id) }
         let group = active + completed
         let progress = ByteProgress(processed: group.reduce(0) { $0 + queue.bytesSent($1) },
@@ -208,11 +217,16 @@ struct NativeUploadView: View {
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
             let waiting = active.count - sending - retrying
-            Text([(sending, "进行中"), (waiting, "排队"), (retrying, "等待自动重试"), (preparingCount, "准备原件")]
+            Text([(sending, "进行中"), (waiting, "排队"), (retrying, "等待自动重试"),
+                  (preparingCount - waitingForSpace, "准备原件"), (waitingForSpace, "等待存储空间")]
                 .filter { $0.0 > 0 }.map { "\($0.0) 项\($0.1)" }.joined(separator: "，"))
                 .font(.subheadline)
                 .foregroundStyle(NativeTheme.secondaryText)
                 .monospacedDigit()
+            if waitingForSpace > 0 {
+                Text("腾出空间后会自动继续准备。")
+                    .font(.caption).foregroundStyle(NativeTheme.secondaryText)
+            }
             if let name = UploadItem.commonBatchName(in: active) {
                 Text("批次：\(name)").font(.subheadline)
             }
@@ -602,9 +616,11 @@ struct NativeUploadView: View {
         let isActive = item.phase == .preparing || item.phase == .uploading
         let canSelect = !item.confirmed && (item.phase == .ready || (uploadWhilePreparing && item.phase.needsPreparation))
         let isExcluded = canSelect && excluded.contains(item.id)
+        let waitingForSpace = queue.preparationsWaitingForSpace.contains(item.id)
         let status: String
         switch item.phase {
-        case .selected: status = "等待准备"
+        case .selected, .waitingForICloud:
+            status = waitingForSpace ? "等待存储空间" : (item.phase == .selected ? "等待准备" : item.phase.label)
         case .preparing: status = iCloudFraction == nil ? "准备中" : "iCloud 下载"
         case .ready: status = item.awaitsOriginalApproval ? "待确认原件" : isExcluded ? "未选入本批" : "待上传"
         case .queued: status = item.retry == nil ? "排队上传" : "等待自动重试"

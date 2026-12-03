@@ -799,6 +799,80 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         try await wait("reopening a confirmed preparation starts its upload") { recoveredAutomatic.items[0].phase == .complete }
         precondition(recoveredAutomatic.items[0].childIDs == [2, 5] && recoveredAutomatic.items[0].batchName == "家庭照片")
 
+        BackgroundHTTP.reset(hold: "/parts/")
+        let spaceStore = try UploadStore(directory: root.appendingPathComponent("preparation-space"))
+        var recovered = UploadItem(assetIdentifier: "space-video", site: site.url.absoluteString, ownerID: 1,
+                                   name: "space-video.mov", mediaType: "video", phase: .failed,
+                                   message: OriginalSpaceRequired.previousFailureMessages.sorted()[0],
+                                   sourceByteCount: 512 * 1024, batchName: "保留原批次", confirmed: true)
+        recovered.archiveDate = "2026-12-01"
+        let small = UploadItem(assetIdentifier: "space-photo", site: site.url.absoluteString, ownerID: 1,
+                               name: "space-photo.jpg", mediaType: "photo", sourceByteCount: 64 * 1024)
+        let denied = UploadItem(assetIdentifier: "space-denied", site: site.url.absoluteString, ownerID: 1,
+                                name: "denied.jpg", mediaType: "photo", phase: .failed, message: "无法访问所选照片。")
+        var releasing = UploadItem(assetIdentifier: "releasing", site: site.url.absoluteString, ownerID: 1,
+                                  name: "releasing.jpg", mediaType: "photo", phase: .queued, confirmed: true)
+        releasing.resources = [try original("original", data: Data("releasing".utf8), item: releasing, store: spaceStore)]
+        let oldCache = spaceStore.itemDirectory(releasing.id).appendingPathComponent("padding")
+        try Data().write(to: oldCache)
+        let padding = try FileHandle(forWritingTo: oldCache)
+        try padding.truncate(atOffset: 256 * 1024)
+        try padding.close()
+        try spaceStore.save([recovered, small, denied, releasing])
+        let filler = spaceStore.directory.appendingPathComponent("filler")
+        try Data().write(to: filler)
+        let fill = try FileHandle(forWritingTo: filler)
+        let used = try spaceStore.cacheBytes()
+        try fill.truncate(atOffset: UInt64(UploadStore.cacheLimit - used + 4096))
+        let storageQueue = UploadQueue(store: spaceStore, backgroundExecution: ExecutionLease(), backgroundTransport: transport,
+                                       prepareOriginals: { item, store, _, _ in
+            try store.beginOriginalWrite(minimumBytes: item.sourceByteCount ?? 1)
+            var prepared = item
+            prepared.resources = [try original("original", data: Data(item.name.utf8), item: item, store: store)]
+            prepared.phase = .ready
+            return prepared
+        }, serviceFactory: service)
+        storageQueue.configure(session: session)
+        try await wait("a full cache holds preparations while an existing upload continues") {
+            storageQueue.preparationsWaitingForSpace == [recovered.id, small.id] && BackgroundHTTP.waiting()
+        }
+        precondition(storageQueue.items[0].confirmed && storageQueue.items[0].phase == .selected)
+        precondition(storageQueue.items[2].phase == .failed && storageQueue.preparations.isEmpty)
+        BackgroundHTTP.release()
+        try await wait("an upload frees enough space for a later small file") {
+            storageQueue.items[3].phase == .complete && storageQueue.items[1].phase == .ready &&
+                storageQueue.preparationsWaitingForSpace == [recovered.id]
+        }
+        precondition(!storageQueue.items[1].confirmed, "Space recovery must not confirm uploads")
+        try fill.truncate(atOffset: 0)
+        try fill.close()
+        storageQueue.enteredForeground()
+        try await wait("the recovered confirmed original uploads when space returns") { storageQueue.items[0].phase == .complete }
+        precondition(storageQueue.items[0].batchName == "保留原批次" && storageQueue.items[0].archiveDate == "2026-12-01")
+
+        let fullStore = try UploadStore(directory: root.appendingPathComponent("newly-full-preparation"))
+        let pendingOriginals = ["first", "second", "third"].map { name in
+            UploadItem(assetIdentifier: "full-\(name)", site: site.url.absoluteString, ownerID: 1, name: name, mediaType: "photo")
+        }
+        let fullFile = fullStore.directory.appendingPathComponent("filler")
+        try Data().write(to: fullFile)
+        let fullHandle = try FileHandle(forWritingTo: fullFile)
+        try fullHandle.truncate(atOffset: UInt64(UploadStore.cacheLimit))
+        try fullHandle.close()
+        try fullStore.save(pendingOriginals)
+        let fullQueue = UploadQueue(store: fullStore, backgroundExecution: ExecutionLease(), prepareOriginals: { _, store, _, _ in
+            try store.beginOriginalWrite()
+            preconditionFailure("A full cache must stop before reading original data")
+        }, serviceFactory: service)
+        fullQueue.configure(session: session)
+        try await wait("the first space error parks all pending originals without per-file retries") {
+            fullQueue.preparationsWaitingForSpace == Set(pendingOriginals.map(\.id))
+        }
+        fullQueue.enteredForeground()
+        precondition(fullQueue.items.map(\.phase) == [.selected, .selected, .selected] && !fullQueue.running)
+        precondition(fullQueue.items.map(\.minimumPreparationBytes) == [1, nil, nil])
+        fullQueue.pauseAll()
+
         BackgroundHTTP.reset(hold: "later part signatures")
         let waitingOriginal = UploadItem(assetIdentifier: "waiting-original", site: site.url.absoluteString, ownerID: 1,
                                          name: "waiting-original", mediaType: "photo", phase: .selected)

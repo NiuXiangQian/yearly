@@ -73,6 +73,7 @@ import Photos
     private var uploadTiming = UploadTiming()
     var uploadRate: Double? { uploadTiming.bytesPerSecond() }
     @Published private(set) var preparations: [UUID: Preparation] = [:]
+    @Published private(set) var preparationsWaitingForSpace: Set<UUID> = []
     @Published private(set) var uploadGroup: Set<UUID> = []
     private var hasContinuedExecution = false
     private var hasBackgroundRetryExecution = false
@@ -84,6 +85,7 @@ import Photos
     private var suspended = true
     private var deferredForBackgroundExecution = false
     private var retryWake: Task<Void, Never>?
+    private var preparationSpaceWake: Task<Void, Never>?
     private var retryWakeDate: Date?
     private var backgroundRecoveryDate: Date?
     private let retryDelay: (Int) -> TimeInterval
@@ -123,7 +125,21 @@ import Photos
         do {
             let root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
             let store = try suppliedStore ?? UploadStore(directory: root.appendingPathComponent("NativeUploads", isDirectory: true))
-            items = try store.load(resumeActiveWork: backgroundExecution != nil)
+            var restored = try store.load(resumeActiveWork: backgroundExecution != nil)
+            if backgroundExecution != nil {
+                let interrupted = restored.indices.filter { index in
+                    let item = restored[index]
+                    return item.phase == .failed && !item.requestStarted && item.resources.isEmpty &&
+                        OriginalSpaceRequired.previousFailureMessages.contains(item.message)
+                }
+                for index in interrupted {
+                    restored[index].phase = .selected
+                    restored[index].minimumPreparationBytes = max(1, restored[index].sourceByteCount ?? 0)
+                    restored[index].message = ""
+                }
+                if !interrupted.isEmpty { try? store.save(restored) }
+            }
+            items = restored
             self.store = store
             for item in items where item.isTerminal && !item.canRestoreSelection { try? store.removeFiles(item.id) }
         } catch {
@@ -534,6 +550,7 @@ import Photos
         inFlightBytes.removeAll()
         uploadTiming = UploadTiming()
         preparations.removeAll()
+        updatePreparationSpaceWait([])
         for i in items.indices where items[i].phase.canPause {
             items[i].phase = .paused
             items[i].retry = nil
@@ -576,6 +593,7 @@ import Photos
         items[index].retainsCancelledSelection = true
         items[index].message = "可恢复为待上传。"
         do { try persist() } catch { }
+        start()
     }
 
     func cancel(_ id: UUID) {
@@ -606,6 +624,7 @@ import Photos
         guard backgroundExecution != nil, !inBackground else { return }
         prepareForBackground()
         inBackground = true
+        updatePreparationSpaceWait(preparationsWaitingForSpace)
         updateBackgroundWake()
         reportBackgroundStart()
         beginBackgroundExecution()
@@ -678,9 +697,17 @@ import Photos
     private func start() {
         defer { updateBackgroundWake() }
         guard !suspended, let session, session.canEdit, let ownerID = session.account?.id,
-              ownerID == configuredOwnerID, let store else { return }
+              ownerID == configuredOwnerID, let store else {
+            updatePreparationSpaceWait([])
+            return
+        }
         let address = session.site.url.absoluteString
         let now = Date()
+        let checkingSpace = !preparationsWaitingForSpace.isEmpty || items.contains {
+            $0.site == address && $0.ownerID == ownerID && $0.phase.isPendingPreparation && $0.minimumPreparationBytes != nil
+        }
+        var availableSpace = checkingSpace ? try? store.availableOriginalBytes() : nil
+        var waitingForSpace: Set<UUID> = []
         // Let another file start while the server verifies a fully transmitted file.
         // Keep one extra slot so slow confirmations do not build an unbounded backlog.
         let verifying = workers.values.contains(where: \.verifyingFinalResource)
@@ -690,9 +717,14 @@ import Photos
         // A slow cloud original leaves room for another cloud original and for local reads.
         var availableICloudPreparations = 2 - workers.values.filter { $0.work == .iCloudPreparation }.count
         for index in items.indices {
-            if availableUploads <= 0 && !canPrepareLocally && availableICloudPreparations == 0 { break }
+            if !checkingSpace && availableUploads <= 0 && !canPrepareLocally && availableICloudPreparations == 0 { break }
             let item = items[index]
             guard item.site == address, item.ownerID == ownerID, workers[item.id] == nil else { continue }
+            let required = max(1, item.minimumPreparationBytes ?? 0, item.sourceByteCount ?? 0)
+            if item.phase.isPendingPreparation, let availableSpace, required < UploadStore.cacheLimit, required > availableSpace {
+                waitingForSpace.insert(item.id)
+                continue
+            }
             let work: Work
             switch item.phase {
             case .queued where availableUploads > 0 && (item.retry?.notBefore ?? now) <= now:
@@ -706,16 +738,35 @@ import Photos
                 availableICloudPreparations -= 1
             default: continue
             }
+            if work != .upload, let remaining = availableSpace, required < UploadStore.cacheLimit {
+                availableSpace = remaining - required
+            }
             workers[item.id] = Worker(work: work, task: Task {
                 await run(work, at: index, session: session, store: store)
             })
         }
+        updatePreparationSpaceWait(waitingForSpace)
         let nextRetry = items.lazy.filter {
             $0.phase == .queued && $0.site == address && $0.ownerID == ownerID && self.workers[$0.id] == nil
         }.compactMap { $0.retry?.notBefore }.filter { $0 > now }.min()
         updateRetryWake(at: nextRetry)
         reportBackgroundStart()
         beginBackgroundExecution()
+    }
+
+    private func updatePreparationSpaceWait(_ waiting: Set<UUID>) {
+        if preparationsWaitingForSpace != waiting { preparationsWaitingForSpace = waiting }
+        if waiting.isEmpty || inBackground {
+            preparationSpaceWake?.cancel()
+            preparationSpaceWake = nil
+        } else if preparationSpaceWake == nil {
+            preparationSpaceWake = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(10))
+                guard let self, !Task.isCancelled else { return }
+                self.preparationSpaceWake = nil
+                self.start()
+            }
+        }
     }
 
     private func updateRetryWake(at date: Date?) {
@@ -736,7 +787,7 @@ import Photos
         let shouldRecover = inBackground && !hasBackgroundRetryExecution && (!suspended || deferredForBackgroundExecution)
             && items.contains { item in
                 item.confirmed && item.ownerID == configuredOwnerID && item.site == site?.url.absoluteString
-                    && (item.phase.needsPreparation || item.phase == .uploading ||
+                    && ((item.phase.needsPreparation && !preparationsWaitingForSpace.contains(item.id)) || item.phase == .uploading ||
                         (item.phase == .queued && (item.retry?.notBefore ?? now) <= now))
             }
         // A lease can expire before any request is handed off. In that case there is
@@ -787,6 +838,16 @@ import Photos
             } else if work == .localPreparation, error is PhotoOriginals.ICloudRequired {
                 items[index].phase = .waitingForICloud
                 items[index].message = ""
+            } else if work != .upload, let space = error as? OriginalSpaceRequired {
+                let required = max(space.bytes, items[index].sourceByteCount ?? 0)
+                if required >= UploadStore.cacheLimit {
+                    items[index].phase = .failed
+                    items[index].message = "这一项原件达到 8 GiB 缓存上限，无法准备。"
+                } else {
+                    items[index].phase = work.waitingPhase
+                    items[index].minimumPreparationBytes = required
+                    items[index].message = ""
+                }
             } else if work == .upload, backgroundExecution != nil, UploadRetry.isTransient(error) {
                 let attempt = (items[index].retry?.attempt ?? 0) + 1
                 items[index].retry = UploadRetry(attempt: attempt, notBefore: Date().addingTimeInterval(retryDelay(attempt)))
@@ -861,6 +922,7 @@ import Photos
         prepared.batchName = current.batchName
         prepared.archiveDate = current.archiveDate
         prepared.permissions = current.permissions
+        prepared.minimumPreparationBytes = nil
         items[index] = prepared
         let skipped = prepared.confirmed && prepared.warning.isEmpty ? enqueuePreparedUpload(at: index) : nil
         try persist()

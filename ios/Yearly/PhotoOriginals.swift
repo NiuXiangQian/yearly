@@ -15,9 +15,10 @@ private final class PhotoResourceWriter: @unchecked Sendable {
     private var continuation: CheckedContinuation<Int64, Error>?
     private var result: Result<Int64, Error>?
 
-    init(url: URL, store: UploadStore) throws {
+    init(url: URL, store: UploadStore, minimumBytes: Int64) throws {
         self.store = store
-        try store.beginOriginalWrite()
+        try store.beginOriginalWrite(minimumBytes: minimumBytes)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         guard FileManager.default.createFile(atPath: url.path, contents: nil) else { throw UploadFailure(message: "无法创建原件缓存。") }
         file = try FileHandle(forWritingTo: url)
     }
@@ -43,6 +44,10 @@ private final class PhotoResourceWriter: @unchecked Sendable {
                 count += Int64(data.count)
                 report(progress)
                 lock.unlock()
+            } catch let space as OriginalSpaceRequired {
+                let required = count + space.bytes
+                lock.unlock()
+                finish(error: OriginalSpaceRequired(bytes: required), cancel: true)
             } catch {
                 lock.unlock()
                 finish(error: error, cancel: true)
@@ -164,7 +169,6 @@ enum PhotoOriginals {
         }
         try store.removeFiles(item.id) // Restart extraction from the original resource.
         let directory = store.itemDirectory(item.id)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var prepared = item
         prepared.name = selected[0].originalFilename
         prepared.mediaType = live ? "live_photo" : video ? "video" : "photo"
@@ -183,7 +187,7 @@ enum PhotoOriginals {
                 let reading = "正在读取 \(resource.originalFilename)"
                 let starting = allowICloud ? "正在取得 \(resource.originalFilename) 的原件" : reading
                 progress(priorBytes, expected, starting, nil)
-                let writer = try PhotoResourceWriter(url: url, store: store)
+                let writer = try PhotoResourceWriter(url: url, store: store, minimumBytes: max(1, (expected ?? 0) - priorBytes))
                 let copied: Int64 = try await withTaskCancellationHandler {
                     try await withCheckedThrowingContinuation { continuation in
                         writer.start(resource, allowICloud: allowICloud, progress: { bytes, cloudFraction in
@@ -215,6 +219,9 @@ enum PhotoOriginals {
             return prepared
         } catch {
             try? store.removeFiles(item.id)
+            if let space = error as? OriginalSpaceRequired {
+                throw OriginalSpaceRequired(bytes: readBytes + space.bytes)
+            }
             if !allowICloud, let requiresICloud = ICloudRequired(from: error) {
                 throw requiresICloud
             }
