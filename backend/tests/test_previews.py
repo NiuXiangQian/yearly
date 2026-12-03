@@ -1,4 +1,5 @@
 from contextlib import nullcontext
+from datetime import timedelta
 from threading import Event
 from types import SimpleNamespace
 from urllib.parse import urlsplit
@@ -7,8 +8,16 @@ import subprocess
 import imageio_ffmpeg
 from sqlalchemy import select
 
+from app.db import now
 from app.models import Media, MediaFile, VideoPreview
-from app.previews import generate_display_one, generate_one, generate_previews, transcode
+from app.previews import (
+    PREVIEW_RETRY_DELAY,
+    generate_display_one,
+    generate_one,
+    generate_previews,
+    transcode,
+)
+from app.video_decoding import normalize_quicktime
 from conftest import add_display_preview, upload, file_payload
 
 
@@ -111,6 +120,32 @@ def test_failed_transcode_keeps_original_and_marks_failure(context, monkeypatch)
     assert context.storage.objects == {original_key: b"corrupted"}
 
 
+def test_video_worker_retries_a_killed_encoder_after_the_delay(context, monkeypatch):
+    content = b"video-original"
+    result = upload(
+        context, content=content, files=[file_payload(content, "clip.mov")], media_type="video",
+    )
+    add_display_preview(context, result)
+    transcodes = Mock(side_effect=subprocess.CalledProcessError(-9, ["ffmpeg"]))
+    monkeypatch.setattr("app.previews.transcode", transcodes)
+    url = f"/api/media/{result['media_id']}/files/{result['tasks'][0]['file_id']}/url"
+    with context.db() as db:
+        assert generate_one(db, context.storage)
+        assert not generate_one(db, context.storage)
+        preview = db.scalar(select(VideoPreview))
+        assert preview.retry_count == 1 and preview.error == "CalledProcessError"
+        assert context.client.get(url).json() == {"url": None, "status": "processing"}
+        preview.updated_at = now() - PREVIEW_RETRY_DELAY - timedelta(seconds=1)
+        db.commit()
+    transcodes.side_effect = lambda source, target: target.write_bytes(b"mp4")
+    with context.db() as db:
+        assert generate_one(db, context.storage)
+        assert not generate_one(db, context.storage)
+        preview = db.scalar(select(VideoPreview))
+        assert preview.status == "ready" and preview.error == ""
+        assert context.storage.objects[preview.object_key] == b"mp4"
+
+
 def test_cover_worker_can_progress_while_transcoding(monkeypatch):
     started = Event()
     covered = Event()
@@ -131,14 +166,28 @@ def test_cover_worker_can_progress_while_transcoding(monkeypatch):
 
     lock = Mock()
     lock.scalar.return_value = 1
+    db = Mock()
+    db.scalar.return_value = None
     monkeypatch.setattr("app.previews.engine", SimpleNamespace(connect=lambda: nullcontext(lock)))
-    monkeypatch.setattr("app.previews.SessionLocal", lambda: nullcontext(Mock()))
+    monkeypatch.setattr("app.previews.SessionLocal", lambda: nullcontext(db))
     monkeypatch.setattr("app.previews.generate_display_one", cover)
     monkeypatch.setattr("app.previews.generate_one", video)
     monkeypatch.setattr("app.previews.detect_batch", lambda db, storage: False)
     generate_previews(object)
     assert len(cover_clients) == len(video_clients) == 1
     assert cover_clients.isdisjoint(video_clients)
+
+
+def test_quicktime_hides_the_placeholder_only_when_a_final_movie_index_exists(tmp_path):
+    source = tmp_path / "live.mov"
+    partial = b"\0\0\0\x0cftypqt  \0\0\0\x0choovhead\0\0\0\x0cmdatdata"
+    final_index = b"\0\0\0\x0cmoovtail"
+    source.write_bytes(partial)
+    normalize_quicktime(source)
+    assert source.read_bytes() == partial
+    source.write_bytes(partial + final_index)
+    normalize_quicktime(source)
+    assert source.read_bytes() == partial.replace(b"hoov", b"free") + final_index
 
 
 def test_real_ffmpeg_outputs_small_portrait_h264_and_faststart(tmp_path):

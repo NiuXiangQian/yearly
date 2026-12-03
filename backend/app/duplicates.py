@@ -22,6 +22,7 @@ from sqlalchemy.orm import aliased
 
 from .db import now
 from .models import DisplayPreview, Media, MediaDuplicateIndex, MediaDuplicatePair, MediaFile, VideoPreview
+from .video_decoding import video_decode_lock
 
 
 log = logging.getLogger(__name__)
@@ -230,7 +231,8 @@ def index_source(db, storage, source):
             with tempfile.TemporaryDirectory(prefix="yearly-duplicate-") as directory:
                 video = Path(directory) / "preview.mp4"
                 storage.download_object(video_key, video)
-                frames, duration, audio = video_fingerprint(video)
+                with video_decode_lock:
+                    frames, duration, audio = video_fingerprint(video)
                 fingerprint.update(frames=frames, duration=duration, audio=audio)
     except Exception as exc:
         row = db.get(MediaDuplicateIndex, mid) or MediaDuplicateIndex(media_id=mid)

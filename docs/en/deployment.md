@@ -61,7 +61,7 @@ Alternatively, import `deploy/schema-mysql57.sql` manually and then run `alembic
 
 Use the [storage guide](storage-and-metadata.md#tencent-cloud-cos) to configure a private COS bucket, browser CORS, and the upload signing domain. Store credentials in the server environment file. Deploy the API and media workers in the bucket's Tencent Cloud region.
 
-Install `backend/requirements.txt` and restart the API, preview, and search services. New originals use Standard storage. The preview worker generates WebP and MP4 derivatives. Retry failed previews with `generate-previews --retry-failed`. Preserve the recorded object keys when migrating an existing site.
+Install `backend/requirements.txt`, run the database migrations, and restart the API, preview, and search services. New originals use Standard storage. The preview worker generates WebP and MP4 derivatives. It retries processing errors twice, with a 30-second delay before each retry. Original integrity errors fail immediately. Use `generate-previews --retry-failed` to requeue failed previews. Preserve the recorded object keys when migrating an existing site.
 
 ## 4. Build the frontend
 

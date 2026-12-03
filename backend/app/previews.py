@@ -4,6 +4,7 @@ import logging
 import subprocess
 import tempfile
 from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
+from datetime import timedelta
 from pathlib import Path
 from threading import Event
 
@@ -17,15 +18,20 @@ from .backup import hash_file
 from .db import SessionLocal, engine, now
 from .duplicates import detect_batch
 from .models import Media, MediaDuplicateIndex, MediaFile, VideoPreview, DisplayPreview
+from .video_decoding import normalize_quicktime, video_decode_lock
 
 log = logging.getLogger(__name__)
 register_heif_opener()
+MAX_PREVIEW_RETRIES = 2
+PREVIEW_RETRY_DELAY = timedelta(seconds=30)
 
 
 def tone_mapping_filters(ffmpeg, source):
     # iPhone HLG/PQ recordings need tone mapping for portable SDR previews.
     info = subprocess.run(
-        [ffmpeg, "-hide_banner", "-i", str(source)], capture_output=True, text=True
+        [ffmpeg, "-hide_banner", "-threads", "1", "-i", str(source)],
+        capture_output=True,
+        text=True,
     ).stderr
     if "arib-std-b67" in info or "smpte2084" in info:
         return [
@@ -47,12 +53,14 @@ def transcode(source: Path, output: Path):
     ]
     filters += tone_mapping_filters(ffmpeg, source)
     filters += ["fps=30", "format=yuv420p", "setsar=1"]
-    result = subprocess.run(
+    subprocess.run(
         [
             ffmpeg,
             "-hide_banner",
             "-loglevel",
             "error",
+            "-abort_on",
+            "empty_output_stream",
             "-y",
             # Bound decoder and filter memory as well as encoder threads. On
             # 4K HDR clips, automatic threading exceeds the 512 MiB worker limit.
@@ -92,17 +100,39 @@ def transcode(source: Path, output: Path):
             "+faststart",
             str(output),
         ],
+        check=True,
         capture_output=True,
         text=True,
     )
-    if result.returncode:
-        raise RuntimeError("视频编码失败，请检查源文件编码和 FFmpeg 支持")
 
 
 def download_original(storage, file, source):
     storage.download_object(file.oss_object_key, source)
     if source.stat().st_size != file.file_size or hash_file(source) != file.sha256:
         raise ValueError("原件完整性校验失败")
+
+
+def pending_preview(model):
+    return or_(
+        model.sha256.is_(None),
+        (model.status == "processing")
+        & or_(model.retry_count == 0, model.updated_at <= now() - PREVIEW_RETRY_DELAY),
+    )
+
+
+def record_preview_failure(preview, label, file_id, exc):
+    preview.error = type(exc).__name__
+    exit_code = getattr(exc, "returncode", None)
+    # An unchanged original cannot pass a failed integrity or format check on retry.
+    if not isinstance(exc, ValueError) and preview.retry_count < MAX_PREVIEW_RETRIES:
+        preview.retry_count += 1
+        log.warning(
+            "%s preview retry scheduled: file=%s type=%s exit=%s retry=%s",
+            label, file_id, preview.error, exit_code, preview.retry_count,
+        )
+        return
+    preview.status = "failed"
+    log.error("%s preview failed: file=%s type=%s exit=%s", label, file_id, preview.error, exit_code)
 
 
 def generate_one(db, storage):
@@ -116,7 +146,7 @@ def generate_one(db, storage):
             MediaFile.upload_status == "complete",
             MediaFile.mime_type.like("video/%"),
             DisplayPreview.status.in_(["ready", "failed"]),
-            or_(VideoPreview.sha256.is_(None), VideoPreview.status == "processing"),
+            pending_preview(VideoPreview),
         )
         .order_by(MediaFile.file_size, MediaFile.id)
         .limit(1)
@@ -132,7 +162,9 @@ def generate_one(db, storage):
         with tempfile.TemporaryDirectory(prefix="yearly-preview-") as directory:
             source, output = Path(directory) / "source", Path(directory) / "preview.mp4"
             download_original(storage, file, source)
-            transcode(source, output)
+            normalize_quicktime(source)
+            with video_decode_lock:
+                transcode(source, output)
             key = f"previews/video-v1/{file.sha256}.mp4"
             storage.write_preview(key, output, "video/mp4")
             preview.object_key = key
@@ -145,10 +177,7 @@ def generate_one(db, storage):
             preview.file_size,
         )
     except Exception as exc:
-        # Persist the failure and continue with other files; never expose SDK signed URLs.
-        preview.status = "failed"
-        preview.error = type(exc).__name__
-        log.error("Video preview failed: file=%s type=%s", file.id, type(exc).__name__)
+        record_preview_failure(preview, "Video", file.id, exc)
     db.commit()
     return True
 
@@ -191,7 +220,7 @@ def generate_display_one(db, storage):
                     compatible_image.mime_type.like("image/%"),
                 ).exists(),
             ),
-            or_(DisplayPreview.sha256.is_(None), DisplayPreview.status == "processing"),
+            pending_preview(DisplayPreview),
         )
         .order_by(MediaFile.file_size, MediaFile.id)
         .limit(1)
@@ -229,41 +258,47 @@ def generate_display_one(db, storage):
                 source = directory / "video"
                 ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
                 filters = ["scale=480:480:force_original_aspect_ratio=decrease:force_divisible_by=2"]
-                if video and video.status == "ready":
+                use_video_preview = video and video.status == "ready"
+                if use_video_preview:
                     storage.download_object(video.object_key, source)
                 else:
                     download_original(storage, file, source)
-                    filters += tone_mapping_filters(ffmpeg, source)
-                filters.append("format=yuv420p")
-                subprocess.run(
-                    [
-                        ffmpeg,
-                        "-loglevel",
-                        "error",
-                        "-y",
-                        "-threads",
-                        "1",
-                        "-filter_threads",
-                        "1",
-                        "-i",
-                        str(source),
-                        "-map",
-                        "0:v:0",
-                        "-frames:v",
-                        "1",
-                        "-vf",
-                        ",".join(filters),
-                        "-c:v",
-                        "libwebp",
-                        "-quality",
-                        "70",
-                        "-threads",
-                        "1",
-                        str(thumbnail),
-                    ],
-                    check=True,
-                    capture_output=True,
-                )
+                    normalize_quicktime(source)
+                with video_decode_lock:
+                    if not use_video_preview:
+                        filters += tone_mapping_filters(ffmpeg, source)
+                    filters.append("format=yuv420p")
+                    subprocess.run(
+                        [
+                            ffmpeg,
+                            "-loglevel",
+                            "error",
+                            "-abort_on",
+                            "empty_output",
+                            "-y",
+                            "-threads",
+                            "1",
+                            "-filter_threads",
+                            "1",
+                            "-i",
+                            str(source),
+                            "-map",
+                            "0:v:0",
+                            "-frames:v",
+                            "1",
+                            "-vf",
+                            ",".join(filters),
+                            "-c:v",
+                            "libwebp",
+                            "-quality",
+                            "70",
+                            "-threads",
+                            "1",
+                            str(thumbnail),
+                        ],
+                        check=True,
+                        capture_output=True,
+                    )
             else:
                 outputs.append(("image", image))
                 render_photo_previews(storage, image_source, directory / "original", outputs)
@@ -282,10 +317,7 @@ def generate_display_one(db, storage):
             preview.status, preview.error = "ready", ""
         log.info("Display preview ready: file=%s", file.id)
     except Exception as exc:
-        preview.status, preview.error = "failed", type(exc).__name__
-        log.error(
-            "Display preview failed: file=%s type=%s", file.id, type(exc).__name__
-        )
+        record_preview_failure(preview, "Display", file.id, exc)
     db.commit()
     return True
 
@@ -293,7 +325,7 @@ def generate_display_one(db, storage):
 def generate_previews(storage_factory, watch=False, retry_failed=False):
     stopping = Event()
 
-    def run(work, preceding=None):
+    def run(work, preceding=None, model=None):
         storage = storage_factory()
         with SessionLocal() as db:
             while not stopping.is_set():
@@ -301,8 +333,19 @@ def generate_previews(storage_factory, watch=False, retry_failed=False):
                 drain_until_empty = not watch and (preceding is None or preceding.done())
                 if work(db, storage):
                     continue
+                waiting_to_retry = (
+                    drain_until_empty
+                    and model is not None
+                    and db.scalar(
+                        select(model.sha256).where(
+                            model.status == "processing",
+                            model.retry_count > 0,
+                            model.updated_at > now() - PREVIEW_RETRY_DELAY,
+                        ).limit(1)
+                    ) is not None
+                )
                 db.rollback()
-                if drain_until_empty:
+                if drain_until_empty and not waiting_to_retry:
                     return
                 stopping.wait(2)
 
@@ -316,17 +359,18 @@ def generate_previews(storage_factory, watch=False, retry_failed=False):
             if retry_failed:
                 with SessionLocal() as db:
                     for model in (VideoPreview, DisplayPreview):
-                        for row in db.scalars(
-                            select(model).where(model.status == "failed")
-                        ):
-                            row.status = "processing"
+                        db.execute(
+                            update(model).where(model.status == "failed").values(
+                                status="processing", retry_count=0,
+                            )
+                        )
                     db.execute(update(MediaDuplicateIndex).where(
                         MediaDuplicateIndex.retry_at.is_not(None),
                     ).values(retry_at=now()))
                     db.commit()
             with ThreadPoolExecutor(max_workers=3, thread_name_prefix="preview") as pool:
-                covers = pool.submit(run, generate_display_one)
-                video = pool.submit(run, generate_one, covers)
+                covers = pool.submit(run, generate_display_one, model=DisplayPreview)
+                video = pool.submit(run, generate_one, covers, model=VideoPreview)
                 duplicates = pool.submit(run, detect_batch, video)
                 try:
                     remaining = {covers, video, duplicates}

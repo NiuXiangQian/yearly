@@ -219,6 +219,7 @@ class DisplayPreview(Base, Timestamp):
     image_key: Mapped[str] = mapped_column(String(191), default="")
     image_size: Mapped[int] = mapped_column(ID, default=0)
     error: Mapped[str] = mapped_column(String(255), default="")
+    retry_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
 
 class VideoPreview(Base, Timestamp):
@@ -228,6 +229,7 @@ class VideoPreview(Base, Timestamp):
     object_key: Mapped[str] = mapped_column(String(191), default="")
     file_size: Mapped[int] = mapped_column(ID, default=0)
     error: Mapped[str] = mapped_column(String(255), default="")
+    retry_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
 
 class MediaSearchIndex(Base, Timestamp):

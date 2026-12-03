@@ -62,7 +62,7 @@ export PYTHONPATH="$PWD/backend"
 
 按 [存储与元数据说明](storage-and-metadata.md#腾讯云-cos) 配置私有 COS 桶、网页 CORS 和上传签名域名。将密钥保存于服务器的环境文件。API 和媒体工作进程部署在与桶相同的腾讯云地域。
 
-安装 `backend/requirements.txt`，重启 API、预览和搜索等后台进程。原件写入标准存储，`generate-previews --watch` 生成 WebP 及压缩 MP4 预览，失败项可用 `generate-previews --retry-failed` 重试。已有站点切换时，COS 对象沿用数据库记录中的键。
+安装 `backend/requirements.txt`，执行对应环境的数据库迁移，再重启 API、预览和搜索等后台进程。原件写入标准存储，`generate-previews --watch` 生成 WebP 及压缩 MP4 预览。处理出错时每隔 30 秒最多自动重试两次，原件完整性校验失败直接标记失败。失败项可用 `generate-previews --retry-failed` 重新入队。已有站点切换时，COS 对象沿用数据库记录中的键。
 
 ## 4. 构建静态前端
 
@@ -94,7 +94,7 @@ sudo systemctl status yearly.service
 
 `yearly-previews.service` 为历史和新上传的影像生成封面和压缩视频，按 SHA-256 复用预览。应用迁移 `0033_media_duplicates` 后重启 API 和该服务，服务会自动检测预览就绪的影像并保存进度。检测失败的影像隔一小时自动重试。`--retry-failed` 可立即重试检测和失败的预览。视频检测会把压缩预览暂存到本机并分段取样，部署前确认临时空间和 CPU 配额。
 
-`imageio-ffmpeg` 提供独立 FFmpeg 可执行文件。无对应平台 wheel 时可安装系统 FFmpeg，通过 `IMAGEIO_FFMPEG_EXE=/绝对路径/ffmpeg` 指定。需包含 libx264、AAC、zscale、tonemap。转码使用两个编码线程。
+`imageio-ffmpeg` 提供独立 FFmpeg 可执行文件。无对应平台 wheel 时可安装系统 FFmpeg，通过 `IMAGEIO_FFMPEG_EXE=/绝对路径/ffmpeg` 指定。需包含 libx264、AAC、zscale、tonemap。工作进程同时只执行一项视频解码，转码使用两个编码线程。
 
 ```bash
 # 一次性处理历史记录（与常驻进程二选一，同库只允许一个生成进程）

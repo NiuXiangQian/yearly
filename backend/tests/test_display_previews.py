@@ -1,3 +1,4 @@
+from datetime import timedelta
 from io import BytesIO
 from pathlib import Path
 import subprocess
@@ -11,8 +12,9 @@ from qcloud_cos.cos_exception import CosServiceError
 from sqlalchemy import select
 
 from app.cos_storage import COSStorage
+from app.db import now
 from app.models import MediaFile, DisplayPreview, VideoPreview
-from app.previews import generate_display_one, generate_one
+from app.previews import MAX_PREVIEW_RETRIES, PREVIEW_RETRY_DELAY, generate_display_one, generate_one
 from conftest import upload, file_payload
 
 
@@ -51,7 +53,15 @@ def test_failed_display_upload_does_not_publish_partial_preview(context, monkeyp
     monkeypatch.setattr(context.storage, "write_preview", Mock(side_effect=OSError("interrupted")))
     with context.db() as db:
         assert generate_display_one(db, context.storage)
-        assert db.scalar(select(DisplayPreview)).status == "failed"
+        preview = db.scalar(select(DisplayPreview))
+        for attempt in range(1, MAX_PREVIEW_RETRIES + 1):
+            assert preview.status == "processing" and preview.retry_count == attempt
+            assert not generate_display_one(db, context.storage)
+            preview.updated_at = now() - PREVIEW_RETRY_DELAY - timedelta(seconds=1)
+            db.commit()
+            assert generate_display_one(db, context.storage)
+        assert preview.status == "failed" and preview.thumbnail_key == "" and preview.image_key == ""
+        assert not generate_display_one(db, context.storage)
 
 
 def test_video_poster_reuses_compressed_video(context, monkeypatch):
