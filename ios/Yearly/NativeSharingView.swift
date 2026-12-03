@@ -7,13 +7,17 @@ struct NativeShareRequest: Identifiable {
     var items: [NativeTimelineItem]? = nil
 }
 
-struct NativeShareLockBadge: View {
+struct NativeMediaPrivacyBadge: View {
+    let restriction: NativeMediaRestriction
+
     var body: some View {
-        Label("禁止分享", systemImage: "lock.fill")
-            .font(.caption2.weight(.semibold))
-            .padding(.horizontal, 7).padding(.vertical, 5)
-            .foregroundStyle(.primary)
-            .background(Color(uiColor: .secondarySystemBackground), in: Capsule())
+        Image(systemName: restriction.symbol)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: 26, height: 24)
+            .background(.black.opacity(0.75), in: Capsule())
+            .allowsHitTesting(false)
+            .accessibilityLabel(restriction.label)
     }
 }
 
@@ -314,7 +318,9 @@ struct NativeSharingView: View {
                             Text(item.primary?.original_filename ?? item.label).lineLimit(2).truncationMode(.middle)
                             Text(item.media_type == "live_photo" ? "实况照片" : item.media_type == "video" ? "视频" : "照片")
                                 .font(.caption).foregroundStyle(.secondary)
-                            if item.sharingLocked { Label("禁止分享", systemImage: "lock.fill").font(.caption.weight(.semibold)) }
+                            if let restriction = item.privacyRestriction {
+                                NativeMediaPrivacyBadge(restriction: restriction)
+                            }
                         }
                     }
                 }

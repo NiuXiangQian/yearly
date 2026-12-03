@@ -334,7 +334,9 @@ struct NativeAISearch: View {
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                     .overlay(alignment: .topTrailing) {
-                        if item.sharingLocked { NativeShareLockBadge().padding(6).accessibilityHidden(true) }
+                        if let restriction = item.privacyRestriction {
+                            NativeMediaPrivacyBadge(restriction: restriction).padding(6).accessibilityHidden(true)
+                        }
                     }
                     .overlay(alignment: .bottomTrailing) {
                         if item.media_type == "video" {
@@ -347,7 +349,7 @@ struct NativeAISearch: View {
                     }
             }
             .buttonStyle(.borderless).accessibilityLabel("查看\(Self.mediaNames[item.media_type ?? ""] ?? "影像") \(item.label)")
-            .accessibilityValue(item.videoDuration.map { "视频时长 \($0)" } ?? "")
+            .accessibilityValue(item.mediaAccessibilityValue)
             .accessibilityHint(item.day)
             if let title = item.title, !title.isEmpty {
                 Text(title).font(.subheadline.weight(.medium)).lineLimit(1).padding(.top, 6)

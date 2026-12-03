@@ -41,7 +41,7 @@ from .db import get_db
 from .search_vectors import DIMENSIONS, search_vector_index
 from .services import filter_children, media_data, timeline_time
 from .storage import STORAGE_ERRORS
-from .visibility import visible_query
+from .visibility import media_visibility_option, visible_query
 
 router = APIRouter(prefix="/api/ai-search", tags=["智能找回忆"])
 log = logging.getLogger(__name__)
@@ -698,9 +698,10 @@ def result_page(db, user, search_id, results, page):
         page = min(page, max(1, (len(ids) + PAGE_SIZE - 1) // PAGE_SIZE))
         start = (page - 1) * PAGE_SIZE
         page_ids = ids[start:start + PAGE_SIZE]
-        rows = db.execute(scope.with_only_columns(Media, MediaSearchIndex).options(load_only(
-            MediaSearchIndex.media_id, MediaSearchIndex.description, MediaSearchIndex.frame_seconds,
-        )).where(Media.id.in_(page_ids)))
+        rows = db.execute(scope.with_only_columns(Media, MediaSearchIndex).options(
+            media_visibility_option(),
+            load_only(MediaSearchIndex.media_id, MediaSearchIndex.description, MediaSearchIndex.frame_seconds),
+        ).where(Media.id.in_(page_ids)))
         by_id = {}
         for media, index in rows:
             item = media_data(media)

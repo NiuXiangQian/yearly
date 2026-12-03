@@ -143,7 +143,16 @@ struct NativeTimelineItem: Decodable, Identifiable {
     var link_share_allowed: Bool?
     var batch_hidden: Bool?
     var batch_share_allowed: Bool?
-    var sharingLocked: Bool { share_allowed == false || link_share_allowed == false || batch_hidden == true || batch_share_allowed == false }
+    var admin_only: Bool?
+    var privacyRestriction: NativeMediaRestriction? {
+        if admin_only == true || share_allowed == false || batch_hidden == true { return .adminOnly }
+        if link_share_allowed == false || batch_share_allowed == false { return .sharingBlocked }
+        return nil
+    }
+    var sharingLocked: Bool { privacyRestriction != nil }
+    var mediaAccessibilityValue: String {
+        [videoDuration.map { "视频时长 \($0)" }, privacyRestriction?.label].compactMap { $0 }.joined(separator: "，")
+    }
     var tags: [String]?
     var folder_id: Int?
     var files: [NativeMediaFile]?
@@ -273,6 +282,13 @@ enum NativeMediaRestriction: String, CaseIterable {
         switch self {
         case .sharingBlocked: "禁止分享"
         case .adminOnly: "仅管理员可见"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .sharingBlocked: "lock"
+        case .adminOnly: "eye.slash"
         }
     }
 }

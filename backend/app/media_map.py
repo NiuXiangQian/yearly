@@ -15,7 +15,7 @@ from .map_geography import administrative_place, geographic_bounds, wrap_longitu
 from .models import Media, MediaChild, MediaFile
 from .security import current_user
 from .services import filter_children, media_data, timeline_time
-from .visibility import MediaRestriction, visible_media_query
+from .visibility import MediaRestriction, media_visibility_option, visible_media_query
 
 router = APIRouter(prefix="/api/media/map")
 MapLevel = Literal["country", "region", "local"]
@@ -249,13 +249,15 @@ def map_items(filters: Annotated[MapItemsFilters, Query()], db=Depends(get_db), 
                     if offset <= total < offset + filters.page_size:
                         ids.append(media_id)
                     total += 1
-        media = {item.id: item for item in db.scalars(filters.media(select(Media).where(Media.id.in_(ids)), user))}
+        statement = filters.media(select(Media).where(Media.id.in_(ids)), user)
+        media = {item.id: item for item in db.scalars(statement.options(media_visibility_option()))}
         rows = [media[mid] for mid in ids if mid in media]
     else:
         statement = filters.media(select(Media), user)
         statement = statement.where(not_(LOCATED)) if filters.scope == "unlocated" else filters.located(statement)
         total = db.scalar(select(func.count()).select_from(statement.with_only_columns(Media.id).subquery()))
-        rows = list(db.scalars(statement.order_by(*media_ordering()).offset(offset).limit(filters.page_size)))
+        statement = statement.options(media_visibility_option()).order_by(*media_ordering())
+        rows = list(db.scalars(statement.offset(offset).limit(filters.page_size)))
     return {
         "items": [media_data(item, filters.child_id) for item in rows],
         "total": total, "page": filters.page, "page_size": filters.page_size,

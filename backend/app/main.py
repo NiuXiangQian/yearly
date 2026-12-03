@@ -78,7 +78,7 @@ from .services import (
 from .age import milestones
 from .media_map import router as media_map_router
 from .media_batches import router as media_batches_router
-from .visibility import MediaRestriction, visible_media_query, visible_query, visible_row
+from .visibility import MediaRestriction, media_visibility_option, visible_media_query, visible_query, visible_row
 from .accounts import require_editable
 from .storage import get_storage, preview_resource
 from .media_transfer import (
@@ -535,8 +535,8 @@ def child_milestones(cid: int, db=Depends(get_db), user=Depends(current_user)):
     return milestones(child.birthday, date.today()) if child.growth_enabled else []
 
 
-def require_active_media(db, mid, user):
-    media = visible_row(db, Media, mid, user)
+def require_active_media(db, mid, user, *options):
+    media = visible_row(db, Media, mid, user, *options)
     if media.status != "active":
         raise HTTPException(404, "媒体不可用")
     return media
@@ -598,7 +598,7 @@ def media_list(
         )
     total = db.scalar(select(func.count()).select_from(query.subquery()))
     rows = db.scalars(
-        query.order_by(
+        query.options(media_visibility_option()).order_by(
             func.date(timeline_time()).desc(),
             Media.sort_order.desc(),
             Media.taken_at_local.desc(),
@@ -617,7 +617,7 @@ def media_list(
 
 @app.get("/api/media/{mid}")
 def media_detail(mid: int, db=Depends(get_db), user=Depends(current_user)):
-    return media_data(require_active_media(db, mid, user), detail=True)
+    return media_data(require_active_media(db, mid, user, media_visibility_option()), detail=True)
 
 
 @app.put("/api/media/{mid}")
@@ -643,7 +643,8 @@ def edit_media(mid: int, data: MediaEdit, db=Depends(get_db), user=Depends(edito
         media.folder_id = None
     db.commit()
     db.expire_all()
-    return media_data(db.get(Media, mid), detail=True)
+    statement = select(Media).where(Media.id == mid).options(media_visibility_option())
+    return media_data(db.scalar(statement), detail=True)
 
 
 @app.post("/api/media/batch-children")
@@ -1356,16 +1357,15 @@ def timeline(
             preview_queries.append(select(limited.c.id))
         preview_ids = union_all(*preview_queries).subquery()
         for media in db.scalars(
-            select(Media)
+            select(Media).options(media_visibility_option())
             .join(preview_ids, Media.id == preview_ids.c.id)
             .order_by(
                 Media.sort_order.desc(), Media.taken_at_local.desc(), Media.id.desc()
             )
         ).unique():
             folder_previews[media.folder_id].append(media_data(media))
-    media_map = {
-        m.id: m for m in db.scalars(select(Media).where(Media.id.in_(media_ids)))
-    }
+    media_rows = select(Media).where(Media.id.in_(media_ids)).options(media_visibility_option())
+    media_map = {m.id: m for m in db.scalars(media_rows)}
     positions = timeline_media_positions(
         db, media_query, [row for row in rows if row["kind"] == "media"], order
     ) if media_positions and not group_folders else {}

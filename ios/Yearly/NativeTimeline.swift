@@ -508,9 +508,7 @@ struct NativeTimelineView: View {
                             }
                         }.buttonStyle(.plain)
                         .accessibilityLabel(item.label)
-                        .accessibilityValue([duration.map { "视频时长 \($0)" },
-                                             item.sharingLocked && item.kind == "media" ? "禁止分享" : nil]
-                            .compactMap { $0 }.joined(separator: "，"))
+                        .accessibilityValue(item.kind == "media" ? item.mediaAccessibilityValue : "")
                         .accessibilityAddTraits(selected ? .isSelected : [])
                         .disabled(selecting && item.kind != "media")
                         .background {
@@ -524,8 +522,8 @@ struct NativeTimelineView: View {
                         .overlay(alignment: .topTrailing) {
                             if item.kind == "media" {
                                 VStack(alignment: .trailing, spacing: 4) {
-                                    if item.sharingLocked {
-                                        NativeShareLockBadge().accessibilityHidden(true)
+                                    if let restriction = item.privacyRestriction {
+                                        NativeMediaPrivacyBadge(restriction: restriction).accessibilityHidden(true)
                                     }
                                     if canSelect {
                                         Image(systemName: selected ? "checkmark.circle.fill" : "circle")
@@ -1310,8 +1308,8 @@ struct NativeMediaDetail: View {
                     VStack(spacing: 10) {
                         inspectablePreview
                         if !message.isEmpty { Text(message).font(.caption).foregroundStyle(.white).padding(.horizontal) }
-                        if !inTrash && item.sharingLocked {
-                            Label("禁止分享", systemImage: "lock.fill").font(.caption.weight(.semibold)).foregroundStyle(.white)
+                        if !inTrash, let restriction = item.privacyRestriction {
+                            NativeMediaPrivacyBadge(restriction: restriction)
                         }
                         if item.kind == "media" {
                             Label("上传人 · " + (item.owner_name ?? "未记录"), systemImage: "person.crop.circle")

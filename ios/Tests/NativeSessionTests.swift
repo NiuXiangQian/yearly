@@ -183,6 +183,18 @@ private final class SessionHTTP: URLProtocol {
         precondition(datedMedia.previewDateTime == "2026-10-01", "unknown capture time displays only the archive date")
         datedMedia.time_unknown = false; datedMedia.corrected_taken_at_local = nil; datedMedia.taken_at_local = nil
         precondition(datedMedia.previewDateTime == "2026-10-01", "no capture time must not invent midnight")
+        let privacyMedia = try JSONDecoder().decode([NativeTimelineItem].self, from: Data("""
+        [{"id":1,"admin_only":false},
+         {"id":2,"admin_only":false,"link_share_allowed":false},
+         {"id":3,"share_allowed":false},
+         {"id":4,"batch_hidden":true},
+         {"id":5,"admin_only":true,"share_allowed":true,"link_share_allowed":true},
+         {"id":6,"admin_only":true,"link_share_allowed":false,"media_type":"video","duration_ms":83000},
+         {"id":7,"batch_share_allowed":false}]
+        """.utf8))
+        precondition(privacyMedia.map(\.privacyRestriction) == [nil, .sharingBlocked, .adminOnly, .adminOnly, .adminOnly, .adminOnly, .sharingBlocked])
+        precondition(privacyMedia.dropFirst().allSatisfy(\.sharingLocked), "either restriction blocks sharing")
+        precondition(privacyMedia[5].mediaAccessibilityValue == "视频时长 1:23，仅管理员可见")
         func settings(_ raw: String) throws -> NativeCaptureSettings {
             let payload = Data(("{\"id\":1,\"metadata\":{\"raw_metadata\":" + raw + "}}").utf8)
             return try JSONDecoder().decode(NativeTimelineItem.self, from: payload).metadata!.raw_metadata!

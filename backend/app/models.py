@@ -18,7 +18,7 @@ from sqlalchemy import (
     and_,
     select,
 )
-from sqlalchemy.orm import Mapped, column_property, mapped_column, relationship
+from sqlalchemy.orm import Mapped, column_property, mapped_column, query_expression, relationship
 from .db import Base, ID, DT, now
 
 
@@ -124,6 +124,7 @@ class MediaBatchSetting(Base, Timestamp, ModifiedBy):
 
 
 class Media(Base, Timestamp, ModifiedBy):
+    admin_only: Mapped[bool | None] = query_expression()
     share_allowed: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="1"
     )

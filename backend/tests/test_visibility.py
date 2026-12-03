@@ -112,6 +112,12 @@ def test_timeline_restrictions_include_inherited_permissions_and_only_matching_m
                 page = client.get("/api/timeline", params={**params, "cursor": page["next_cursor"]}).json()
                 seen.extend(page["items"])
             assert sorted((m["kind"], m["id"]) for m in seen) == sorted(("media", mid) for mid in expected)
+            assert {m["id"] for m in seen if m["admin_only"]} == (expected & private)
+    act(context, "admin")
+    page = client.get("/api/timeline").json()
+    assert {m["id"] for m in page["items"] if m["kind"] == "media" and m["admin_only"]} == hidden
+    for mid in hidden | blocked:
+        assert client.get(f"/api/media/{mid}").json()["admin_only"] is (mid in hidden)
     assert client.get("/api/timeline", params={"restriction": "other"}).status_code == 422
 
 

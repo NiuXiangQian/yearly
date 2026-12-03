@@ -798,7 +798,9 @@ struct NativePhotoMap: View {
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 10))
                     .overlay(alignment: .topTrailing) {
-                        if item.sharingLocked { NativeShareLockBadge().padding(7).accessibilityHidden(true) }
+                        if let restriction = item.privacyRestriction {
+                            NativeMediaPrivacyBadge(restriction: restriction).padding(7).accessibilityHidden(true)
+                        }
                     }
                     .overlay(alignment: .bottomTrailing) {
                         if item.media_type == "video" {
@@ -816,8 +818,7 @@ struct NativePhotoMap: View {
                 }
             }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityLabel("查看 \(item.label)，\(item.day)")
-            .accessibilityValue([duration.map { "视频时长 \($0)" }, item.sharingLocked ? "禁止分享" : nil]
-                .compactMap { $0 }.joined(separator: "，"))
+            .accessibilityValue(item.mediaAccessibilityValue)
     }
 
     private func exploreMap() {

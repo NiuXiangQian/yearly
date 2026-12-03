@@ -13,6 +13,8 @@ Set **Allow sharing** during normal content editing. When creating a link, choos
 
 In timeline filters, select **Access → Sharing disabled** to find media you can view that is blocked from share links. Administrators can also select **Visible to administrators only** to find media hidden from family members. Both filters include restrictions inherited from a batch, folder, or archive day. The photo map uses the same access filter.
 
+Media records in the timeline, media list and detail, photo map results, and search results include `admin_only`, which accounts for visibility restrictions from the media item, batch, folder, and archive date. On iOS, a slashed eye indicates administrator-only media, which is also excluded from share links. A lock indicates a link sharing restriction alone.
+
 Sharing is allowed by default. These persistent settings apply to **all existing and new links**. A file is hidden if its parent folder or day disallows sharing, even when the file itself allows it. Enabling this option does not publish a link. Disabled content is visible only to administrators. Regular editors and viewers cannot see it in the signed-in management interface, timeline, search, folders, or diaries, even when they uploaded it themselves. Folder and day restrictions apply to their contents. Direct detail, preview, download, and edit requests enforce the same restrictions. Administrators retain access and can allow sharing again.
 
 Click **Share timeline**:
