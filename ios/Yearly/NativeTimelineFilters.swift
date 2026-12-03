@@ -2,6 +2,7 @@ import SwiftUI
 
 struct NativeTimelineFilterSelection: Equatable {
     var uploaderID: Int?
+    var batchName: String
     var selected: Set<Int>
     var mediaType: String
     var restriction: NativeMediaRestriction?
@@ -9,8 +10,9 @@ struct NativeTimelineFilterSelection: Equatable {
     var start: Date
     var end: Date
 
-    @MainActor init(store: NativeTimelineStore, restriction: NativeMediaRestriction? = nil) {
+    @MainActor init(store: NativeTimelineStore, restriction: NativeMediaRestriction? = nil, batchName: String = "") {
         uploaderID = store.uploaderID
+        self.batchName = batchName
         selected = store.selected
         mediaType = store.mediaType
         self.restriction = restriction
@@ -21,6 +23,7 @@ struct NativeTimelineFilterSelection: Equatable {
 
     mutating func reset() {
         uploaderID = nil
+        batchName = ""
         selected = []
         mediaType = ""
         restriction = nil
@@ -35,16 +38,20 @@ struct NativeTimelineFilters: View {
     @State private var filters: NativeTimelineFilterSelection
     private let dateTitle: String
     private let showsRestriction: Bool
+    private let showsBatch: Bool
     private let onApply: (NativeTimelineFilterSelection) -> Void
     @State private var uploaderSearch = ""
     @FocusState private var uploaderSearchFocused: Bool
     private var uploaderTerm: String { uploaderSearch.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var historyKey: NativeInputHistory.Key { .account(.uploaderSearch, scope: store.session.cacheScope) }
 
-    init(store: NativeTimelineStore) {
-        self.init(store: store, filters: NativeTimelineFilterSelection(store: store, restriction: store.restriction),
-                  dateTitle: store.usesUploadOrder ? "上传日期" : "归档日期", showsRestriction: true) { filters in
+    init(store: NativeTimelineStore, showsBatch: Bool = false) {
+        let selection = NativeTimelineFilterSelection(store: store, restriction: store.restriction,
+                                                      batchName: showsBatch ? store.batchName : "")
+        self.init(store: store, filters: selection, dateTitle: store.usesUploadOrder ? "上传日期" : "归档日期",
+                  showsRestriction: true, showsBatch: showsBatch) { filters in
             store.uploaderID = filters.uploaderID
+            if showsBatch { store.batchName = filters.batchName }
             store.selected = filters.selected
             store.mediaType = filters.mediaType
             store.restriction = filters.restriction
@@ -55,10 +62,11 @@ struct NativeTimelineFilters: View {
     }
 
     init(store: NativeTimelineStore, filters: NativeTimelineFilterSelection, dateTitle: String, showsRestriction: Bool = false,
-         onApply: @escaping (NativeTimelineFilterSelection) -> Void) {
+         showsBatch: Bool = false, onApply: @escaping (NativeTimelineFilterSelection) -> Void) {
         self.store = store
         self.dateTitle = dateTitle
         self.showsRestriction = showsRestriction
+        self.showsBatch = showsBatch
         self.onApply = onApply
         _filters = State(initialValue: filters)
     }
@@ -80,6 +88,20 @@ struct NativeTimelineFilters: View {
                             }
                         }
                         .pickerStyle(.menu)
+                    }
+                    if showsBatch {
+                        NavigationLink {
+                            NativeBatchPicker(session: store.session, name: $filters.batchName, allowsAll: true)
+                        } label: {
+                            LabeledContent {
+                                Text(filters.batchName.isEmpty ? "全部" : filters.batchName)
+                                    .foregroundStyle(NativeTheme.secondaryText)
+                            } label: {
+                                Text("上传批次")
+                            }
+                            .frame(minHeight: 44)
+                        }
+                        .accessibilityIdentifier("timeline-batch-filter")
                     }
                     DisclosureGroup {
                         NativeFilterOption(title: "全部上传人", selected: filters.uploaderID == nil) { filters.uploaderID = nil }

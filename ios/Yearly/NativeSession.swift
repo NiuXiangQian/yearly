@@ -3,6 +3,13 @@ import Combine
 import Security
 import CryptoKit
 
+func nativeQueryPath(_ path: String, _ parameters: [URLQueryItem]) -> String {
+    var query = URLComponents()
+    query.queryItems = parameters
+    // Query parsing on the server treats a bare plus sign as a space.
+    return path + "?" + (query.percentEncodedQuery ?? "").replacingOccurrences(of: "+", with: "%2B")
+}
+
 struct NativeAPIError: LocalizedError {
     let status: Int
     let message: String

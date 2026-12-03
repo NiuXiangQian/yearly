@@ -301,6 +301,7 @@ enum NativeMediaRestriction: String, CaseIterable {
     @Published private(set) var profilesError = ""
     @Published var uploaders: [NativeUploader] = []
     @Published var uploaderID: Int?
+    @Published var batchName = ""
     @Published private(set) var uploadersError = ""
     @Published private(set) var uploadersLoading = false
     @Published var selected: Set<Int> = []
@@ -349,11 +350,18 @@ enum NativeMediaRestriction: String, CaseIterable {
     }
     private var filterKey: String {
         if showingUploads { return "uploads|\(uploadedMediaIDs)" }
-        return "\(uploaderID ?? 0)|\(selected.sorted())|\(mediaType)|\(restriction?.rawValue ?? "")|\(ascending)|\(byUpload)|\(anchorMediaID ?? 0)|\(useDateRange)|\(NativeDay.string(startDate))|\(NativeDay.string(endDate))"
+        return "\(uploaderID ?? 0)|\(selected.sorted())|\(mediaType)|\(restriction?.rawValue ?? "")|\(ascending)|\(byUpload)|\(anchorMediaID ?? 0)|\(useDateRange)|\(NativeDay.string(startDate))|\(NativeDay.string(endDate))|\(batchName)"
     }
     var queryKey: String { filterKey + "|" + (anchorDay ?? "") }
-    var hasFilters: Bool { uploaderID != nil || !selected.isEmpty || !mediaType.isEmpty || restriction != nil || useDateRange }
-    func resetFilters() { uploaderID = nil; selected = []; mediaType = ""; restriction = nil; useDateRange = false }
+    var hasFilters: Bool { uploaderID != nil || !batchName.isEmpty || !selected.isEmpty || !mediaType.isEmpty || restriction != nil || useDateRange }
+    func resetFilters() {
+        uploaderID = nil
+        batchName = ""
+        selected = []
+        mediaType = ""
+        restriction = nil
+        useDateRange = false
+    }
 
     @Published var loading = false
     @Published var error = ""
@@ -470,6 +478,7 @@ enum NativeMediaRestriction: String, CaseIterable {
         if let anchorDay { params.append(URLQueryItem(name: "anchor_day", value: anchorDay)) }
         if ["photo", "video", "live_photo"].contains(mediaType) { params.append(URLQueryItem(name: "media_type", value: mediaType)) }
         if let uploaderID { params.append(URLQueryItem(name: "owner_id", value: String(uploaderID))) }
+        if !batchName.isEmpty { params.append(URLQueryItem(name: "batch_name", value: batchName)) }
         if let restriction { params.append(URLQueryItem(name: "restriction", value: restriction.rawValue)) }
         params += selected.sorted().map { URLQueryItem(name: "child_id", value: String($0)) }
         return params
@@ -488,9 +497,8 @@ enum NativeMediaRestriction: String, CaseIterable {
     func uploadDayTotal(_ day: String) async throws -> Int? {
         guard usesUploadOrder, let date = NativeDay.date(day) else { return nil }
         let request = queryKey
-        var query = URLComponents()
-        query.queryItems = timelineFilters + uploadRange(date, date) + [URLQueryItem(name: "page_size", value: "1")]
-        let result: NativeTimelinePage = try await session.get("/timeline?" + (query.percentEncodedQuery ?? ""))
+        let params = timelineFilters + uploadRange(date, date) + [URLQueryItem(name: "page_size", value: "1")]
+        let result: NativeTimelinePage = try await session.get(nativeQueryPath("/timeline", params))
         return request == queryKey ? result.total : nil
     }
 
@@ -600,9 +608,7 @@ enum NativeMediaRestriction: String, CaseIterable {
             if before { pageParams.append(URLQueryItem(name: "before", value: "true")) }
             if let next { pageParams.append(URLQueryItem(name: "cursor", value: next)) }
             if index == 0 && includeDates { pageParams.append(URLQueryItem(name: "include_dates", value: "true")) }
-            var query = URLComponents()
-            query.queryItems = pageParams
-            let page: NativeTimelinePage = try await session.get("/timeline?" + (query.percentEncodedQuery ?? ""), refresh: refresh)
+            let page: NativeTimelinePage = try await session.get(nativeQueryPath("/timeline", pageParams), refresh: refresh)
             pages.append(page)
             next = before ? page.previous_cursor : page.next_cursor
             if next == nil { break }

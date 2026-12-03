@@ -326,7 +326,7 @@ struct NativeTimelineView: View {
                 }
                 if store.hasFilters {
                     HStack(alignment: .top, spacing: 10) {
-                        Text(filterSummary).font(.footnote).foregroundStyle(.secondary)
+                        Text(filterSummary).font(.footnote).foregroundStyle(NativeTheme.secondaryText)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         Button("清除") { store.resetFilters() }
                             .buttonStyle(NativeActionStyle(kind: .quiet, compact: true))
@@ -350,7 +350,7 @@ struct NativeTimelineView: View {
                     Image(systemName: store.hasFilters ? "line.3.horizontal.decrease.circle" : "photo.on.rectangle.angled")
                         .font(.system(size: 40, weight: .light)).foregroundStyle(NativeTheme.accent)
                     Text(store.hasFilters ? "没有符合条件的影像" : "还没有家庭回忆").font(.headline)
-                    Text(store.showingUploads ? "这批影像已移除或暂时无法查看。" : store.hasFilters ? "试试其他上传人、人物或日期范围。" : "从上传页添加第一张照片或视频。")
+                    Text(store.showingUploads ? "这批影像已移除或暂时无法查看。" : store.hasFilters ? "试试调整筛选条件。" : "从上传页添加第一张照片或视频。")
                         .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     if store.hasFilters {
                         Button("清除筛选") { store.resetFilters() }.buttonStyle(NativeActionStyle())
@@ -746,7 +746,7 @@ struct NativeTimelineView: View {
     }
 
     private var filterCount: Int {
-        (store.uploaderID == nil ? 0 : 1) + (store.selected.isEmpty ? 0 : 1)
+        (store.uploaderID == nil ? 0 : 1) + (store.batchName.isEmpty ? 0 : 1) + (store.selected.isEmpty ? 0 : 1)
             + (store.mediaType.isEmpty ? 0 : 1) + (store.restriction == nil ? 0 : 1) + (store.useDateRange ? 1 : 0)
     }
     private var typeLabel: String {
@@ -754,6 +754,7 @@ struct NativeTimelineView: View {
     }
     private var filterSummary: String {
         var labels: [String] = []
+        if !store.batchName.isEmpty { labels.append("批次 \(store.batchName)") }
         if let uploader = store.uploaderID { labels.append(store.uploaders.first { $0.id == uploader }?.displayName ?? "上传人 #\(uploader)") }
         labels += store.profiles.filter { store.selected.contains($0.id) }.map(\.label)
         if !store.mediaType.isEmpty { labels.append(typeLabel) }
@@ -937,7 +938,7 @@ struct NativeTimelineView: View {
                         }
                 }
             }
-            .nativeSheet(isPresented: $showingFilter) { NativeTimelineFilters(store: store) }
+            .nativeSheet(isPresented: $showingFilter) { NativeTimelineFilters(store: store, showsBatch: true) }
             .fullScreenCover(isPresented: $showingAISearch) {
                 NativeAISearch(store: store, onUpdated: { Task { await store.load(refresh: true) } }, onLocate: { item in
                     showingAISearch = false

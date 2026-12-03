@@ -433,6 +433,9 @@ private final class SessionHTTP: URLProtocol {
         precondition(!timeline.hasFilters)
         await timeline.load()
         precondition(timeline.railDays == ["2020-01-03", "2026-11-07", "2026-11-08"], "the rail includes dates outside the loaded page and follows ascending order")
+        let batchName = "秋游 + 100% & 合照"
+        timeline.batchName = batchName
+        precondition(timeline.hasFilters && timeline.needsLoad)
         timeline.mediaType = "photo"
         timeline.selected = [2]
         await timeline.loadIfNeeded()
@@ -458,18 +461,24 @@ private final class SessionHTTP: URLProtocol {
             precondition(params.contains(URLQueryItem(name: "anchor_day", value: "2020-01-03")))
             precondition(params.contains(URLQueryItem(name: "media_type", value: "photo")))
             precondition(params.contains(URLQueryItem(name: "child_id", value: "2")))
+            precondition(params.contains(URLQueryItem(name: "batch_name", value: batchName)))
         }
         await timeline.loadNewer()
         await timeline.load(more: true)
         precondition(timeline.items.map(\.id) == [4, 6, 5, 8] && !timeline.hasNewer && timeline.cursor == nil)
-        timeline.selected = [7]
-        precondition(timeline.anchorDay == nil, "changing filters clears the date anchor")
+        let batchPageURL = SessionHTTP.requests.last!.url!
+        let batchPageQuery = URLComponents(url: batchPageURL, resolvingAgainstBaseURL: false)!
+        precondition(batchPageQuery.queryItems?.contains(URLQueryItem(name: "batch_name", value: batchName)) == true)
+        precondition(batchPageQuery.percentEncodedQuery?.contains("%2B") == true && batchPageQuery.percentEncodedQuery?.contains("+") == false)
+        timeline.batchName = "其他批次"
+        precondition(timeline.anchorDay == nil, "changing the batch clears the date anchor")
         await timeline.loadIfNeeded()
         precondition(!timeline.archiveExpanded && !timeline.hasNewer)
         precondition(SessionHTTP.requests.last!.url!.query?.contains("anchor_day") == false)
         timeline.ascending = false
         precondition(timeline.railDays.first == "2026-11-08")
         timeline.resetFilters()
+        precondition(timeline.batchName.isEmpty && !timeline.hasFilters)
         let reorderPair = try JSONDecoder().decode([NativeTimelineItem].self, from: Data(
             #"[{"id":10,"kind":"media","owner_id":1,"can_edit":true,"timeline_day":"2026-11-08"},{"id":11,"kind":"media","owner_id":1,"can_edit":true,"timeline_day":"2026-11-08"}]"#.utf8
         ))
@@ -522,10 +531,12 @@ private final class SessionHTTP: URLProtocol {
         groupingStore.locate(uploaded)
         groupingStore.items = [uploaded]
         precondition(groupingStore.groupedItems[uploaded.day]?.count == 1, "locating an archive switches cached grouping back from upload date")
+        timeline.batchName = batchName
         let uploadCount = try await timeline.uploadDayTotal(timeline.groupDay(uploaded))
         precondition(uploadCount == 3)
         let uploadCountParams = URLComponents(url: SessionHTTP.requests.last!.url!, resolvingAgainstBaseURL: false)!.queryItems!
         precondition(uploadCountParams.contains(URLQueryItem(name: "date_basis", value: "upload")))
+        precondition(uploadCountParams.contains(URLQueryItem(name: "batch_name", value: batchName)))
         precondition(uploadCountParams.contains(URLQueryItem(name: "page_size", value: "1")))
         precondition(uploadCountParams.contains { $0.name == "start" } && uploadCountParams.contains { $0.name == "end" })
         timeline.locate(uploaded)

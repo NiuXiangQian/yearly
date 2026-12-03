@@ -38,6 +38,42 @@ def test_batch_search_counts_archive_dates_and_exact_media_page(context):
     assert client.get("/api/media-batches", params={"q": "_"}).json()["total"] == 0
 
 
+def test_timeline_filters_the_named_batch_across_folders_and_pages(context):
+    client = context.client
+    name = "秋游 + 100%"
+    parent = folder(context)
+    photo = upload(context, batch_name=name, folder_id=parent["id"])["media_id"]
+    video = upload(context, content=b"trip video", files=[file_payload(b"trip video", "trip.mp4")],
+                   media_type="video", timeline_date="2024-04-02", batch_name=name)["media_id"]
+    upload(context, batch_name=name + " 后记", timeline_date="2024-04-03")
+    assert client.post("/api/events", json={"title": name, "start_at": "2024-04-02T10:00:00"}).status_code == 200
+
+    params = {"batch_name": name, "group_folders": True, "page_size": 1, "media_positions": True, "include_dates": True}
+    response = client.get("/api/timeline", params=params)
+    assert response.status_code == 200, response.text
+    first = response.json()
+    assert first["total"] == 2
+    assert first["dates"] == ["2024-03-31", "2024-04-02"]
+    item, = first["items"]
+    assert (item["kind"], item["id"]) == ("media", video)
+    assert item["media_position"] == {"index": 1, "total": 2, "day_index": 1, "day_total": 1}
+    assert first["next_cursor"]
+
+    second = client.get("/api/timeline", params={**params, "cursor": first["next_cursor"]}).json()
+    item, = second["items"]
+    assert (item["kind"], item["id"]) == ("media", photo)
+    assert item["media_position"]["index"] == 2
+    assert second["next_cursor"] is None
+
+    filtered = client.get("/api/timeline", params={**params, "start": "2024-04-01T00:00:00", "media_type": "video"}).json()
+    assert filtered["total"] == 1 and filtered["dates"] == ["2024-04-02"]
+    empty = client.get("/api/timeline", params={**params, "media_type": "live_photo"}).json()
+    assert empty["total"] == 0 and empty["dates"] == []
+    uploaded = client.get("/api/timeline", params={"batch_name": name, "date_basis": "upload"}).json()
+    assert {item["id"] for item in uploaded["items"]} == {photo, video}
+    assert all(item["uploaded_at"] for item in uploaded["items"])
+
+
 def test_batch_visibility_applies_to_members_existing_shares_and_future_additions(context):
     client = context.client
     settings = "/api/media-batches/settings"
@@ -68,6 +104,10 @@ def test_batch_visibility_applies_to_members_existing_shares_and_future_addition
     assert client.get("/api/media-batches", **member).json()["total"] == 0
     assert client.get("/api/media-batches/detail", params=name, **member).status_code == 404
     assert client.get("/api/media", params=batch, **member).json()["total"] == 0
+    timeline_query = {**batch, "include_dates": True}
+    assert client.get("/api/timeline", params={**timeline_query, "restriction": "admin_only"}).json()["total"] == 2
+    member_page = client.get("/api/timeline", params=timeline_query, **member).json()
+    assert member_page["total"] == 0 and member_page["dates"] == []
     assert client.get(f"/api/media/{mid}/files/{file_id}/url?purpose=original", **member).status_code == 404
     assert client.get(public_preview).status_code == 404
     assert client.get(f"{public}/media/{public_photo}/url").status_code == 200

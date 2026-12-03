@@ -21,13 +21,6 @@ private struct NativeBatch: Decodable, Identifiable {
     }
 }
 
-private func batchPath(_ path: String, _ parameters: [URLQueryItem]) -> String {
-    var query = URLComponents()
-    query.queryItems = parameters
-    // Query parsing on the server treats a bare plus sign as a space.
-    return path + "?" + (query.percentEncodedQuery ?? "").replacingOccurrences(of: "+", with: "%2B")
-}
-
 @MainActor private final class NativeBatchPages<Row: Decodable & Identifiable>: ObservableObject {
     private struct Page: Decodable { let items: [Row]; let total: Int }
     @Published private(set) var items: [Row] = []
@@ -41,7 +34,7 @@ private func batchPath(_ path: String, _ parameters: [URLQueryItem]) -> String {
     var hasMore: Bool { page * pageSize < total }
 
     func load(session: NativeSession, path: String, parameters: [URLQueryItem], more: Bool = false, debounce: Bool = false) async {
-        let key = batchPath(path, parameters)
+        let key = nativeQueryPath(path, parameters)
         guard !more || (!loading && hasMore && key == requestPath) else { return }
         generation += 1
         let ticket = generation
@@ -52,7 +45,7 @@ private func batchPath(_ path: String, _ parameters: [URLQueryItem]) -> String {
         defer { if generation == ticket { loading = false } }
         do {
             if debounce { try await Task.sleep(nanoseconds: 250_000_000) }
-            let url = batchPath(path, parameters + [
+            let url = nativeQueryPath(path, parameters + [
                 URLQueryItem(name: "page", value: String(requestedPage)),
                 URLQueryItem(name: "page_size", value: String(pageSize)),
             ])
@@ -96,9 +89,10 @@ struct NativeBatchNameField: View {
     }
 }
 
-private struct NativeBatchPicker: View {
+struct NativeBatchPicker: View {
     let session: NativeSession
     @Binding var name: String
+    var allowsAll = false
     @Environment(\.dismiss) private var dismiss
     @StateObject private var pages = NativeBatchPages<NativeBatch>()
     @State private var query = ""
@@ -107,41 +101,12 @@ private struct NativeBatchPicker: View {
 
     var body: some View {
         List {
+            if allowsAll {
+                Section { option(nil) }
+                    .listRowBackground(NativeTheme.surface)
+            }
             Section {
-                ForEach(pages.items) { batch in
-                    let selected = batch.name == name.trimmingCharacters(in: .whitespacesAndNewlines)
-                    Button {
-                        name = batch.name
-                        UISelectionFeedbackGenerator().selectionChanged()
-                        dismiss()
-                    } label: {
-                        HStack(spacing: 12) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(batch.name).font(.body.weight(.medium)).foregroundStyle(.primary)
-                                Text("\(batch.count) 项影像 · \(batch.archiveRange)")
-                                    .font(.footnote.monospacedDigit()).foregroundStyle(NativeTheme.secondaryText)
-                                if batch.hidden {
-                                    Label("仅管理员可见", systemImage: "eye.slash")
-                                        .font(.footnote).foregroundStyle(NativeTheme.secondaryText)
-                                } else if !batch.share_allowed {
-                                    Label("禁止链接分享", systemImage: "lock")
-                                        .font(.footnote).foregroundStyle(NativeTheme.secondaryText)
-                                }
-                            }
-                            Spacer(minLength: 0)
-                            if selected {
-                                Image(systemName: "checkmark")
-                                    .font(.body.weight(.semibold)).foregroundStyle(NativeTheme.accent)
-                                    .accessibilityHidden(true)
-                            }
-                        }
-                        .padding(.vertical, 6)
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
-                    }
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-                    .accessibilityIdentifier("batch-picker-option-\(batch.name)")
-                }
+                ForEach(pages.items) { batch in option(batch) }
                 if pages.loading {
                     ProgressView("正在读取批次…")
                 } else if !pages.error.isEmpty {
@@ -159,11 +124,49 @@ private struct NativeBatchPicker: View {
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .background(NativeTheme.background)
-        .navigationTitle("选择已有批次")
+        .navigationTitle(allowsAll ? "选择批次" : "选择已有批次")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索批次名称")
         .scrollDismissesKeyboard(.interactively)
         .task(id: term) { await load(debounce: !term.isEmpty) }
+    }
+
+    private func option(_ batch: NativeBatch?) -> some View {
+        let value = batch?.name ?? ""
+        let selected = value == name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Button {
+            name = value
+            UISelectionFeedbackGenerator().selectionChanged()
+            dismiss()
+        } label: {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(batch?.name ?? "全部批次").font(.body.weight(.medium)).foregroundStyle(.primary)
+                    if let batch {
+                        Text("\(batch.count) 项影像 · \(batch.archiveRange)")
+                            .font(.footnote.monospacedDigit()).foregroundStyle(NativeTheme.secondaryText)
+                        if batch.hidden {
+                            Label("仅管理员可见", systemImage: "eye.slash")
+                                .font(.footnote).foregroundStyle(NativeTheme.secondaryText)
+                        } else if !batch.share_allowed {
+                            Label("禁止链接分享", systemImage: "lock")
+                                .font(.footnote).foregroundStyle(NativeTheme.secondaryText)
+                        }
+                    }
+                }
+                Spacer(minLength: 0)
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.body.weight(.semibold)).foregroundStyle(NativeTheme.accent)
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(.vertical, 6)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier(batch == nil ? "batch-picker-all" : "batch-picker-option-\(value)")
     }
 
     private func load(more: Bool = false, debounce: Bool = false) async {
@@ -384,7 +387,7 @@ private struct NativeBatchDetail: View {
     private func reload() async {
         async let media: Void = loadMedia()
         do {
-            let url = batchPath("/media-batches/detail", [URLQueryItem(name: "name", value: batch.name)])
+            let url = nativeQueryPath("/media-batches/detail", [URLQueryItem(name: "name", value: batch.name)])
             let updated: NativeBatch = try await session.get(url)
             batch = updated
             summaryError = ""
@@ -495,7 +498,7 @@ private struct NativeBatchSettings: View {
         if archive == .setDate { changes["timeline_date"] = NativeDay.string(date) }
         if archive == .captureDate { changes["timeline_date"] = NSNull() }
         do {
-            let url = batchPath("/media-batches/settings", [URLQueryItem(name: "name", value: batch.name)])
+            let url = nativeQueryPath("/media-batches/settings", [URLQueryItem(name: "name", value: batch.name)])
             try await session.write(url, method: "PATCH", json: changes)
             dismiss()
             onSaved()

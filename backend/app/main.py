@@ -1122,6 +1122,7 @@ def timeline(
     start: datetime | None = None,
     end: datetime | None = None,
     q: str = Query(default="", max_length=200),
+    batch_name: str | None = Query(default=None, min_length=1, max_length=255),
     media_type: Literal["photo", "video", "live_photo"] | None = None,
     restriction: MediaRestriction | None = None,
     status: Literal["active", "deleted"] = "active",
@@ -1142,8 +1143,9 @@ def timeline(
     from sqlalchemy import literal, union_all
 
     upload_order = date_basis == "upload"
-    # Permission filters list individual media, including matches inside folders.
-    group_folders = group_folders and restriction is None
+    # Batch and permission filters list individual media, including matches inside folders.
+    media_only = batch_name is not None or restriction is not None
+    group_folders = group_folders and not media_only
     if anchor_media_id is not None and (date_basis != "timeline" or group_folders):
         raise HTTPException(422, "只能在归档时间线定位影像")
     if anchor_day is not None and anchor_media_id is not None:
@@ -1195,6 +1197,8 @@ def timeline(
     )
     media_query = visible_media_query(media_query, user, restriction)
     event_query = visible_query(event_query, Event, user)
+    if batch_name is not None:
+        media_query = media_query.where(Media.batch_name != "", Media.batch_name == batch_name)
     if owner_id is not None:
         media_query = media_query.where(Media.owner_id == owner_id)
         event_query = event_query.where(Event.created_by == owner_id)
@@ -1261,7 +1265,7 @@ def timeline(
             event_query,
             folder_query,
         ]
-    mixed = (media_query if upload_order or restriction else union_all(*queries)).subquery()
+    mixed = (media_query if upload_order or media_only else union_all(*queries)).subquery()
     total = db.scalar(select(func.count()).select_from(mixed))
     ordering = timeline_ordering(mixed, order)
     sort_clauses = []

@@ -84,4 +84,6 @@ Alembic `0008` 为文件、文件夹和日记增加 `share_allowed`，并用 `ti
 
 迁移 `0030` 增加批次的 `share_allowed` 字段和批次分享范围。`POST /api/shares` 可提交 `batch_name`、`title`、`hours`、`profile_ids`。批次名称、日期范围和 `media_ids` 三种范围互斥，返回的 `scope` 为 `batch`。批次详情的 `shareable_count` 按当前账号的权限计数。影像响应的 `batch_share_allowed` 表示批次的链接分享开关。
 
+登录后的 `GET /api/timeline` 也接受可选的 `batch_name`。传入完整批次名称时，按原有可见权限逐项返回该批次影像，包含文件夹中的匹配项。总数、日期索引和分页都使用同一筛选范围。
+
 发布需同时更新后端、前端构建产物与 Nginx 配置。本地链接使用本机地址时，外部接收者无法访问；实际分享应使用可访问的 HTTPS 部署域名。

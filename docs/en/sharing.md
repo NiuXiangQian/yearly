@@ -82,4 +82,6 @@ Migration `0029` adds batch settings to the database and portable backups. `GET 
 
 Migration `0030` adds the batch-level `share_allowed` setting and the batch share scope. Send `batch_name`, `title`, `hours`, and `profile_ids` to `POST /api/shares` to create a share with `scope: batch`. A batch name, a date range, and `media_ids` are mutually exclusive. Batch details expose `shareable_count` for the current account. Media responses expose the batch link policy as `batch_share_allowed`.
 
+The signed-in `GET /api/timeline` accepts an optional `batch_name`. Pass the full name to list individual media the account can view in that batch, including items inside folders. Totals, date indexes, and pagination use the same filters.
+
 Deploy the backend, frontend build, and Nginx changes together. A link pointing to your own localhost is not reachable by external recipients; use a publicly reachable HTTPS deployment domain for real sharing.
