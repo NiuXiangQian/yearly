@@ -212,15 +212,23 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
 
         let preferences = UploadPreferences(site: site, ownerID: 1)
         let previousDraft = preferences.batchNameDraft
-        defer { preferences.batchNameDraft = previousDraft }
+        let previousProfiles = preferences.selectedProfiles
+        let previousDraftIDs = preferences.submittedDraftIDs
+        defer {
+            preferences.batchNameDraft = previousDraft
+            preferences.saveProfiles(previousProfiles)
+            preferences.submittedDraftIDs = previousDraftIDs
+        }
         preferences.batchNameDraft = nil
+        preferences.saveProfiles([])
+        preferences.submittedDraftIDs = []
         let confirmed = UploadItem(assetIdentifier: "one", site: site.url.absoluteString, ownerID: 1,
                                    name: "one.jpg", mediaType: "photo", phase: .paused, batchName: "冬游", confirmed: true)
         let awaitingConfirmation = UploadItem(assetIdentifier: "two", site: site.url.absoluteString, ownerID: 1,
                                               name: "two.jpg", mediaType: "photo", phase: .ready)
         let draftQueue = try queue("batch-name", count: 0, preparations: [confirmed, awaitingConfirmation])
-        precondition(draftQueue.batchNameDraft == "冬游")
-        draftQueue.batchNameDraft = "海边"
+        precondition(draftQueue.batchDraft.name == "冬游")
+        draftQueue.updateBatchDraft(.init(name: "海边"))
         let draftStore = try UploadStore(directory: root.appendingPathComponent("batch-name"))
         func reopenDraft() -> UploadQueue {
             let queue = UploadQueue(store: draftStore)
@@ -228,9 +236,57 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
             return queue
         }
         let reopenedDraft = reopenDraft()
-        precondition(reopenedDraft.batchNameDraft == "海边" && reopenedDraft.items[0].batchName == "冬游")
-        reopenedDraft.batchNameDraft = ""
-        precondition(reopenDraft().batchNameDraft == "")
+        precondition(reopenedDraft.batchDraft.name == "海边" && reopenedDraft.items[0].batchName == "冬游")
+        reopenedDraft.updateBatchDraft(.init())
+        precondition(reopenDraft().batchDraft.name == "")
+
+        BackgroundHTTP.reset()
+        BackgroundHTTP.rejectPUT = true
+        let resetStore = try UploadStore(directory: root.appendingPathComponent("reset-completed-draft"))
+        let resetItems = try ["first", "duplicate", "next"].map { name in
+            var item = UploadItem(assetIdentifier: name, site: site.url.absoluteString, ownerID: 1,
+                                  name: "\(name).jpg", mediaType: "photo", phase: .ready)
+            let data = Data((name == "duplicate" ? "first" : name).utf8)
+            item.resources = [try original("original", data: data, item: item, store: resetStore)]
+            return item
+        }
+        let resetQueue = try queue("reset-completed-draft", count: 0, preparations: resetItems)
+        let customDraft = UploadQueue.BatchDraft(name: "家庭照片", profileIDs: [2, 5], useArchiveDate: true,
+            archiveDate: Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 2, hour: 12))!,
+            permissions: .init(linkSharingAllowed: false, adminsOnly: true), uploadWhilePreparing: true)
+        resetQueue.updateBatchDraft(customDraft)
+        let resetIDs = Set(resetItems.prefix(2).map(\.id))
+        resetQueue.confirmDraft(ids: resetIDs, includePreparing: true)
+        try await wait("one upload fails after the duplicate is skipped") { resetQueue.items[0].phase == .failed }
+        precondition(resetQueue.items.map(\.phase) == [.failed, .skipped, .ready])
+        precondition(resetQueue.batchDraft == customDraft && preferences.submittedDraftIDs == resetIDs)
+
+        BackgroundHTTP.lock.withLock { BackgroundHTTP.rejectPUT = false }
+        resetQueue.enteredBackground()
+        resetQueue.resume(resetItems[0].id)
+        try await wait("the completed retry resets the submitted draft in the background") { !resetQueue.running }
+        precondition(resetQueue.items.map(\.phase) == [.complete, .skipped, .ready])
+        let reset = resetQueue.batchDraft
+        precondition(reset.name.isEmpty && reset.profileIDs.isEmpty && !reset.useArchiveDate &&
+            reset.permissions == UploadPermissions() && !reset.uploadWhilePreparing)
+        precondition(resetQueue.items[0].batchName == customDraft.name && resetQueue.items[0].childIDs == [2, 5] &&
+            resetQueue.items[0].archiveDate == "2026-12-02" && resetQueue.items[0].permissions == customDraft.permissions)
+        let reopenedReset = UploadQueue(store: resetStore)
+        reopenedReset.configure(session: session)
+        precondition(reopenedReset.batchDraft.name.isEmpty && reopenedReset.batchDraft.profileIDs.isEmpty && preferences.submittedDraftIDs.isEmpty)
+
+        resetQueue.enteredForeground()
+        BackgroundHTTP.lock.withLock { BackgroundHTTP.hold = "/complete" }
+        resetQueue.updateBatchDraft(customDraft)
+        resetQueue.confirmDraft(ids: [resetItems[2].id], includePreparing: false)
+        try await wait("the next upload reaches verification") { BackgroundHTTP.waiting() }
+        var editedDraft = customDraft
+        editedDraft.name = "下一批"
+        resetQueue.updateBatchDraft(editedDraft)
+        BackgroundHTTP.release()
+        try await wait("verification leaves the newly edited draft available") { !resetQueue.running }
+        precondition(resetQueue.items[2].phase == .complete && resetQueue.items[2].batchName == customDraft.name)
+        precondition(resetQueue.batchDraft == editedDraft && preferences.batchNameDraft == editedDraft.name)
 
         BackgroundHTTP.reset(hold: "/parts/")
         let lease = ExecutionLease()
@@ -818,7 +874,6 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         let automaticStore = try UploadStore(directory: root.appendingPathComponent("upload-as-prepared"))
         let savedAutomatic = try automaticStore.load(resumeActiveWork: true)
         precondition(savedAutomatic[0].phase == .selected && savedAutomatic[0].confirmed && !savedAutomatic[3].confirmed)
-        automatic.batchNameDraft = "新批次"
         await batchGate.open(batchOriginals[0].id)
         try await wait("the first prepared original uploads while the next is still preparing") {
             automatic.items[0].phase == .complete && automatic.items[1].phase == .preparing

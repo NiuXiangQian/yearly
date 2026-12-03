@@ -20,11 +20,6 @@ struct NativeUploadView: View {
     let onTimeline: (Destination) -> Void
     @State private var account: UploadAccount?
     @State private var profiles: [UploadProfile] = []
-    @State private var children: Set<Int> = []
-    @State private var useArchiveDate = false
-    @State private var archiveDate = Date()
-    @State private var permissions = UploadPermissions()
-    @State private var uploadWhilePreparing = false
     @State private var showPicker = false
     @State private var addingCount = 0
     @State private var excluded: Set<UUID> = []
@@ -44,11 +39,15 @@ struct NativeUploadView: View {
     @State private var warningConfirmation: Set<UUID>?
     @State private var deletingCache: UploadItem?
 
+    private var draft: UploadQueue.BatchDraft { queue.batchDraft }
+    private var draftBinding: Binding<UploadQueue.BatchDraft> {
+        Binding(get: { queue.batchDraft }, set: { queue.updateBatchDraft($0) })
+    }
     private var chosenNames: String {
-        let names = profiles.filter { children.contains($0.id) }.map(\.displayName)
+        let names = profiles.filter { draft.profileIDs.contains($0.id) }.map(\.displayName)
         return names.isEmpty ? "暂不关联" : names.joined(separator: "、")
     }
-    private var batchName: String { queue.batchNameDraft }
+    private var batchName: String { draft.name }
     private var batchNameError: String? {
         batchName.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.count > 255
             ? "批次名称最多 255 个字符，请缩短后上传。" : nil
@@ -56,14 +55,14 @@ struct NativeUploadView: View {
     private var batchNameHistory: NativeInputHistory.Key { .account(.batchName, scope: session.cacheScope) }
     private var batchSettingsSummary: String {
         var details = [chosenNames]
-        if useArchiveDate {
-            details.insert("归档到 \(archiveDate.formatted(.dateTime.year().month().day()))", at: 0)
+        if draft.useArchiveDate {
+            details.insert("归档到 \(draft.archiveDate.formatted(.dateTime.year().month().day()))", at: 0)
         }
         let title = batchName.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !permissions.linkSharingAllowed { details.insert("禁止分享", at: 0) }
-        if permissions.adminsOnly { details.insert("仅管理员可见", at: 0) }
+        if !draft.permissions.linkSharingAllowed { details.insert("禁止分享", at: 0) }
+        if draft.permissions.adminsOnly { details.insert("仅管理员可见", at: 0) }
         if !title.isEmpty { details.insert(title, at: 0) }
-        if uploadWhilePreparing { details.insert("边准备边上传", at: 0) }
+        if draft.uploadWhilePreparing { details.insert("边准备边上传", at: 0) }
         return details.joined(separator: " · ")
     }
     private var items: [UploadItem] { queue.items(for: session) }
@@ -78,7 +77,7 @@ struct NativeUploadView: View {
         selections.filter { $0.phase == .preparing } + selections.filter { $0.phase.isPendingPreparation }
     }
     private var readyItems: [UploadItem] { selections.reversed().filter { $0.phase == .ready } }
-    private var uploadCandidates: [UploadItem] { uploadWhilePreparing ? readyItems + preparing : readyItems }
+    private var uploadCandidates: [UploadItem] { draft.uploadWhilePreparing ? readyItems + preparing : readyItems }
     private var selectedUploads: [UploadItem] { uploadCandidates.filter { !excluded.contains($0.id) } }
     private var selectedReadyUploads: [UploadItem] { readyItems.filter { !excluded.contains($0.id) } }
     private var activeTransfers: [UploadItem] {
@@ -524,7 +523,7 @@ struct NativeUploadView: View {
                 .accessibilityIdentifier("upload-batch-settings")
                 if !uploadCandidates.isEmpty {
                     let count = selectedUploads.count
-                    let action = uploadWhilePreparing ? "边准备边上传 \(count) 项" : "上传所选 \(count) 项"
+                    let action = draft.uploadWhilePreparing ? "边准备边上传 \(count) 项" : "上传所选 \(count) 项"
                     Button { requestUpload() } label: {
                         Text(count == 0 ? "请选择要上传的文件" : action)
                             .frame(maxWidth: .infinity)
@@ -545,23 +544,23 @@ struct NativeUploadView: View {
         NavigationStack {
             Form {
                 Section {
-                    Toggle("边准备边上传", isOn: $uploadWhilePreparing)
+                    Toggle("边准备边上传", isOn: draftBinding.uploadWhilePreparing)
                         .accessibilityIdentifier("upload-while-preparing")
                 } footer: {
                     Text("点上传后，本批文件准备好就自动上传。有原件说明的文件需单独确认。")
                 }
                 .listRowBackground(NativeTheme.surface)
                 Section {
-                    NativeBatchNameField(session: session, name: $queue.batchNameDraft, error: batchNameError)
-                    Toggle("设置本批归档日期", isOn: $useArchiveDate)
-                    if useArchiveDate {
-                        DatePicker("归档日期", selection: $archiveDate, displayedComponents: .date)
+                    NativeBatchNameField(session: session, name: draftBinding.name, error: batchNameError)
+                    Toggle("设置本批归档日期", isOn: draftBinding.useArchiveDate)
+                    if draft.useArchiveDate {
+                        DatePicker("归档日期", selection: draftBinding.archiveDate, displayedComponents: .date)
                             .accessibilityIdentifier("upload-archive-date")
                     }
                 }
                 .listRowBackground(NativeTheme.surface)
                 Section {
-                    UploadPermissionControls(permissions: $permissions)
+                    UploadPermissionControls(permissions: draftBinding.permissions)
                 } header: {
                     Text("上传权限")
                 } footer: {
@@ -570,7 +569,7 @@ struct NativeUploadView: View {
                 .listRowBackground(NativeTheme.surface)
                 Section {
                     NativeProfilePickerLink(title: "关联人物与宠物", session: session, profiles: profiles,
-                        selection: Binding(get: { children }, set: {
+                        selection: Binding(get: { draft.profileIDs }, set: {
                             selectPeople($0)
                             UISelectionFeedbackGenerator().selectionChanged()
                         }), emptyLabel: "暂不关联", emptySymbol: "house")
@@ -607,7 +606,7 @@ struct NativeUploadView: View {
         let progress = taskProgress(item)
         let iCloudFraction = item.phase == .preparing ? queue.preparations[item.id]?.iCloudFraction : nil
         let isActive = item.phase == .preparing || item.phase == .uploading
-        let canSelect = !item.confirmed && (item.phase == .ready || (uploadWhilePreparing && item.phase.needsPreparation))
+        let canSelect = !item.confirmed && (item.phase == .ready || (draft.uploadWhilePreparing && item.phase.needsPreparation))
         let isExcluded = canSelect && excluded.contains(item.id)
         let waitingForSpace = queue.preparationsWaitingForSpace.contains(item.id)
         let status: String
@@ -799,7 +798,7 @@ struct NativeUploadView: View {
                 if !readyItems.isEmpty {
                     Section {
                         let selectedCount = selectedReadyUploads.count
-                        if uploadWhilePreparing && !queue.preparationsWaitingForSpace.isEmpty && selectedCount > 0 {
+                        if draft.uploadWhilePreparing && !queue.preparationsWaitingForSpace.isEmpty && selectedCount > 0 {
                             Button("先上传已就绪 \(selectedCount) 项") { requestUpload(readyOnly: true) }
                                 .buttonStyle(UploadTaskActionStyle(emphasized: true))
                                 .disabled(!canUpload)
@@ -912,7 +911,7 @@ struct NativeUploadView: View {
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if currentStage == .selection && account != nil && (useArchiveDate || !selections.isEmpty) {
+                if currentStage == .selection && account != nil && (draft.useArchiveDate || !selections.isEmpty) {
                     batchActions
                 }
             }
@@ -942,8 +941,10 @@ struct NativeUploadView: View {
             }
             .task(id: requestedDay) {
                 if let day = requestedDay {
-                    archiveDate = day
-                    useArchiveDate = true
+                    var requestedDraft = draft
+                    requestedDraft.archiveDate = day
+                    requestedDraft.useArchiveDate = true
+                    queue.updateBatchDraft(requestedDraft)
                     showStage(.selection)
                     requestedDay = nil
                 }
@@ -998,7 +999,7 @@ struct NativeUploadView: View {
 
     private func requestUpload(readyOnly: Bool = false) {
         guard canUpload else { return }
-        let includePreparing = uploadWhilePreparing && !readyOnly
+        let includePreparing = draft.uploadWhilePreparing && !readyOnly
         let selected = includePreparing ? selectedUploads : selectedReadyUploads
         guard !selected.isEmpty else { return }
         let ids = Set(selected.map(\.id))
@@ -1010,19 +1011,13 @@ struct NativeUploadView: View {
         guard account != nil, batchNameError == nil else { return }
         NativeInputHistory.shared.record(batchName, for: batchNameHistory)
         IOSUploadNotifications.requestPermission()
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd"
-        queue.confirm(ids: ids, childIDs: Array(children), batchName: batchName,
-                      archiveDate: useArchiveDate ? formatter.string(from: archiveDate) : nil, permissions: permissions,
-                      includePreparing: includePreparing)
+        queue.confirmDraft(ids: ids, includePreparing: includePreparing)
         showStage(.transfers)
     }
 
     private func selectPeople(_ ids: Set<Int>) {
         guard let account, account.id == session.account?.id else { return }
-        children = ids.intersection(Set(profiles.map(\.id)))
-        UploadPreferences(site: session.site, ownerID: account.id).saveProfiles(children)
+        draftBinding.profileIDs.wrappedValue = ids.intersection(Set(profiles.map(\.id)))
     }
     private func loadAccount() async {
         guard !loadingAccount, let expectedOwner = session.account?.id else { return }
@@ -1038,9 +1033,8 @@ struct NativeUploadView: View {
                 account = nil
                 throw UploadFailure(message: "当前账号没有上传权限，请重新登录。")
             }
-            let remembered = UploadPreferences(site: session.site, ownerID: current.id)
-                .restoreProfiles(validIDs: Set(loaded.map(\.id)))
-            account = current; profiles = loaded; children = remembered
+            queue.refreshBatchProfiles(validIDs: Set(loaded.map(\.id)))
+            account = current; profiles = loaded
             loadedProfileRevision = profileRevision; message = ""
         } catch {
             if Task.isCancelled { return }

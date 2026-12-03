@@ -20,6 +20,15 @@ import Photos
         }
     }
 
+    struct BatchDraft: Equatable {
+        var name = ""
+        var profileIDs: Set<Int> = []
+        var useArchiveDate = false
+        var archiveDate = Date()
+        var permissions = UploadPermissions()
+        var uploadWhilePreparing = false
+    }
+
     struct BatchProgress: Equatable {
         let bytes: ByteProgress
         let completed: Int
@@ -47,9 +56,7 @@ import Photos
     }
 
     @Published private(set) var items: [UploadItem] = []
-    @Published var batchNameDraft = "" {
-        didSet { preferences?.batchNameDraft = batchNameDraft }
-    }
+    @Published private(set) var batchDraft = BatchDraft()
     @Published var error = ""
     var running: Bool { !workers.isEmpty }
     @Published private var inFlightBytes: [UUID: Int64] = [:]
@@ -143,9 +150,12 @@ import Photos
         self.session = session
         if changed {
             preferences = ownerID.map { UploadPreferences(site: session.site, ownerID: $0) }
-            batchNameDraft = preferences?.batchNameDraft ?? UploadItem.commonBatchName(in:
+            let name = preferences?.batchNameDraft ?? UploadItem.commonBatchName(in:
                 items(for: session).filter { !$0.isTerminal && ($0.confirmed || $0.requestStarted) }
             ) ?? ""
+            batchDraft = BatchDraft(name: name, profileIDs: preferences?.selectedProfiles ?? [])
+            preferences?.batchNameDraft = name
+            resetCompletedBatchDraft()
         }
         guard changed, backgroundExecution != nil, session.canEdit else { return }
         if uploadGroup.isEmpty {
@@ -170,6 +180,34 @@ import Photos
         guard let ownerID = session.account?.id else { return [] }
         let address = session.site.url.absoluteString
         return items.filter { $0.site == address && $0.ownerID == ownerID }
+    }
+
+    func updateBatchDraft(_ draft: BatchDraft) {
+        guard draft != batchDraft else { return }
+        // Edits after confirmation belong to the next submission.
+        preferences?.submittedDraftIDs = []
+        if draft.name != batchDraft.name { preferences?.batchNameDraft = draft.name }
+        if draft.profileIDs != batchDraft.profileIDs { preferences?.saveProfiles(draft.profileIDs) }
+        batchDraft = draft
+    }
+
+    func refreshBatchProfiles(validIDs: Set<Int>) {
+        let selected = batchDraft.profileIDs.intersection(validIDs)
+        guard selected != batchDraft.profileIDs else { return }
+        preferences?.saveProfiles(selected)
+        batchDraft.profileIDs = selected
+    }
+
+    private func resetCompletedBatchDraft() {
+        guard let preferences else { return }
+        let submittedIDs = preferences.submittedDraftIDs
+        guard !submittedIDs.isEmpty else { return }
+        let completed = items.lazy.filter { submittedIDs.contains($0.id) && ($0.phase == .complete || $0.phase == .skipped) }
+        guard completed.count == submittedIDs.count else { return }
+        preferences.batchNameDraft = ""
+        preferences.saveProfiles([])
+        preferences.submittedDraftIDs = []
+        batchDraft = BatchDraft()
     }
 
     func clearDuplicateRecords(for session: NativeSession) throws {
@@ -350,8 +388,19 @@ import Photos
         guard let item = items.first(where: { $0.id == id }), let resource = item.resources.first else { return nil }
         return try? store?.file(resource, itemID: id)
     }
+
+    func confirmDraft(ids: Set<UUID>, includePreparing: Bool) {
+        let draft = batchDraft
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        confirm(ids: ids, childIDs: Array(draft.profileIDs), batchName: draft.name,
+                archiveDate: draft.useArchiveDate ? formatter.string(from: draft.archiveDate) : nil,
+                permissions: draft.permissions, includePreparing: includePreparing, fromBatchDraft: true)
+    }
+
     func confirm(ids: Set<UUID>, childIDs: [Int], batchName: String, archiveDate: String?,
-                 permissions: UploadPermissions = .init(), includePreparing: Bool = false) {
+                 permissions: UploadPermissions = .init(), includePreparing: Bool = false, fromBatchDraft: Bool = false) {
         guard let session, session.canEdit, let ownerID = session.account?.id else { return }
         let batchName = batchName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard batchName.unicodeScalars.count <= 255 else { error = "批次名称最多 255 个字符，请缩短后上传。"; return }
@@ -380,7 +429,8 @@ import Photos
                 skipped.append(duplicateID)
             }
         }
-        startConfirmedUploads(skipping: skipped)
+        let submittedDraftIDs = fromBatchDraft ? Set(targets.map { items[$0].id }) : []
+        startConfirmedUploads(skipping: skipped, submittedDraftIDs: submittedDraftIDs)
     }
 
     func approvePreparedUpload(_ id: UUID) {
@@ -409,9 +459,13 @@ import Photos
         return nil
     }
 
-    private func startConfirmedUploads(skipping skipped: [UUID]) {
+    private func startConfirmedUploads(skipping skipped: [UUID], submittedDraftIDs: Set<UUID> = []) {
         do {
             try persist()
+            if !submittedDraftIDs.isEmpty, let preferences {
+                preferences.submittedDraftIDs = preferences.submittedDraftIDs.intersection(uploadGroup).union(submittedDraftIDs)
+            }
+            if !skipped.isEmpty { resetCompletedBatchDraft() }
             for id in skipped { try? store?.removeFiles(id) }
             suspended = false
             start()
@@ -945,7 +999,10 @@ import Photos
         items[index] = prepared
         let skipped = prepared.confirmed && prepared.warning.isEmpty ? enqueuePreparedUpload(at: index) : nil
         try persist()
-        if let skipped { try? store.removeFiles(skipped) }
+        if let skipped {
+            resetCompletedBatchDraft()
+            try? store.removeFiles(skipped)
+        }
     }
 
     private func uploadItem(at index: Int, session: NativeSession, store: UploadStore) async throws {
@@ -1056,6 +1113,7 @@ import Photos
             }
         }
         try persist()
+        resetCompletedBatchDraft()
         try? store.removeFiles(id)
     }
 }
