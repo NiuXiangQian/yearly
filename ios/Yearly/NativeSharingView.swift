@@ -31,8 +31,12 @@ struct NativeSharingView: View {
         case earliest = "从最早的回忆", year = "最近一年", halfYear = "最近半年", custom = "自定义"
     }
     private enum Route: Hashable {
-        case selection, profiles, history
+        case selection, profiles, history, cardCopy
         case link(Int, newlyCreated: Bool)
+    }
+    private enum PendingShare {
+        case new(NativeShareDraft, NativeShareDuration)
+        case copy(NativeShare, NativeShareDuration)
     }
     private struct Bounds: Decodable { let earliest: String?; let latest: String? }
 
@@ -59,6 +63,7 @@ struct NativeSharingView: View {
     @State private var confirming = false
     @State private var creating = false
     @State private var creationError = ""
+    @State private var pendingShare: PendingShare?
 
     init(session: NativeSession, day: String? = nil, selectedItems: [NativeTimelineItem]? = nil, batch: BatchScope? = nil) {
         self.selectedItems = selectedItems
@@ -157,10 +162,10 @@ struct NativeSharingView: View {
                         HStack {
                             if creating {
                                 ProgressView().tint(NativeTheme.onAccent)
-                                Text(generateCardCopy ? "正在准备分享卡片…" : "正在创建…")
+                                Text("正在创建…")
                             } else {
-                                Image(systemName: "link").accessibilityHidden(true)
-                                Text("创建链接")
+                                Image(systemName: generateCardCopy ? "text.bubble" : "link").accessibilityHidden(true)
+                                Text(generateCardCopy ? "选择卡片文案" : "创建链接")
                             }
                         }
                         .frame(maxWidth: .infinity)
@@ -173,8 +178,13 @@ struct NativeSharingView: View {
                 .frame(maxWidth: .infinity)
                 .background(.bar)
             }
-            .alert("确认创建分享链接", isPresented: $confirming) {
-                Button("创建链接") { Task { await createLink() } }
+            .alert(generateCardCopy ? "确认分享范围" : "确认创建分享链接", isPresented: $confirming) {
+                Button(generateCardCopy ? "生成文案" : "创建链接") {
+                    let draft = NativeShareDraft(title: title, start: resolvedStart ?? start, end: end,
+                        mediaIDs: selectedItems?.map(\.id), batchName: batch?.name, profileIDs: selectedProfiles.map(\.id))
+                    let share = PendingShare.new(draft, duration)
+                    Task { creationError = await proceed(with: share, useAI: generateCardCopy) }
+                }
                 Button("返回检查", role: .cancel) { }
             } message: {
                 let scope = batch.map { "「\($0.name)」批次中获准分享的影像" }
@@ -192,9 +202,22 @@ struct NativeSharingView: View {
                     profileChoices
                 case .history:
                     history
+                case .cardCopy:
+                    if let pendingShare {
+                        NativeShareCardOptionsView(generate: { previous in
+                            switch pendingShare {
+                            case let .new(draft, _): return try await store.cardOptions(for: draft, previousRound: previous)
+                            case let .copy(share, _): return try await store.cardOptions(forCopyOf: share, previousRound: previous)
+                            }
+                        }, create: { choice in
+                            await createLink(for: pendingShare, cardCopy: choice)
+                        })
+                    }
                 case let .link(id, newlyCreated):
                     if let share = store.shares.first(where: { $0.id == id }) {
-                        NativeShareLinkView(store: store, share: share, newlyCreated: newlyCreated) { dismiss() }
+                        NativeShareLinkView(store: store, share: share, newlyCreated: newlyCreated, onDone: { dismiss() }) { duration, useAI in
+                            await proceed(with: .copy(share, duration), useAI: useAI)
+                        }
                     }
                 }
             }
@@ -203,7 +226,10 @@ struct NativeSharingView: View {
         .task { await loadProfiles() }
         .task { if selectedItems == nil && batch == nil { await loadBounds() } }
         .onChange(of: store.created?.id) { id in
-            if let id { path.append(.link(id, newlyCreated: true)) }
+            if let id {
+                if path.last == .cardCopy { path.removeLast() }
+                path.append(.link(id, newlyCreated: true))
+            }
         }
     }
 
@@ -401,22 +427,36 @@ struct NativeSharingView: View {
         .refreshable { await store.load() }
     }
 
-    private func createLink() async {
+    private func proceed(with share: PendingShare, useAI: Bool) async -> String {
+        if useAI {
+            pendingShare = share
+            path.append(.cardCopy)
+            return ""
+        }
+        return await createLink(for: share, cardCopy: nil)
+    }
+
+    private func createLink(for share: PendingShare, cardCopy: NativeShareCardChoice?) async -> String {
         let scope = store.session.cacheScope
         let previousID = store.created?.id
-        let submittedTitle = title
-        let submittedDuration = duration
         creating = true
-        creationError = ""
         defer { creating = false }
-        await store.create(title: submittedTitle, start: resolvedStart ?? start, end: end, hours: submittedDuration.hours,
-                           mediaIDs: selectedItems?.map(\.id), batchName: batch?.name, profileIDs: selectedProfiles.map(\.id),
-                           generateCardCopy: generateCardCopy)
-        creationError = store.error
+        let submittedDuration: NativeShareDuration
+        switch share {
+        case let .new(draft, duration):
+            submittedDuration = duration
+            await store.create(draft, hours: duration.hours, cardCopy: cardCopy)
+            if let created = store.created, created.id != previousID {
+                NativeInputHistory.shared.record(draft.title, for: .account(.shareTitle, scope: scope))
+            }
+        case let .copy(original, duration):
+            submittedDuration = duration
+            await store.createCopy(of: original, hours: duration.hours, cardCopy: cardCopy)
+        }
         if let created = store.created, created.id != previousID {
-            NativeInputHistory.shared.record(submittedTitle, for: .account(.shareTitle, scope: scope))
             submittedDuration.rememberCustomHours(scope: scope)
         }
+        return store.error
     }
 
     private func loadProfiles() async {
@@ -454,10 +494,139 @@ private struct NativeShareCardCopyField: View {
                 .font(.subheadline.weight(.medium))
                 .tint(NativeTheme.accent)
                 .frame(minHeight: 44)
-            Text("\(Self.disclosure)手填标题会保留。")
+            Text("\(Self.disclosure)每轮生成 3 条，手填标题会保留。")
                 .font(.footnote)
                 .foregroundStyle(NativeTheme.secondaryText)
         }
+    }
+}
+
+private struct NativeShareCardOptionsView: View {
+    let generate: (String?) async throws -> NativeShareCardRound
+    let create: (NativeShareCardChoice?) async -> String
+    @State private var round: NativeShareCardRound?
+    @State private var selection: Int?
+    @State private var revision = 0
+    @State private var loading = true
+    @State private var saving = false
+    @State private var error = ""
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                if let round {
+                    VStack(spacing: 0) {
+                        ForEach(round.options.indices, id: \.self) { index in
+                            if index != round.options.startIndex { Divider().padding(.horizontal, 16) }
+                            optionRow(round.options[index], index: index)
+                        }
+                    }
+                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+                    .disabled(loading || saving)
+                }
+                if loading {
+                    ProgressView(round == nil ? "正在生成文案…" : "正在生成新文案…")
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("share-card-loading")
+                } else {
+                    Button {
+                        loading = true
+                        revision += 1
+                    } label: {
+                        Label("重新生成", systemImage: "arrow.clockwise")
+                    }
+                    .buttonStyle(NativeActionStyle(kind: .secondary, compact: true))
+                    .accessibilityIdentifier("share-card-regenerate")
+                    .disabled(saving)
+                }
+                if !error.isEmpty {
+                    Label(error, systemImage: "exclamationmark.circle")
+                        .font(.footnote).foregroundStyle(NativeTheme.inputError)
+                        .accessibilityIdentifier("share-card-error")
+                }
+            }
+            .frame(maxWidth: 560, alignment: .leading)
+            .padding(16)
+            .frame(maxWidth: .infinity)
+        }
+        .background(Color(uiColor: .systemGroupedBackground))
+        .navigationTitle("选择卡片文案")
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(saving)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 4) {
+                Button {
+                    guard let selection, let round else { return }
+                    Task { await save(.init(roundToken: round.round_token, index: selection)) }
+                } label: {
+                    HStack {
+                        if saving { ProgressView().tint(NativeTheme.onAccent) }
+                        Text(saving ? "正在创建…" : "选用并创建链接")
+                    }.frame(maxWidth: .infinity)
+                }
+                .buttonStyle(NativeActionStyle(kind: .primary))
+                .disabled(selection == nil || loading || saving)
+                .accessibilityIdentifier("share-card-apply")
+                Button("用默认文案创建") { Task { await save(nil) } }
+                    .buttonStyle(NativeActionStyle(kind: .quiet, compact: true))
+                    .disabled(saving)
+            }
+            .frame(maxWidth: 560)
+            .padding(.horizontal, 16).padding(.vertical, 8)
+            .frame(maxWidth: .infinity)
+            .background(.bar)
+        }
+        .task(id: revision) { await refresh() }
+        .onChange(of: error) { value in
+            if !value.isEmpty { UIAccessibility.post(notification: .announcement, argument: value) }
+        }
+    }
+
+    private func optionRow(_ option: NativeShareCardRound.Option, index: Int) -> some View {
+        let selected = selection == index
+        return Button {
+            selection = index
+            UISelectionFeedbackGenerator().selectionChanged()
+        } label: {
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(option.title).font(.headline).foregroundStyle(.primary)
+                    Text(option.description).font(.subheadline).foregroundStyle(NativeTheme.secondaryText)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .font(.body).foregroundStyle(selected ? NativeTheme.accent : NativeTheme.secondaryText)
+                    .accessibilityHidden(true)
+            }
+            .padding(16)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("share-card-option-\(index)")
+    }
+
+    private func refresh() async {
+        error = ""
+        defer { loading = false }
+        do {
+            let result = try await generate(round?.round_token)
+            try Task.checkCancellation()
+            round = result
+            selection = nil
+        } catch {
+            if !Task.isCancelled { self.error = friendly(error) }
+        }
+    }
+
+    private func save(_ choice: NativeShareCardChoice?) async {
+        guard !saving else { return }
+        saving = true
+        defer { saving = false }
+        error = await create(choice)
     }
 }
 
@@ -528,6 +697,7 @@ private struct NativeShareLinkView: View {
     let share: NativeShare
     let newlyCreated: Bool
     let onDone: () -> Void
+    let onCopy: (NativeShareDuration, Bool) async -> String
     @State private var recoveredURL: URL?
     @State private var linkError = ""
     @State private var actionError = ""
@@ -561,10 +731,6 @@ private struct NativeShareLinkView: View {
                         Text(share.displayTitle).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
                         Text(share.card_description).font(.subheadline)
                         Text(share.scopeDescription).font(.subheadline).foregroundStyle(NativeTheme.secondaryText)
-                        if newlyCreated && share.card_copy_generated == false {
-                            Text("这次未能生成 AI 文案，链接已使用默认文案。")
-                                .font(.footnote).foregroundStyle(NativeTheme.secondaryText)
-                        }
                         if !newlyCreated || !share.usable {
                             Text(share.status).font(.subheadline.weight(.medium))
                         }
@@ -643,17 +809,9 @@ private struct NativeShareLinkView: View {
             }
         }
         .alert("按原范围创建新链接？", isPresented: $copying) {
-            Button("创建新链接") {
+            Button(generateCardCopy ? "生成文案" : "创建新链接") {
                 Task {
-                    let scope = store.session.cacheScope
-                    let previousID = store.created?.id
-                    let submittedDuration = duration
-                    actionError = ""
-                    await store.createCopy(of: share, hours: submittedDuration.hours, generateCardCopy: generateCardCopy)
-                    actionError = store.error
-                    if let created = store.created, created.id != previousID {
-                        submittedDuration.rememberCustomHours(scope: scope)
-                    }
+                    actionError = await onCopy(duration, generateCardCopy)
                 }
             }
             Button("取消", role: .cancel) { }

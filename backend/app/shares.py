@@ -34,7 +34,7 @@ from .models import (
 )
 from .security import editor, admin
 from .services import timeline_time, filter_children
-from .share_card import generate_card_copy
+from .share_card import ShareCardChoice, ShareCardRound, ShareCardRoundToken, generate_card_options, selected_card_copy
 from .share_cover import batch_cover_profiles, group_cover, public_avatar_visibility
 from .visibility import sharing_visibility
 from .storage import get_storage, preview_resource
@@ -42,16 +42,14 @@ from .storage import get_storage, preview_resource
 router = APIRouter(prefix="/api", tags=["sharing"])
 
 
-class ShareCreate(BaseModel):
+class ShareScope(BaseModel):
     model_config = ConfigDict(extra="forbid")
     title: str = Field(default="", max_length=120)
     start_date: date | None = None
     end_date: date | None = None
     media_ids: list[Annotated[int, Field(gt=0, strict=True)]] | None = Field(default=None, min_length=1, max_length=200)
     batch_name: str | None = Field(default=None, min_length=1, max_length=255)
-    hours: int = Field(default=24, ge=1, le=168)
     profile_ids: list[Annotated[int, Field(gt=0, strict=True)]] = Field(default_factory=list)
-    generate_card_copy: bool = False
 
     @model_validator(mode="after")
     def validate_scope(self):
@@ -68,6 +66,15 @@ class ShareCreate(BaseModel):
             raise ValueError("请提供有效的起止日期，结束日期不能早于开始日期")
         self.profile_ids = list(dict.fromkeys(self.profile_ids))
         return self
+
+
+class ShareCreate(ShareScope):
+    hours: int = Field(default=24, ge=1, le=168)
+    card_copy: ShareCardChoice | None = None
+
+
+class ShareCardOptionsRequest(ShareScope):
+    previous_round: ShareCardRoundToken | None = None
 
 
 def share_cover_profiles(db, share, limit=None):
@@ -94,7 +101,7 @@ def visible_card_copy(db, share):
     return copy
 
 
-def share_info(db, share, *, report_card_copy=False):
+def share_info(db, share):
     profiles = share.profiles
     profile = profiles[0] if len(profiles) == 1 else None
     is_selection = share.media_ids is not None
@@ -115,7 +122,7 @@ def share_info(db, share, *, report_card_copy=False):
         "挑了些喜欢的瞬间，想和你分享。"
         if is_selection else "一起看看这批珍藏的回忆。" if is_batch else "一起翻翻这些日子里的回忆。"
     )
-    info = {
+    return {
         "id": share.id,
         "scope": "batch" if is_batch else "selection" if is_selection else "date_range",
         "selected_count": len(share.media_ids) if is_selection else None,
@@ -131,9 +138,6 @@ def share_info(db, share, *, report_card_copy=False):
         "revoked": share.revoked,
         "expired": share.expires_at <= now(),
     }
-    if report_card_copy:
-        info["card_copy_generated"] = copy is not None
-    return info
 
 
 def share_token(share):
@@ -168,10 +172,23 @@ def managed_share(sid, db, user):
 
 @router.post("/shares")
 def create_share(data: ShareCreate, response: Response, db=Depends(get_db), user=Depends(editor)):
-    return save_share(data, response, db, user, user.id if user.role != "admin" else None)
+    share = prepare_share(data, db, user, user.id if user.role != "admin" else None)
+    return save_share(share, data.hours, data.card_copy, response, db)
 
 
-def save_share(data, response, db, user, owner_scope_id):
+@router.post("/shares/card-copy-options", response_model=ShareCardRound)
+def create_card_options(data: ShareCardOptionsRequest, response: Response, db=Depends(get_db), user=Depends(editor)):
+    share = prepare_share(data, db, user, user.id if user.role != "admin" else None)
+    return share_card_options(share, data.previous_round, response, db)
+
+
+def share_card_options(share, previous_round, response, db):
+    media, events = shared_queries(share)
+    response.headers["Cache-Control"] = "no-store"
+    return generate_card_options(db, share, media, events, previous_round)
+
+
+def prepare_share(data, db, user, owner_scope_id):
     profiles = db.scalars(select(Child).where(
         Child.id.in_(data.profile_ids), Child.status != "deleted",
     ).order_by(Child.id)).all() if data.profile_ids else []
@@ -193,8 +210,7 @@ def save_share(data, response, db, user, owner_scope_id):
         if db.scalar(eligible.with_only_columns(Media.id).limit(1)) is None:
             raise HTTPException(422, "这个批次没有符合条件且允许分享的影像")
     today = now().date()
-    share = TimelineShare(
-        token_hash=secrets.token_hex(32),
+    return TimelineShare(
         created_by=user.id,
         owner_scope_id=owner_scope_id,
         title=data.title.strip(),
@@ -205,11 +221,15 @@ def save_share(data, response, db, user, owner_scope_id):
         start_date=data.start_date or today,
         end_date=data.end_date or today,
     )
-    config = settings()
-    if data.generate_card_copy and config.ai_search_enabled and config.openai_api_key:
-        media, events = shared_queries(share)
-        share.card_copy = generate_card_copy(db, share, media, events)
-    share.expires_at = now() + timedelta(hours=data.hours)
+
+
+def save_share(share, hours, card_copy, response, db):
+    if card_copy is not None:
+        share.card_copy = selected_card_copy(share, card_copy)
+        if visible_card_copy(db, share) is None:
+            raise HTTPException(409, "可分享内容已经变化，请重新生成文案。")
+    share.token_hash = secrets.token_hex(32)
+    share.expires_at = now() + timedelta(hours=hours)
     db.add(share)
     db.flush()
     db.refresh(share)
@@ -218,7 +238,7 @@ def save_share(data, response, db, user, owner_scope_id):
     db.commit()
     response.headers["Cache-Control"] = "no-store"
     return {
-        **share_info(db, share, report_card_copy=data.generate_card_copy),
+        **share_info(db, share),
         "batch_name": share.batch_name, "token": token, "link_available": True,
         "can_copy": True, "visit_count": 0, "visitor_count": 0,
     }
@@ -267,12 +287,29 @@ def read_share_link(sid: int, response: Response, db=Depends(get_db), user=Depen
 
 
 class ShareCopy(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     hours: int = Field(default=24, ge=1, le=168)
-    generate_card_copy: bool = False
+    card_copy: ShareCardChoice | None = None
+
+
+class ShareCopyOptionsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    previous_round: ShareCardRoundToken | None = None
 
 
 @router.post("/shares/{sid}/copy")
 def copy_share(sid: int, data: ShareCopy, response: Response, db=Depends(get_db), user=Depends(editor)):
+    draft = prepare_share_copy(sid, db, user)
+    return save_share(draft, data.hours, data.card_copy, response, db)
+
+
+@router.post("/shares/{sid}/copy/card-copy-options", response_model=ShareCardRound)
+def copy_card_options(sid: int, data: ShareCopyOptionsRequest, response: Response, db=Depends(get_db), user=Depends(editor)):
+    draft = prepare_share_copy(sid, db, user)
+    return share_card_options(draft, data.previous_round, response, db)
+
+
+def prepare_share_copy(sid, db, user):
     share = managed_share(sid, db, user)
     if share.batch_name is not None:
         scope = {"batch_name": share.batch_name}
@@ -280,9 +317,8 @@ def copy_share(sid: int, data: ShareCopy, response: Response, db=Depends(get_db)
         scope = {"media_ids": share.media_ids}
     else:
         scope = {"start_date": share.start_date, "end_date": share.end_date}
-    request = ShareCreate(title=share.title, profile_ids=share.profile_ids, hours=data.hours,
-                          generate_card_copy=data.generate_card_copy, **scope)
-    return save_share(request, response, db, user, share.owner_scope_id)
+    request = ShareScope(title=share.title, profile_ids=share.profile_ids, **scope)
+    return prepare_share(request, db, user, share.owner_scope_id)
 
 
 @router.delete("/shares/{sid}")

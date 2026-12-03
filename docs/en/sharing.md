@@ -45,9 +45,9 @@ Open media fullscreen and use swipes, arrow keys, or the previous and next butto
 
 The link card and the shared page use the same cover. Date-range and selected-media shares show the Yearly logo when no profiles are selected. When several profiles are selected, the cover uses up to nine avatars in profile-list order. Batch covers use the selected people and pets. With **All content**, the cover combines the avatars of people and pets linked to media the recipient can view, one tile per profile. Each profile without an available avatar gets a placeholder in its profile color. When there are no profiles for the cover, it shows the Yearly logo.
 
-On iOS, **Generate card copy with AI** is on by default when you create a link or create a new link from an existing share. You can turn it off before confirming. OpenAI writes a title and one sentence in the tone of a family chat. For a small selection, it draws on eligible media titles, existing scene descriptions, and diary titles. For a larger selection, it describes the collection using its content types and any explicit date range. If you enter a title, the card uses it. Review the copy on the link screen before sending.
+On iOS, **Generate card copy with AI** is on by default when you create a link or create a new link from an existing share. Once you confirm what you are sharing, OpenAI drafts three options in the tone of a family chat. Pick one to create the link, generate a fresh set, or create the link with default copy. Small selections draw on eligible media titles, existing scene descriptions, and diary titles. Larger selections use content types and any explicit date range. If you enter a title, the card uses it.
 
-Generation uses the server's existing OpenAI configuration and monthly smart-search budget. Each request sends a fresh text sample from the current sharing scope. The card uses default copy if generation is off, fails, or any sampled content later leaves the sharing scope. The default title uses your custom title or the selected profiles.
+Generation uses the server's existing OpenAI configuration and monthly smart-search budget. Each round samples the current sharing scope. A fresh round uses the previous drafts to avoid repeats. Creating the link saves the chosen copy. The card shows default copy if any sampled content later leaves the sharing scope. The default title uses your custom title or the selected profiles.
 
 ## Preview
 
@@ -84,7 +84,7 @@ Migration `0029` adds batch settings to the database and portable backups. `GET 
 
 Migration `0030` adds the batch-level `share_allowed` setting and the batch share scope. Send `batch_name`, `title`, `hours`, and `profile_ids` to `POST /api/shares` to create a share with `scope: batch`. A batch name, a date range, and `media_ids` are mutually exclusive. Batch details expose `shareable_count` for the current account. Media responses expose the batch link policy as `batch_share_allowed`.
 
-Migration `0034_share_card_copy` stores generated copy and its sources. `POST /api/shares` and `POST /api/shares/{id}/copy` accept the optional `generate_card_copy` flag, which defaults to `false`. When requested, `card_copy_generated` indicates whether the creation response uses generated copy. Share history, public pages, and link previews continue to use `card_title` and `card_description`.
+Migration `0034_share_card_copy` stores the chosen copy and its sources. `POST /api/shares/card-copy-options` takes the new sharing scope, and `POST /api/shares/{id}/copy/card-copy-options` uses the original scope. Both return three options and a `round_token` and accept `previous_round` for regeneration. `POST /api/shares` and `POST /api/shares/{id}/copy` accept an optional `card_copy` with a `round_token` and a zero-based `index`. Share history, public pages, and link previews use `card_title` and `card_description`.
 
 The signed-in `GET /api/timeline` accepts an optional `batch_name`. Pass the full name to list individual media the account can view in that batch, including items inside folders. Totals, date indexes, and pagination use the same filters.
 

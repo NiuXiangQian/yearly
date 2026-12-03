@@ -18,7 +18,7 @@ def openai(monkeypatch):
 
     def respond(request):
         assert str(request.url) == "https://api.openai.com/v1/chat/completions"
-        assert request.extensions["timeout"]["read"] == 10
+        assert request.extensions["timeout"]["read"] == 14
         assert request.extensions["timeout"]["connect"] == 12
         payload = json.loads(request.content)
         assert payload["store"] is False
@@ -27,10 +27,13 @@ def openai(monkeypatch):
         reply = replies.pop(0)
         if isinstance(reply, httpx.Response):
             return reply
-        title, description = reply
+        if isinstance(reply, tuple):
+            reply = [reply, ("发给大家看看", "把这一组放一起了，给你们翻翻。"), ("相册里的这些", "喜欢的话有空可以点开看看。")]
         return httpx.Response(200, json={
             "choices": [{"finish_reason": "stop", "message": {
-                "content": json.dumps({"title": title, "description": description}),
+                "content": json.dumps({"options": [
+                    {"title": title, "description": description} for title, description in reply
+                ]}),
             }}],
             "usage": {"prompt_tokens": 200, "completion_tokens": 40},
         })
@@ -52,8 +55,20 @@ def add_media(db, title, *, description=None, owner=1, batch="", allowed=True, p
     return media.id
 
 
+def card_round(client, **scope):
+    response = client.post("/api/shares/card-copy-options", json=scope)
+    assert response.status_code == 200, response.text
+    assert response.headers["Cache-Control"] == "no-store"
+    return response.json()
+
+
+def choose(round_data, index=0):
+    return {"round_token": round_data["round_token"], "index": index}
+
+
 def create_share(client, **scope):
-    response = client.post("/api/shares", json={"generate_card_copy": True, **scope})
+    options = card_round(client, **scope)
+    response = client.post("/api/shares", json={"card_copy": choose(options), **scope})
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -72,7 +87,6 @@ def test_selected_cards_use_the_current_media_and_persist_for_link_previews(cont
     first = create_share(client, media_ids=[beach])
     second = create_share(client, media_ids=[woods])
 
-    assert first["card_copy_generated"] and second["card_copy_generated"]
     assert (first["card_title"], second["card_title"]) == ("海边的小路", "雨后的林间")
     assert prompts[0]["影像"] == [{"类型": "photo", "标题": "周末照片", "画面": "海边沙滩上有一道贝壳排成的小路"}]
     assert prompts[1]["影像"] == [{"类型": "photo", "标题": "雨后的森林", "画面": ""}]
@@ -112,10 +126,13 @@ def test_batch_copy_keeps_its_original_owner_scope_and_refreshes_the_sample(cont
     client.cookies.set("yearly_session", "admin")
     client.headers["X-CSRF-Token"] = "csrf-admin"
     replies.append(("树荫小聚", "来看看树荫下的小餐桌。"))
-    response = client.post(f"/api/shares/{first['id']}/copy", json={"hours": 12, "generate_card_copy": True})
+    copy_url = f"/api/shares/{first['id']}/copy"
+    options = client.post(copy_url + "/card-copy-options", json={}).json()
+    assert [option["title"] for option in options["options"]] == ["家庭野餐"] * 3
+    response = client.post(copy_url, json={"hours": 12, "card_copy": choose(options)})
     assert response.status_code == 200, response.text
     copied = response.json()
-    assert copied["card_copy_generated"] and copied["card_title"] == "家庭野餐"
+    assert copied["card_title"] == "家庭野餐"
     assert copied["card_description"] == "来看看树荫下的小餐桌。"
     assert [item["标题"] for item in prompts[1]["影像"]] == ["树荫下的餐桌"]
     client.cookies.clear()
@@ -166,7 +183,7 @@ def test_large_cards_only_send_content_types_and_dates(context, openai, media_co
 
     item = create_share(context.client, start_date="2026-05-01", end_date="2026-05-01")
 
-    assert item["card_copy_generated"]
+    assert item["card_title"] == "五月的照片和日记"
     if broad:
         assert prompts[0] == {"日期": "2026-05-01 至 2026-05-01", "类型": ["照片", "日记"]}
     else:
@@ -182,18 +199,82 @@ def test_opt_out_unavailable_provider_and_empty_scope_keep_normal_sharing(contex
         blocked = add_media(db, "不允许分享的照片", allowed=False)
         db.commit()
     client = context.client
-    default = client.post("/api/shares", json={"media_ids": [mid]}).json()
-    assert "card_copy_generated" not in default
-    assert client.post("/api/shares", json={"media_ids": [blocked], "generate_card_copy": True}).status_code == 422
-    empty = create_share(client, start_date="2026-01-01", end_date="2026-01-01")
-    assert empty["card_copy_generated"] is False and not prompts
+    options = "/api/shares/card-copy-options"
+    assert client.post(options, json={"media_ids": [blocked]}).status_code == 422
+    empty = client.post(options, json={"start_date": "2026-01-01", "end_date": "2026-01-01"})
+    assert empty.status_code == 422 and not prompts
 
     replies.append(httpx.Response(503))
-    failed = create_share(client, media_ids=[mid])
-    assert failed["card_copy_generated"] is False
-    assert failed["card_description"] == default["card_description"]
-    assert client.get(f"/api/public/shares/{failed['token']}/dates").json()["total"] == 1
+    failed = client.post(options, json={"media_ids": [mid]})
+    assert failed.status_code == 502 and client.get("/api/shares").json() == []
+    default = client.post("/api/shares", json={"media_ids": [mid]}).json()
+    assert default["card_description"] == "挑了些喜欢的瞬间，想和你分享。"
+    assert client.get(f"/api/public/shares/{default['token']}/dates").json()["total"] == 1
 
     monkeypatch.setattr(settings(), "ai_search_enabled", False)
-    disabled = create_share(client, media_ids=[mid])
-    assert disabled["card_copy_generated"] is False and len(prompts) == 1
+    disabled = client.post(options, json={"media_ids": [mid]})
+    assert disabled.status_code == 503 and len(prompts) == 1
+
+
+def test_regeneration_offers_three_new_choices_and_only_creates_the_selected_share(context, openai):
+    prompts, replies = openai
+    with context.db() as db:
+        media_id = add_media(db, "阳台上的猫晒太阳")
+        db.commit()
+    replies.extend([
+        [("阳台上的猫", "拍到猫在晒太阳，发来给大家看看。"),
+         ("晒太阳的照片", "猫在阳台上待了会儿，拍下来给你们看。"),
+         ("猫咪的照片", "有空翻翻这张猫咪晒太阳的照片。")],
+        [("给你们看看猫", "发张阳台上的猫咪照片。"),
+         ("猫在晒太阳", "拍下它在阳台晒着太阳的样子。"),
+         ("一张阳台照片", "一会儿有空，看看阳台上晒太阳的小猫。")],
+    ])
+    client = context.client
+    first = card_round(client, media_ids=[media_id])
+    second = card_round(client, media_ids=[media_id], previous_round=first["round_token"])
+    assert len(first["options"]) == len(second["options"]) == 3
+    assert prompts[-1]["上一轮文案"] == first["options"]
+    assert client.get("/api/shares").json() == []
+
+    response = client.post("/api/shares", json={"media_ids": [media_id], "card_copy": choose(second, 1)})
+    assert response.status_code == 200, response.text
+    created = response.json()
+    assert len(client.get("/api/shares").json()) == 1 and len(prompts) == 2
+    assert (created["card_title"], created["card_description"]) == ("猫在晒太阳", "拍下它在阳台晒着太阳的样子。")
+    preview = client.get(f"/api/public/shares/{created['token']}/page").text
+    assert "拍下它在阳台晒着太阳的样子。" in preview and "发张阳台上的猫咪照片。" not in preview
+
+
+def test_selection_rechecks_scope_signature_and_current_share_permissions(context, openai):
+    _, replies = openai
+    with context.db() as db:
+        db.add(Event(title="种花", content="", created_by=1, start_at=datetime(2026, 5, 1)))
+        db.commit()
+    replies.append(("种花这一天", "发给大家看看种下的花。"))
+    scope = {"start_date": "2026-05-01", "end_date": "2026-05-01"}
+    client = context.client
+    options = card_round(client, **scope)
+    choice = choose(options)
+    wrong_scope = {**scope, "end_date": "2026-05-02", "card_copy": choice}
+    assert client.post("/api/shares", json=wrong_scope).status_code == 422
+    signature = choice["round_token"]
+    changed_token = {**choice, "round_token": signature[:-1] + ("0" if signature[-1] != "0" else "1")}
+    assert client.post("/api/shares", json={**scope, "card_copy": changed_token}).status_code == 422
+    client.put("/api/timeline/days/2026-05-01/sharing", json={"share_allowed": False})
+    assert client.post("/api/shares", json={**scope, "card_copy": choice}).status_code == 409
+    assert client.get("/api/shares").json() == []
+
+
+@pytest.mark.parametrize("provider_options", [
+    [("海边", "发给大家看看。")],
+    [("海边", "发给大家看看。"), ("沙滩", "发给大家看看。"), ("玩沙", "看看这张照片。")],
+])
+def test_incomplete_or_duplicate_options_leave_the_share_unsaved(context, openai, provider_options):
+    _, replies = openai
+    with context.db() as db:
+        media_id = add_media(db, "沙滩")
+        db.commit()
+    replies.append(provider_options)
+    response = context.client.post("/api/shares/card-copy-options", json={"media_ids": [media_id]})
+    assert response.status_code == 502
+    assert context.client.get("/api/shares").json() == []

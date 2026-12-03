@@ -278,10 +278,10 @@ struct LoginCaptcha: Decodable {
         _ = try await send(path, method: method, body: JSONSerialization.data(withJSONObject: json))
         invalidateCachedLists()
     }
-    func post<T: Decodable>(_ path: String, json: [String: Any]) async throws -> T {
+    func post<T: Decodable>(_ path: String, json: [String: Any], invalidatesLists: Bool = true) async throws -> T {
         guard canEdit else { throw NativeAPIError(status: 403, message: "此账号为只读账号。") }
         let (data, _) = try await send(path, method: "POST", body: JSONSerialization.data(withJSONObject: json))
-        invalidateCachedLists()
+        if invalidatesLists { invalidateCachedLists() }
         return try JSONDecoder().decode(T.self, from: data)
     }
     func put<T: Decodable>(_ path: String, json: [String: Any]) async throws -> T {
