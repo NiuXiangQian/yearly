@@ -142,9 +142,9 @@ final class YearlyAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificati
         let content = UNMutableNotificationContent()
         content.interruptionLevel = .passive
         switch update {
-        case .progress(let progress):
+        case .progress(let progress, let estimate):
             content.title = "后台上传进度"
-            content.body = progressText(progress)
+            content.body = [estimate, progressText(progress)].compactMap { $0 }.joined(separator: "\n")
         case .waiting(let count, let progress):
             content.title = "上传进度已保存"
             content.body = "\(progressText(progress))。\(count) 项等待续传。"

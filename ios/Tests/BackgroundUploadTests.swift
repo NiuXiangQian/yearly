@@ -561,7 +561,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         progressQueue.enteredBackground()
         precondition(progressUpdates == [.progress(savedProgress)])
         try await wait("the same background batch reports a newly confirmed part before it finishes") {
-            guard case .progress(let update) = progressUpdates.last, update.bytes.processed > savedProgress.bytes.processed else { return false }
+            guard case .progress(let update, _) = progressUpdates.last, update.bytes.processed > savedProgress.bytes.processed else { return false }
             return update.completed == 1 && update.total == 2 && progressQueue.items[2].uploadedBytes > 0
         }
         progressQueue.enteredForeground()

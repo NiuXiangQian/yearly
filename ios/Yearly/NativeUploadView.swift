@@ -204,9 +204,7 @@ struct NativeUploadView: View {
     }
 
     private func uploadSummary(active: [UploadItem], preparing: [UploadItem], waitingForSpace: Int,
-                               paused: Int, awaitingReview: Int, progress: ByteProgress) -> some View {
-        let remainingBytes = active.reduce(0) { $0 + $1.size - queue.bytesSent($1) }
-        let activeIDs = Set(active.map(\.id))
+                               paused: Int, awaitingReview: Int, batch: Set<UUID>, progress: ByteProgress) -> some View {
         let sending = active.filter { $0.phase == .uploading }.count
         let retrying = active.filter { $0.phase == .queued && $0.retry != nil }.count
         return VStack(alignment: .leading, spacing: 8) {
@@ -236,8 +234,7 @@ struct NativeUploadView: View {
                 let activity = queue.uploadActivity(for: active)
                 TimelineView(.periodic(from: .now, by: 1)) { _ in
                     let rate = activity == .transferring ? queue.uploadRate.map { "\(bytesLabel(Int64($0)))/秒" } : nil
-                    let seconds = preparing.isEmpty ? queue.uploadRemainingTime(bytes: remainingBytes, for: activeIDs) : nil
-                    let estimate = seconds.map { "预计剩余 \(ByteProgress.remainingTimeLabel($0))" }
+                    let estimate = queue.uploadEstimate(for: batch)
                     let stage = rate == nil ? (activity?.rawValue ?? "正在启动上传任务") : nil
                     Text([rate, stage, estimate].compactMap { $0 }.joined(separator: " · "))
                         .monospacedDigit()
@@ -823,7 +820,7 @@ struct NativeUploadView: View {
                 let waitingCount = preparing.filter { queue.preparationsWaitingForSpace.contains($0.id) }.count
                 if !batch.isEmpty && (!active.isEmpty || !preparing.isEmpty || paused > 0 || awaitingReview > 0) {
                     uploadSummary(active: active, preparing: preparing, waitingForSpace: waitingCount, paused: paused,
-                                  awaitingReview: awaitingReview, progress: queue.batchProgress(for: batch).bytes)
+                                  awaitingReview: awaitingReview, batch: batch, progress: queue.batchProgress(for: batch).bytes)
                         .listRowBackground(NativeTheme.surface)
                         .listRowSeparator(.hidden)
                 }

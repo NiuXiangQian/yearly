@@ -27,7 +27,7 @@ import Photos
     }
 
     enum BackgroundUpdate: Equatable {
-        case progress(BatchProgress)
+        case progress(BatchProgress, estimate: String? = nil)
         case waiting(remaining: Int, progress: BatchProgress)
         case finished(completed: Int, interrupted: Int)
     }
@@ -82,7 +82,7 @@ import Photos
     private var preparingForBackground = false
     private var recoveredTransferCleanup: Task<Void, Never>?
     private var backgroundBatch: Set<UUID> = []
-    private var lastBackgroundProgress: (snapshot: BatchProgress, sentAt: ContinuousClock.Instant)?
+    private var lastBackgroundProgress: (update: BackgroundUpdate, sentAt: ContinuousClock.Instant)?
     private var pendingBackgroundProgress: Task<Void, Never>?
     private let backgroundExecution: UploadBackgroundExecution?
     private let backgroundTransport: BackgroundUploadTransport?
@@ -212,14 +212,24 @@ import Photos
         return UploadActivity.allCases.first(where: stages.contains)
     }
 
-    func uploadRemainingTime(bytes: Int64, for ids: Set<UUID>, at now: ContinuousClock.Instant = .now) -> Double? {
-        if bytes > 0 { return uploadTiming.remainingTime(bytes: bytes, at: now) }
-        let active = activeConfirmedUploadIDs.intersection(ids)
-        let verificationStarts = active.compactMap { id in
-            workers[id]?.verifyingFinalResource == true ? workers[id]?.verificationStartedAt : nil
+    func uploadEstimate(for ids: Set<UUID>, at now: ContinuousClock.Instant = .now) -> String? {
+        let pending = items.filter { ids.contains($0.id) && $0.confirmed && !$0.isTerminal }
+        let uploadable = pending.filter { $0.phase == .uploading || ($0.phase == .queued && $0.retry == nil) }
+        guard uploadable.contains(where: { $0.phase == .uploading }) else { return nil }
+        let bytes = uploadable.reduce(0) { $0 + $1.size - bytesSent($1) }
+        let seconds: Double?
+        if bytes > 0 {
+            seconds = uploadTiming.remainingTime(bytes: bytes, at: now)
+        } else {
+            let verificationStarts = uploadable.compactMap { item in
+                workers[item.id]?.verifyingFinalResource == true ? workers[item.id]?.verificationStartedAt : nil
+            }
+            guard verificationStarts.count == uploadable.count, let latest = verificationStarts.max() else { return nil }
+            seconds = uploadTiming.remainingVerificationTime(since: latest, at: now)
         }
-        guard verificationStarts.count == active.count, let latest = verificationStarts.max() else { return nil }
-        return uploadTiming.remainingVerificationTime(since: latest, at: now)
+        guard let seconds else { return nil }
+        let duration = ByteProgress.remainingTimeLabel(seconds)
+        return uploadable.count == pending.count ? "预计剩余 \(duration)" : "可上传文件预计剩余 \(duration)"
     }
 
     private func setUploadActivity(_ stages: Set<UploadActivity>?, for id: UUID) {
@@ -636,9 +646,11 @@ import Photos
         pendingBackgroundProgress?.cancel()
         pendingBackgroundProgress = nil
         let progress = batchProgress(for: backgroundBatch)
-        guard progress.total > 0, progress != lastBackgroundProgress?.snapshot else { return }
-        lastBackgroundProgress = (progress, now)
-        reportBackgroundUpdate(.progress(progress))
+        guard progress.total > 0 else { return }
+        let update = BackgroundUpdate.progress(progress, estimate: uploadEstimate(for: backgroundBatch, at: now))
+        guard update != lastBackgroundProgress?.update else { return }
+        lastBackgroundProgress = (update, now)
+        reportBackgroundUpdate(update)
     }
 
     private func resetBackgroundProgress() {
