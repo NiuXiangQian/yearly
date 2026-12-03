@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import SharedThumbnail from "./SharedThumbnail.vue";
-import { ageLabel } from "../lib/i18n";
+import { ageLabel, locale, t } from "../lib/i18n";
 import type { SharedMedia } from "../lib/media-resource";
 
 defineProps<{
@@ -18,11 +18,14 @@ defineProps<{
       :class="{ 'with-live-badge': media.media_type === 'live_photo' }"
     >{{ media.title }}</span>
   </div>
-  <span v-if="media.child_ages?.length" class="shared-child-ages">
-    <span v-for="({ name, age }, index) in media.child_ages" :key="index">
-      {{ name }} · {{ ageLabel(age) }}
+  <div class="shared-media-meta">
+    <span class="shared-media-visit-count">{{ t("浏览 {count} 次", { count: media.visit_count.toLocaleString(locale) }) }}</span>
+    <span v-if="media.child_ages?.length" class="shared-child-ages">
+      <span v-for="({ name, age }, index) in media.child_ages" :key="index">
+        {{ name }} · {{ ageLabel(age) }}
+      </span>
     </span>
-  </span>
+  </div>
 </template>
 
 <style scoped>
@@ -49,15 +52,15 @@ defineProps<{
 .shared-caption.with-live-badge {
   padding-left: 68px;
 }
-.shared-child-ages {
-  display: block;
+.shared-media-meta {
   padding: 5px 0 0;
   color: var(--muted);
   font-size: 12px;
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
-.shared-child-ages > span {
+.shared-media-visit-count { font-variant-numeric: tabular-nums; }
+.shared-child-ages, .shared-child-ages > span {
   display: block;
 }
 </style>

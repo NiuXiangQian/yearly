@@ -5,7 +5,7 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import select
 from app.db import now
-from app.models import Media, TimelineShare, ShareVisit, User, VideoPreview, MediaFile
+from app.models import Media, MediaShareVisit, TimelineShare, ShareVisit, User, VideoPreview, MediaFile
 from conftest import add_display_preview, upload, file_payload
 from test_folders import folder
 
@@ -46,13 +46,12 @@ def test_share_visit_counts_and_client_deduplication(context):
         assert context.client.get(base + suffix).status_code == 200
     first = context.client.post(base + "/visits", json={})
     assert first.status_code == 200
-    assert first.json() == {"visit_count": 1}
     cookie = context.client.cookies.get("yearly_share_client")
     assert "HttpOnly" in first.headers["set-cookie"]
-    assert context.client.post(base + "/visits", json={}).json() == {"visit_count": 2}
+    assert context.client.post(base + "/visits", json={}).status_code == 200
     assert context.client.cookies.get("yearly_share_client") == cookie
     context.client.cookies.clear()
-    assert context.client.post(base + "/visits", json={}).json() == {"visit_count": 3}
+    assert context.client.post(base + "/visits", json={}).status_code == 200
     with context.db() as db:
         visits = db.scalars(select(ShareVisit).where(ShareVisit.share_id == data["id"])).all()
         assert sorted(v.visit_count for v in visits) == [1, 2]
@@ -64,16 +63,41 @@ def test_share_visit_counts_and_client_deduplication(context):
     # A copied link has independent counters, while the same client can visit it.
     copied = context.client.post(f'/api/shares/{data["id"]}/copy', json={}).json()
     assert copied["visit_count"] == copied["visitor_count"] == 0
-    assert context.client.post(f'/api/public/shares/{copied["token"]}/visits', json={}).json() == {"visit_count": 1}
+    assert context.client.post(f'/api/public/shares/{copied["token"]}/visits', json={}).status_code == 200
     results = {s["id"]: s for s in context.client.get("/api/shares").json()}
     assert results[data["id"]]["visit_count"] == 3
     assert results[copied["id"]]["visitor_count"] == 1
-    # Unique client counts belong to the management response.
+    # Stats belong to the management response, not the public payload.
     assert "visitor_count" not in context.client.get(base).json()["share"]
+
+
+def test_media_visit_count_follows_the_file_across_shares(context):
+    first = upload(context)
+    add_display_preview(context, first)
+    first_id = first["media_id"]
+    second_id = upload(context)["media_id"]
+    both = share(context, start_date=None, end_date=None, media_ids=[first_id, second_id])
+    single = share(context, start_date=None, end_date=None, media_ids=[first_id])
+    base = public(context, both)
+    other = public(context, single)
+    client = context.client
+
+    assert client.get(f"{base}/media/{first_id}/url?purpose=thumbnail").status_code == 200
+    assert client.get(f"{base}/media/{first_id}/url").status_code == 200
+    day = client.get(base).json()["days"][0]
+    assert [item["visit_count"] for item in day["items"]] == [0, 0]
+
+    assert client.post(f"{base}/media/{first_id}/visits", json={}).json() == {"visit_count": 1}
+    assert client.post(f"{other}/media/{first_id}/visits", json={}).json() == {"visit_count": 2}
+    assert client.post(f"{other}/media/{second_id}/visits", json={}).status_code == 404
+    items = client.get(f'{base}/days/{day["day"]}').json()["items"]
+    assert {item["id"]: item["visit_count"] for item in items} == {first_id: 2, second_id: 0}
+    assert client.post(f"{base}/media/{second_id}/visits", json={}).json() == {"visit_count": 1}
 
 
 @pytest.mark.parametrize("invalid", ["expired", "revoked", "owner_inactive", "missing"])
 def test_unavailable_share_does_not_record_visit(context, invalid):
+    mid = upload(context)["media_id"]
     data = share(context)
     with context.db() as db:
         row = db.get(TimelineShare, data["id"])
@@ -88,8 +112,10 @@ def test_unavailable_share_does_not_record_visit(context, invalid):
     if invalid == "missing":
         base = "/api/public/shares/missing"
     assert context.client.post(base + "/visits", json={}).status_code == 404
+    assert context.client.post(f"{base}/media/{mid}/visits", json={}).status_code == 404
     with context.db() as db:
         assert db.scalars(select(ShareVisit)).all() == []
+        assert db.scalars(select(MediaShareVisit)).all() == []
 
 
 @pytest.mark.parametrize("hours", [0, 169, -1, 1.5])
@@ -179,8 +205,9 @@ def test_content_permissions_and_direct_access(context):
     }
     items = response.json()["days"][0]["items"]
     assert [m["id"] for m in items] == [visible]
-    assert set(items[0]) == {"kind", "id", "title", "media_type"}
+    assert set(items[0]) == {"kind", "id", "title", "media_type", "visit_count"}
     for mid in [blocked, outside, day_hidden, folder_hidden, avatar]:
+        assert context.client.post(f"{base}/media/{mid}/visits", json={}).status_code == 404
         for purpose in ["thumbnail", "preview"]:
             assert (
                 context.client.get(
@@ -377,6 +404,7 @@ def test_video_only_returns_compressed_preview(context):
         item = (payload["days"][0] if "days" in payload else payload)["items"][0]
         assert item == {
             "kind": "media", "id": mid, "title": "", "media_type": "video", "duration_ms": 90_750,
+            "visit_count": 0,
         }
     assert context.client.get(f"{base}/media/{mid}/url").json()["url"] is None
     with context.db() as db:

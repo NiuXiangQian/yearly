@@ -191,7 +191,7 @@ def test_pet_profiles_keep_role_and_public_sharing_boundaries(context):
     assert response.status_code == 200
     entry = response.json()["days"][0]["items"][0]
     assert entry["id"] == mid
-    assert set(entry) == {"kind", "id", "title", "media_type", "child_ages"}
+    assert set(entry) == {"kind", "id", "title", "media_type", "child_ages", "visit_count"}
     assert entry["child_ages"] == [{"name": a["name"], "age": "3 岁 2 个月"}]
     assert p["name"] not in response.text and p["breed"] not in response.text
     assert client.get("/api/children").status_code == 401

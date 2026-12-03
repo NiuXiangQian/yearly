@@ -24,12 +24,14 @@ const items: {
   kind: string;
   media_type: string;
   title: string;
+  visit_count: number;
   child_ages?: { name: string; age: string }[];
 }[] = Array.from({ length: 12 }, (_, i) => ({
   id: i + 1,
   kind: "media",
   media_type: "photo",
   title: "Memory " + i,
+  visit_count: 0,
 }));
 const childAges = [{ name: "小禾", age: "出生当天" }, { name: "小满", age: "2 个月" }];
 function response() {
@@ -65,7 +67,8 @@ function button(text: string) {
     buttons.find((b) => b.textContent?.includes(text)))!;
 }
 beforeEach(() => {
-  vi.mocked(post).mockResolvedValue({ visit_count: 12 });
+  for (const item of items) item.visit_count = 0;
+  vi.mocked(post).mockResolvedValue({ visit_count: 1 });
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false }));
   vi.stubGlobal("IntersectionObserver", class {
     target?: Element;
@@ -93,12 +96,10 @@ it("keeps the share title when changing language and restores page metadata on e
   await mount();
   await vi.waitFor(() => expect(document.title).toBe("Family"));
   expect(meta.content).toBe("Family");
-  expect(host.querySelector(".share-visit-count")?.textContent).toBe("浏览 12 次");
   setLocale("en");
   await nextTick();
   expect(document.title).toBe("Family");
   expect(meta.content).toBe("Family");
-  expect(host.querySelector(".share-visit-count")?.textContent).toBe("Views: 12");
   app?.unmount();
   app = undefined;
   expect(document.title).toBe("Site title");
@@ -242,12 +243,6 @@ it("displays an unavailable share without private navigation or sign-in", async 
   expect(vi.mocked(api)).toHaveBeenCalledTimes(2);
   expect(host.textContent).not.toContain("上传");
   expect(post).not.toHaveBeenCalled();
-});
-it("keeps the timeline readable if recording a visit fails", async () => {
-  vi.mocked(post).mockRejectedValueOnce(new Error("加载失败"));
-  await mount();
-  await vi.waitFor(() => expect(host.querySelectorAll(".shared-card")).toHaveLength(9));
-  expect(host.querySelector(".share-visit-count")).toBeNull();
 });
 it("clears content once the link expires while the page remains open", async () => {
   const data = response();
@@ -455,6 +450,34 @@ it.each(["photo", "video", "live_photo"])("opens a shared %s fullscreen immediat
   expect(host.querySelectorAll(".shared-card")).toHaveLength(1);
 });
 
+it("counts each opened file and updates its card without counting a retry", async () => {
+  const base = "/public/shares/virtual";
+  const data = response();
+  data.media_counts = { "2024-01-01": 0, "2024-01-02": 2 };
+  data.days = [{ day: "2024-01-02", total: 2, items: [
+    { ...items[0], visit_count: 2 }, { ...items[1], visit_count: 4 },
+  ] }];
+  vi.mocked(api).mockImplementation(async (path) =>
+    path.includes("/url?") ? { url: null, status: "pending" } : data);
+  vi.mocked(post).mockResolvedValueOnce({ ok: true })
+    .mockResolvedValueOnce({ visit_count: 3 }).mockResolvedValueOnce({ visit_count: 5 });
+
+  await mount();
+  const counts = () => [...host.querySelectorAll(".shared-media-visit-count")].map(el => el.textContent);
+  await vi.waitFor(() => expect(counts()).toEqual(["浏览 2 次", "浏览 4 次"]));
+  expect(post).toHaveBeenCalledExactlyOnceWith(base + "/visits");
+  button("Memory 0").click();
+  await vi.waitFor(() => expect(counts()).toEqual(["浏览 3 次", "浏览 4 次"]));
+  expect(post).toHaveBeenLastCalledWith(base + "/media/1/visits", {}, { invalidateLists: false });
+  await vi.waitFor(() => expect(document.querySelector(".shared-status button")).not.toBeNull());
+  document.querySelector<HTMLButtonElement>(".shared-status button")!.click();
+  expect(post).toHaveBeenCalledTimes(2);
+
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+  await vi.waitFor(() => expect(counts()).toEqual(["浏览 3 次", "浏览 5 次"]));
+  expect(post).toHaveBeenLastCalledWith(base + "/media/2/visits", {}, { invalidateLists: false });
+});
+
 it("shows exact selection without implying a date range or month grouping, and keeps pagination", async () => {
   const data = { ...response(), share: { ...response().share, scope: "selection", selected_count: 12 } };
   data.days = [data.days[0]];
@@ -509,7 +532,7 @@ it("opens a full-screen diary with its archive date and keeps the timeline posit
 
 it("continues fullscreen browsing past the day fold and into the next day", async () => {
   const base = "/public/shares/virtual";
-  const previousDay = { id: 17, kind: "media", media_type: "photo", title: "Previous day" };
+  const previousDay = { id: 17, kind: "media", media_type: "photo", title: "Previous day", visit_count: 0 };
   const data = {
     ...response(), total: 10, media_counts: { "2024-01-02": 9, "2024-01-01": 1 },
     days: [

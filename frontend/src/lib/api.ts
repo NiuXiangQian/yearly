@@ -11,16 +11,15 @@ export function sitePath(path: string) {
 export function setCSRF(value: string) {
   csrf = value;
 }
+type ApiOptions = RequestInit & { invalidateLists?: boolean };
 export async function api<T = any>(
   path: string,
-  options: RequestInit = {},
+  { invalidateLists = true, ...options }: ApiOptions = {},
 ): Promise<T> {
   const method = options.method || "GET";
   const scope = cacheScope(path);
-  const cacheable = method === "GET" && scope && options.cache !== "reload" && options.cache !== "no-store" && (
-    /^\/(timeline|media|events|children|folders|stats|uploaders)(?:[/?]|$)/.test(path) && !path.includes("/url?") ||
-    /^\/public\/shares\/[^/?]+(?:[?]|$|\/(days|folders)\/)/.test(path)
-  );
+  const cacheable = method === "GET" && scope && options.cache !== "reload" && options.cache !== "no-store" &&
+    /^\/(timeline|media|events|children|folders|stats|uploaders)(?:[/?]|$)/.test(path) && !path.includes("/url?");
   const revision = cacheRevision();
   if (cacheable) {
     const cached = await readCachedJSON(scope, path);
@@ -32,7 +31,7 @@ export async function api<T = any>(
   const response = await apiResponse(path, options, scope);
   const value = await response.json();
   if ((path === "/auth/me" || path === "/auth/login") && value.id) setCacheAccount(value.id, value.role);
-  if (method !== "GET") invalidateCachedLists();
+  if (method !== "GET" && invalidateLists) invalidateCachedLists();
   if (path === "/auth/logout") {
     if (scope) await clearCachedScope(scope);
     setCacheAccount(null);
@@ -134,8 +133,8 @@ export async function searchMemories(body: Record<string, unknown>, signal: Abor
   }
 }
 
-export const post = <T = any>(path: string, body: any = {}) =>
-  api<T>(path, { method: "POST", body: JSON.stringify(body) });
+export const post = <T = any>(path: string, body: any = {}, options: ApiOptions = {}) =>
+  api<T>(path, { ...options, method: "POST", body: JSON.stringify(body) });
 export const put = <T = any>(path: string, body: any) =>
   api<T>(path, { method: "PUT", body: JSON.stringify(body) });
 export const del = (path: string) => api(path, { method: "DELETE" });

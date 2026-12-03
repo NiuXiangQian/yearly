@@ -463,6 +463,12 @@ class ShareVisit(Base):
     visit_count: Mapped[int] = mapped_column(ID, default=1, server_default="1")
 
 
+class MediaShareVisit(Base):
+    __tablename__ = "media_share_visit"
+    media_id: Mapped[int] = mapped_column(ForeignKey("media.id", ondelete="CASCADE"), primary_key=True)
+    visit_count: Mapped[int] = mapped_column(ID, default=1, server_default="1")
+
+
 class MediaCuration(Base, Timestamp):
     __tablename__ = "media_curation"
     media_id: Mapped[int] = mapped_column(ForeignKey("media.id", ondelete="CASCADE"), primary_key=True)

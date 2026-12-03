@@ -22,6 +22,7 @@ from .db import get_db, now
 from .models import (
     TimelineShare,
     ShareVisit,
+    MediaShareVisit,
     Media,
     TimelineFolder,
     Event,
@@ -482,9 +483,6 @@ def record_visit(
         .on_duplicate_key_update(visit_count=ShareVisit.visit_count + 1)
     )
     db.commit()
-    visit_count = db.scalar(
-        select(func.coalesce(func.sum(ShareVisit.visit_count), 0)).where(ShareVisit.share_id == share.id)
-    )
     response.set_cookie(
         "yearly_share_client", client,
         max_age=365 * 24 * 3600,
@@ -494,7 +492,7 @@ def record_visit(
         samesite="lax",
     )
     response.headers["Cache-Control"] = "no-store"
-    return {"visit_count": int(visit_count)}
+    return {"ok": True}
 
 
 class DaySharing(BaseModel):
@@ -650,6 +648,7 @@ def public_media(media, child_ages=None):
         "id": media.id,
         "title": media.title,
         "media_type": media.media_type,
+        "visit_count": media.visit_count,
     }
     if media.media_type == "video" and (media.duration_ms or 0) > 0:
         item["duration_ms"] = media.duration_ms
@@ -683,9 +682,12 @@ def entries(db, share, day, offset=0, limit=8, order="desc"):
     media_map = {
         m.id: m
         for m in db.execute(
-            select(Media.id, Media.title, Media.media_type, Media.duration_ms).where(
-                Media.id.in_(media_ids)
+            select(
+                Media.id, Media.title, Media.media_type, Media.duration_ms,
+                func.coalesce(MediaShareVisit.visit_count, 0).label("visit_count"),
             )
+            .outerjoin(MediaShareVisit, MediaShareVisit.media_id == Media.id)
+            .where(Media.id.in_(media_ids))
         )
     }
     child_ages = public_child_ages(db, media_ids)
@@ -774,6 +776,21 @@ def read_day(
     db=Depends(get_db),
 ):
     return entries(db, share, day, offset, 40, order=order)
+
+
+@router.post("/public/shares/{token}/media/{mid}/visits")
+def record_media_visit(mid: int, share=Depends(public_share), db=Depends(get_db)):
+    media, _ = shared_queries(share)
+    if db.scalar(media.with_only_columns(Media.id).where(Media.id == mid)) is None:
+        raise HTTPException(404, "影像不存在")
+    db.execute(
+        insert(MediaShareVisit)
+        .values(media_id=mid, visit_count=1)
+        .on_duplicate_key_update(visit_count=MediaShareVisit.visit_count + 1)
+    )
+    visit_count = db.get(MediaShareVisit, mid).visit_count
+    db.commit()
+    return {"visit_count": visit_count}
 
 
 @router.get("/public/shares/{token}/media/{mid}/url")
