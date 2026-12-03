@@ -34,6 +34,7 @@ from .models import (
 )
 from .security import editor, admin
 from .services import timeline_time, filter_children
+from .share_card import generate_card_copy
 from .share_cover import batch_cover_profiles, group_cover, public_avatar_visibility
 from .visibility import sharing_visibility
 from .storage import get_storage, preview_resource
@@ -50,6 +51,7 @@ class ShareCreate(BaseModel):
     batch_name: str | None = Field(default=None, min_length=1, max_length=255)
     hours: int = Field(default=24, ge=1, le=168)
     profile_ids: list[Annotated[int, Field(gt=0, strict=True)]] = Field(default_factory=list)
+    generate_card_copy: bool = False
 
     @model_validator(mode="after")
     def validate_scope(self):
@@ -79,12 +81,26 @@ def share_cover_profiles(db, share, limit=None):
     return profiles[:limit]
 
 
-def share_info(db, share):
+def visible_card_copy(db, share):
+    copy = share.card_copy
+    if copy is None:
+        return None
+    media, events = shared_queries(share)
+    for ids, query, column in (
+        (copy["media_ids"], media, Media.id), (copy["event_ids"], events, Event.id),
+    ):
+        if ids and set(db.scalars(query.with_only_columns(column).where(column.in_(ids)))) != set(ids):
+            return None
+    return copy
+
+
+def share_info(db, share, *, report_card_copy=False):
     profiles = share.profiles
     profile = profiles[0] if len(profiles) == 1 else None
     is_selection = share.media_ids is not None
     is_batch = share.batch_name is not None
-    title = share.title
+    copy = visible_card_copy(db, share)
+    title = share.title or (copy["title"] if copy else "")
     if not title and profiles:
         names = "、".join(p.nickname or p.name for p in profiles[:2])
         if len(profiles) > 2:
@@ -99,7 +115,7 @@ def share_info(db, share):
         "挑了些喜欢的瞬间，想和你分享。"
         if is_selection else "一起看看这批珍藏的回忆。" if is_batch else "一起翻翻这些日子里的回忆。"
     )
-    return {
+    info = {
         "id": share.id,
         "scope": "batch" if is_batch else "selection" if is_selection else "date_range",
         "selected_count": len(share.media_ids) if is_selection else None,
@@ -108,13 +124,16 @@ def share_info(db, share):
         "profile_name": (profile.nickname or profile.name) if profile else None,
         "has_avatar": bool(share_cover_profiles(db, share, limit=1)),
         "card_title": title or "我们的家庭相册",
-        "card_description": description,
+        "card_description": copy["description"] if copy else description,
         "start_date": share.start_date,
         "end_date": share.end_date,
         "expires_at": share.expires_at.isoformat() + "Z",
         "revoked": share.revoked,
         "expired": share.expires_at <= now(),
     }
+    if report_card_copy:
+        info["card_copy_generated"] = copy is not None
+    return info
 
 
 def share_token(share):
@@ -185,8 +204,12 @@ def save_share(data, response, db, user, owner_scope_id):
         # Selection and batch shares use a single virtual page.
         start_date=data.start_date or today,
         end_date=data.end_date or today,
-        expires_at=now() + timedelta(hours=data.hours),
     )
+    config = settings()
+    if data.generate_card_copy and config.ai_search_enabled and config.openai_api_key:
+        media, events = shared_queries(share)
+        share.card_copy = generate_card_copy(db, share, media, events)
+    share.expires_at = now() + timedelta(hours=data.hours)
     db.add(share)
     db.flush()
     db.refresh(share)
@@ -195,7 +218,8 @@ def save_share(data, response, db, user, owner_scope_id):
     db.commit()
     response.headers["Cache-Control"] = "no-store"
     return {
-        **share_info(db, share), "batch_name": share.batch_name, "token": token, "link_available": True,
+        **share_info(db, share, report_card_copy=data.generate_card_copy),
+        "batch_name": share.batch_name, "token": token, "link_available": True,
         "can_copy": True, "visit_count": 0, "visitor_count": 0,
     }
 
@@ -244,6 +268,7 @@ def read_share_link(sid: int, response: Response, db=Depends(get_db), user=Depen
 
 class ShareCopy(BaseModel):
     hours: int = Field(default=24, ge=1, le=168)
+    generate_card_copy: bool = False
 
 
 @router.post("/shares/{sid}/copy")
@@ -255,7 +280,9 @@ def copy_share(sid: int, data: ShareCopy, response: Response, db=Depends(get_db)
         scope = {"media_ids": share.media_ids}
     else:
         scope = {"start_date": share.start_date, "end_date": share.end_date}
-    return save_share(ShareCreate(title=share.title, profile_ids=share.profile_ids, hours=data.hours, **scope), response, db, user, share.owner_scope_id)
+    request = ShareCreate(title=share.title, profile_ids=share.profile_ids, hours=data.hours,
+                          generate_card_copy=data.generate_card_copy, **scope)
+    return save_share(request, response, db, user, share.owner_scope_id)
 
 
 @router.delete("/shares/{sid}")

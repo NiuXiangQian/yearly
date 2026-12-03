@@ -42,6 +42,7 @@ struct NativeSharingView: View {
     @NativeDismiss private var dismiss
     @State private var path: [Route] = []
     @State private var title = ""
+    @State private var generateCardCopy = false
     @State private var duration = NativeShareDuration()
     @State private var profiles: [UploadProfile] = []
     @State private var profileIDs: Set<Int> = []
@@ -120,6 +121,8 @@ struct NativeSharingView: View {
                                 TextField("", text: $title, prompt: NativeTheme.inputPrompt("为这次分享取个名字"))
                                     .submitLabel(.done)
                             }
+                            Divider()
+                            NativeShareCardCopyField(enabled: $generateCardCopy)
                         }
                         .padding(16)
                         .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
@@ -152,9 +155,13 @@ struct NativeSharingView: View {
                         confirming = true
                     } label: {
                         HStack {
-                            if creating { ProgressView().tint(NativeTheme.onAccent) }
-                            else { Image(systemName: "link").accessibilityHidden(true) }
-                            Text(creating ? "正在创建…" : "创建链接")
+                            if creating {
+                                ProgressView().tint(NativeTheme.onAccent)
+                                Text(generateCardCopy ? "正在准备分享卡片…" : "正在创建…")
+                            } else {
+                                Image(systemName: "link").accessibilityHidden(true)
+                                Text("创建链接")
+                            }
                         }
                         .frame(maxWidth: .infinity)
                     }
@@ -402,7 +409,8 @@ struct NativeSharingView: View {
         creationError = ""
         defer { creating = false }
         await store.create(title: submittedTitle, start: resolvedStart ?? start, end: end, hours: submittedDuration.hours,
-                           mediaIDs: selectedItems?.map(\.id), batchName: batch?.name, profileIDs: selectedProfiles.map(\.id))
+                           mediaIDs: selectedItems?.map(\.id), batchName: batch?.name, profileIDs: selectedProfiles.map(\.id),
+                           generateCardCopy: generateCardCopy)
         creationError = store.error
         if let created = store.created, created.id != previousID {
             NativeInputHistory.shared.record(submittedTitle, for: .account(.shareTitle, scope: scope))
@@ -432,6 +440,22 @@ struct NativeSharingView: View {
             latest = bounds.latest.flatMap(NativeDay.date)
             if earliest == nil { dateRangeError = "暂无带日期的可分享回忆，可手动指定日期。" }
         } catch { dateRangeError = friendly(error) }
+    }
+}
+
+private struct NativeShareCardCopyField: View {
+    @Binding var enabled: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle("用 AI 生成卡片文案", isOn: $enabled)
+                .font(.subheadline.weight(.medium))
+                .tint(NativeTheme.accent)
+                .frame(minHeight: 44)
+            Text("将分享内容的标题和已有画面描述发送给 OpenAI。手填标题会保留。")
+                .font(.footnote)
+                .foregroundStyle(NativeTheme.secondaryText)
+        }
     }
 }
 
@@ -511,6 +535,7 @@ private struct NativeShareLinkView: View {
     @State private var revoking = false
     @State private var copying = false
     @State private var duration = NativeShareDuration()
+    @State private var generateCardCopy = false
 
     private var url: URL? {
         guard share.usable else { return nil }
@@ -532,7 +557,12 @@ private struct NativeShareLinkView: View {
                             .accessibilityAddTraits(.isHeader)
                         }
                         Text(share.displayTitle).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                        Text(share.card_description).font(.subheadline)
                         Text(share.scopeDescription).font(.subheadline).foregroundStyle(NativeTheme.secondaryText)
+                        if newlyCreated && share.card_copy_generated == false {
+                            Text("这次未能生成 AI 文案，链接已使用默认文案。")
+                                .font(.footnote).foregroundStyle(NativeTheme.secondaryText)
+                        }
                         if !newlyCreated || !share.usable {
                             Text(share.status).font(.subheadline.weight(.medium))
                         }
@@ -566,6 +596,8 @@ private struct NativeShareLinkView: View {
                     }
                     if share.can_copy == true && (share.link_available != true || !share.usable) {
                         NativeShareDurationField(duration: $duration, scope: store.session.cacheScope)
+                        NativeShareCardCopyField(enabled: $generateCardCopy)
+                            .disabled(store.busy)
                         Button {
                             copying = true
                         } label: {
@@ -615,7 +647,7 @@ private struct NativeShareLinkView: View {
                     let previousID = store.created?.id
                     let submittedDuration = duration
                     actionError = ""
-                    await store.createCopy(of: share, hours: submittedDuration.hours)
+                    await store.createCopy(of: share, hours: submittedDuration.hours, generateCardCopy: generateCardCopy)
                     actionError = store.error
                     if let created = store.created, created.id != previousID {
                         submittedDuration.rememberCustomHours(scope: scope)

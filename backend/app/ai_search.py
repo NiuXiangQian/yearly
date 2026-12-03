@@ -169,7 +169,7 @@ def openai_client(proxy):
                         limits=httpx.Limits(keepalive_expiry=60))
 
 
-def openai_call(db, endpoint, payload):
+def openai_call(db, endpoint, payload, *, timeout=None):
     """Reserve bounded cost before sending; uncertain failures retain the reservation."""
     require_enabled()
     month = datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y-%m")
@@ -188,9 +188,12 @@ def openai_call(db, endpoint, payload):
             "https://api.openai.com/v1/" + endpoint,
             headers={"Authorization": "Bearer " + settings().openai_api_key},
             json=payload,
+            **({"timeout": timeout} if timeout is not None else {}),
         )
         response.raise_for_status()
         result = response.json()
+        if not isinstance(result, dict):
+            raise ValueError("Invalid OpenAI response")
     except (httpx.HTTPError, ValueError) as exc:
         # Never expose provider bodies, API keys, signed URLs or private captions in logs.
         log.warning("OpenAI request failed: %s", type(exc).__name__)
@@ -207,21 +210,21 @@ def openai_call(db, endpoint, payload):
     return result
 
 
-def chat(db, system, content, schema=None, *, model=None):
+def chat(db, system, content, schema=None, *, model=None, temperature=0, timeout=None):
     model = model or CHAT_MODEL
     payload = dict(model=model, store=False,
                    messages=[{"role": "system", "content": system}, {"role": "user", "content": content}])
     if model == "gpt-6.1-sol":
         payload.update(reasoning_effort="low", max_completion_tokens=3000)
     else:
-        payload.update(temperature=0, max_tokens=2800 if schema in (
+        payload.update(temperature=temperature, max_tokens=2800 if schema in (
             SceneMatches, ActionMatches, ActionCorrections, LiveMotionBatch,
         ) else 1400)
     if schema:
         payload["response_format"] = {"type": "json_schema", "json_schema": {
             "name": schema.__name__, "strict": True, "schema": schema.model_json_schema(),
         }}
-    result = openai_call(db, "chat/completions", payload)
+    result = openai_call(db, "chat/completions", payload, **({"timeout": timeout} if timeout is not None else {}))
     try:
         choice = result["choices"][0]
         if choice["finish_reason"] != "stop" or choice["message"].get("refusal"):

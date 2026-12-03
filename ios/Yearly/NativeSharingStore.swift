@@ -40,6 +40,8 @@ struct NativeShare: Decodable, Identifiable {
     let profile_ids: [Int]
     let has_avatar: Bool?
     let card_title: String?
+    let card_description: String
+    let card_copy_generated: Bool?
     var displayTitle: String { card_title ?? (title.isEmpty ? "我们的家庭时光" : title) }
     var expiration: Date? {
         let formatter = ISO8601DateFormatter()
@@ -76,7 +78,7 @@ struct NativeShare: Decodable, Identifiable {
         }
     }
     func create(title: String, start: Date, end: Date, hours: Int, mediaIDs: [Int]? = nil,
-                batchName: String? = nil, profileIDs: [Int] = []) async {
+                batchName: String? = nil, profileIDs: [Int] = [], generateCardCopy: Bool = false) async {
         guard !busy else { return }
         if let batchName, mediaIDs != nil || batchName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || batchName.unicodeScalars.count > 255 {
             error = "请选择一个已命名的批次。"; return
@@ -93,6 +95,7 @@ struct NativeShare: Decodable, Identifiable {
         defer { busy = false }
         do {
             var payload: [String: Any] = ["title": title, "hours": hours, "profile_ids": profileIDs]
+            if generateCardCopy { payload["generate_card_copy"] = true }
             if let batchName { payload["batch_name"] = batchName }
             else if let mediaIDs { payload["media_ids"] = mediaIDs }
             else { payload["start_date"] = NativeDay.string(start); payload["end_date"] = NativeDay.string(end) }
@@ -127,12 +130,14 @@ struct NativeShare: Decodable, Identifiable {
         return share.link(site: session.site, recoveredToken: data.token)
     }
 
-    func createCopy(of share: NativeShare, hours: Int) async {
+    func createCopy(of share: NativeShare, hours: Int, generateCardCopy: Bool = false) async {
         guard !busy, (1...168).contains(hours) else { return }
         busy = true; error = ""
         defer { busy = false }
         do {
-            let result: NativeShare = try await session.post("/shares/\(share.id)/copy", json: ["hours": hours])
+            var payload: [String: Any] = ["hours": hours]
+            if generateCardCopy { payload["generate_card_copy"] = true }
+            let result: NativeShare = try await session.post("/shares/\(share.id)/copy", json: payload)
             created = result
             shares.insert(result, at: 0)
         } catch { self.error = friendly(error) }

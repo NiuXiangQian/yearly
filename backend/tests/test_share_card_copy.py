@@ -1,0 +1,170 @@
+import json
+from datetime import datetime
+
+import httpx
+import pytest
+
+from app import ai_search
+from app.config import settings
+from app.models import Event, Media, MediaChild, MediaSearchIndex
+from conftest import child
+
+
+@pytest.fixture
+def openai(monkeypatch):
+    monkeypatch.setattr(settings(), "ai_search_enabled", True)
+    monkeypatch.setattr(settings(), "openai_api_key", "test-key")
+    prompts, replies = [], []
+
+    def respond(request):
+        assert str(request.url) == "https://api.openai.com/v1/chat/completions"
+        assert request.extensions["timeout"]["read"] == 10
+        payload = json.loads(request.content)
+        assert payload["store"] is False
+        assert payload["response_format"]["type"] == "json_schema"
+        prompts.append(json.loads(payload["messages"][-1]["content"]))
+        reply = replies.pop(0)
+        if isinstance(reply, httpx.Response):
+            return reply
+        title, description = reply
+        return httpx.Response(200, json={
+            "choices": [{"finish_reason": "stop", "message": {
+                "content": json.dumps({"title": title, "description": description}),
+            }}],
+            "usage": {"prompt_tokens": 200, "completion_tokens": 40},
+        })
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        monkeypatch.setattr(ai_search, "openai_client", lambda _: client)
+        yield prompts, replies
+
+
+def add_media(db, title, *, description=None, owner=1, batch="", allowed=True, profile=None):
+    media = Media(owner_id=owner, media_type="photo", status="active", title=title,
+                  batch_name=batch, link_share_allowed=allowed, remark="私人备注")
+    db.add(media)
+    db.flush()
+    if description:
+        db.add(MediaSearchIndex(media_id=media.id, status="ready", description=description))
+    if profile:
+        db.add(MediaChild(media_id=media.id, child_id=profile))
+    return media.id
+
+
+def create_share(client, **scope):
+    response = client.post("/api/shares", json={"generate_card_copy": True, **scope})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_selected_cards_use_the_current_media_and_persist_for_link_previews(context, openai):
+    prompts, replies = openai
+    with context.db() as db:
+        beach = add_media(db, "周末照片", description="海边沙滩上有一道贝壳排成的小路")
+        woods = add_media(db, "雨后的森林")
+        db.commit()
+    replies.extend([
+        ("海边的小路", "把沙滩上的贝壳和海风分享给你。"),
+        ("雨后的林间", "一起看看雨后林间的片刻。"),
+    ])
+    client = context.client
+    first = create_share(client, media_ids=[beach])
+    second = create_share(client, media_ids=[woods])
+
+    assert first["card_copy_generated"] and second["card_copy_generated"]
+    assert (first["card_title"], second["card_title"]) == ("海边的小路", "雨后的林间")
+    assert prompts[0]["影像样本"] == [{"类型": "photo", "标题": "周末照片", "画面": "海边沙滩上有一道贝壳排成的小路"}]
+    assert prompts[1]["影像样本"] == [{"类型": "photo", "标题": "雨后的森林", "画面": ""}]
+    assert client.get("/api/shares").json()[1]["card_description"] == first["card_description"]
+    client.cookies.clear()
+    link = f"/api/public/shares/{first['token']}"
+    public = client.get(link).json()["share"]
+    assert public["card_description"] == first["card_description"] and "card_copy" not in public
+    page = client.get(link + "/page").text
+    assert '<meta property="og:title" content="海边的小路">' in page
+    assert f'<meta property="og:description" content="{first["card_description"]}">' in page
+    assert len(prompts) == 2
+
+
+def test_batch_copy_keeps_its_original_owner_scope_and_refreshes_the_sample(context, openai):
+    prompts, replies = openai
+    profile = child(context)["id"]
+    batch = "假日野餐"
+    with context.db() as db:
+        mid = add_media(db, "草地上的野餐垫", owner=2, batch=batch, profile=profile)
+        add_media(db, "管理员影像", batch=batch, profile=profile)
+        add_media(db, "其他人物影像", owner=2, batch=batch)
+        add_media(db, "已禁止分享的影像", owner=2, batch=batch, profile=profile, allowed=False)
+        db.commit()
+    client = context.client
+    client.cookies.set("yearly_session", "member")
+    client.headers["X-CSRF-Token"] = "csrf-member"
+    replies.append(("草地午餐", "晒晒我们摆在草地上的野餐垫。"))
+    first = create_share(client, batch_name=batch, title="家庭野餐", profile_ids=[profile])
+    assert first["card_title"] == "家庭野餐"
+    assert [item["标题"] for item in prompts[0]["影像样本"]] == ["草地上的野餐垫"]
+
+    with context.db() as db:
+        db.get(Media, mid).link_share_allowed = False
+        add_media(db, "树荫下的餐桌", owner=2, batch=batch, profile=profile)
+        db.commit()
+    client.cookies.set("yearly_session", "admin")
+    client.headers["X-CSRF-Token"] = "csrf-admin"
+    replies.append(("树荫小聚", "来看看树荫下的小餐桌。"))
+    response = client.post(f"/api/shares/{first['id']}/copy", json={"hours": 12, "generate_card_copy": True})
+    assert response.status_code == 200, response.text
+    copied = response.json()
+    assert copied["card_copy_generated"] and copied["card_title"] == "家庭野餐"
+    assert copied["card_description"] == "来看看树荫下的小餐桌。"
+    assert [item["标题"] for item in prompts[1]["影像样本"]] == ["树荫下的餐桌"]
+    client.cookies.clear()
+    link = f"/api/public/shares/{first['token']}"
+    assert client.get(link).json()["share"]["card_description"] == "一起看看这批珍藏的回忆。"
+    assert first["card_description"] not in client.get(link + "/page").text
+
+
+def test_date_card_uses_only_the_eligible_diary_titles(context, openai):
+    prompts, replies = openai
+    with context.db() as db:
+        db.add_all([
+            Event(title="第一次种花", content="私人详细记录", created_by=1, start_at=datetime(2026, 5, 1)),
+            Event(title="禁止分享的日记", created_by=1, start_at=datetime(2026, 5, 1), share_allowed=False),
+            Event(title="去年冬天", created_by=1, start_at=datetime(2025, 12, 1)),
+        ])
+        db.commit()
+    replies.append(("种花这一天", "一起回看种下小花的那一天。"))
+    client = context.client
+    item = create_share(client, start_date="2026-05-01", end_date="2026-05-02")
+    assert item["card_title"] == "种花这一天"
+    assert prompts[0] == {
+        "分享范围": "2026-05-01 至 2026-05-02 的回忆",
+        "影像样本": [],
+        "日记标题样本": ["第一次种花"],
+    }
+    client.put("/api/timeline/days/2026-05-01/sharing", json={"share_allowed": False})
+    link = f"/api/public/shares/{item['token']}"
+    assert client.get(link).json()["share"]["card_title"] == "我们的家庭相册"
+
+
+def test_opt_out_unavailable_provider_and_empty_scope_keep_normal_sharing(context, openai, monkeypatch):
+    prompts, replies = openai
+    with context.db() as db:
+        mid = add_media(db, "公园")
+        blocked = add_media(db, "不允许分享的照片", allowed=False)
+        db.commit()
+    client = context.client
+    default = client.post("/api/shares", json={"media_ids": [mid]}).json()
+    assert "card_copy_generated" not in default
+    assert client.post("/api/shares", json={"media_ids": [blocked], "generate_card_copy": True}).status_code == 422
+    empty = create_share(client, start_date="2026-01-01", end_date="2026-01-01")
+    assert empty["card_copy_generated"] is False and not prompts
+
+    replies.append(httpx.Response(503))
+    failed = create_share(client, media_ids=[mid])
+    assert failed["card_copy_generated"] is False
+    assert failed["card_description"] == default["card_description"]
+    assert client.get(f"/api/public/shares/{failed['token']}/dates").json()["total"] == 1
+
+    monkeypatch.setattr(settings(), "ai_search_enabled", False)
+    disabled = create_share(client, media_ids=[mid])
+    assert disabled["card_copy_generated"] is False and len(prompts) == 1

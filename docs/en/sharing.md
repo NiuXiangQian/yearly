@@ -45,7 +45,9 @@ Open media fullscreen and use swipes, arrow keys, or the previous and next butto
 
 The link card and the shared page use the same cover. Date-range and selected-media shares show the Yearly logo when no profiles are selected. When several profiles are selected, the cover uses up to nine avatars in profile-list order. Batch covers use the selected people and pets. With **All content**, the cover combines the avatars of people and pets linked to media the recipient can view, one tile per profile. Each profile without an available avatar gets a placeholder in its profile color. When there are no profiles for the cover, it shows the Yearly logo.
 
-The link card uses your custom title. If you leave it blank, Yearly generates a title based on the selected profiles. The card description reflects whether the link shares a date range or selected media.
+On iOS, turn on **Generate card copy with AI** when creating a link or creating a new link from an existing share. OpenAI uses eligible media titles, existing scene descriptions, and diary titles from the current selection to write a title and a short description. If you enter a title, the card uses it. Review the copy on the link screen before sending.
+
+Generation uses the server's existing OpenAI configuration and monthly smart-search budget. Each request sends a fresh text sample from the current sharing scope. The card uses default copy if generation is off, fails, or any sampled content later leaves the sharing scope. The default title uses your custom title or the selected profiles.
 
 ## Preview
 
@@ -81,6 +83,8 @@ Submit multiple profiles as the `profile_ids` array in `POST /api/shares`. An em
 Migration `0029` adds batch settings to the database and portable backups. `GET /api/media-batches` searches and paginates named batches visible to the current account. `GET /api/media-batches/detail?name=…` returns the counts and dates, and `GET /api/media?batch_name=…` lists media in an exact named batch. Administrators can update `hidden`, `note`, or `timeline_date` with `PATCH /api/media-batches/settings?name=…`. A null archive date switches back to the capture date. Media responses expose the inherited `batch_hidden` restriction and retain `share_allowed` as the individual setting.
 
 Migration `0030` adds the batch-level `share_allowed` setting and the batch share scope. Send `batch_name`, `title`, `hours`, and `profile_ids` to `POST /api/shares` to create a share with `scope: batch`. A batch name, a date range, and `media_ids` are mutually exclusive. Batch details expose `shareable_count` for the current account. Media responses expose the batch link policy as `batch_share_allowed`.
+
+Migration `0034_share_card_copy` stores generated copy and its sources. `POST /api/shares` and `POST /api/shares/{id}/copy` accept the optional `generate_card_copy` flag, which defaults to `false`. When requested, `card_copy_generated` indicates whether the creation response uses generated copy. Share history, public pages, and link previews continue to use `card_title` and `card_description`.
 
 The signed-in `GET /api/timeline` accepts an optional `batch_name`. Pass the full name to list individual media the account can view in that batch, including items inside folders. Totals, date indexes, and pagination use the same filters.
 

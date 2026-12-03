@@ -88,7 +88,8 @@ private final class SessionHTTP: URLProtocol {
             body = #"{"url":"https://native.invalid/yearly/api/cached-preview?signature=test","status":"ready"}"#
         case "/yearly/api/shares/42/link": body = #"{"token":"saved_share_token"}"#
         case "/yearly/api/shares/42/copy":
-            body = #"{"id":43,"title":"synthetic share","start_date":"2026-11-08","end_date":"2026-11-09","expires_at":"2099-01-01T12:00:00Z","revoked":false,"expired":false,"token":"copy_share_token","link_available":true,"can_copy":true,"profile_ids":[]}"#
+            Self.lastShareBody = (try? JSONSerialization.jsonObject(with: Self.bodyData(request))) as? [String: Any] ?? [:]
+            body = #"{"id":43,"title":"synthetic share","start_date":"2026-11-08","end_date":"2026-11-09","expires_at":"2099-01-01T12:00:00Z","revoked":false,"expired":false,"token":"copy_share_token","link_available":true,"can_copy":true,"profile_ids":[],"card_description":"默认文案","card_copy_generated":false}"#
         case "/yearly/api/shares", "/yearly/api/shares/42":
             if Self.sharesFail { status = 503; break }
             if request.httpMethod == "DELETE" { Self.shareRevoked = true; break }
@@ -98,12 +99,25 @@ private final class SessionHTTP: URLProtocol {
             }
             let selected = Self.ignoreSelection ? nil : Self.lastShareBody["media_ids"] as? [Int]
             let batchName = Self.ignoreSelection ? nil : Self.lastShareBody["batch_name"] as? String
-            let scope = batchName != nil ? "batch" : selected == nil ? "date_range" : "selection"
-            let batchJSON = batchName.map { String(decoding: try! JSONEncoder().encode($0), as: UTF8.self) } ?? "null"
-            let scopeJSON = ",\"scope\":\"\(scope)\",\"selected_count\":\(selected.map { String(Set($0).count) } ?? "null"),\"batch_name\":\(batchJSON)"
-            let profileIDs = Self.lastShareBody["profile_ids"] as? [Int] ?? []
-            let record = "{\"id\":42,\"title\":\"synthetic share\",\"start_date\":\"2026-11-08\",\"end_date\":\"2026-11-09\",\"expires_at\":\"2099-01-01T12:00:00.123456Z\",\"revoked\":\(Self.shareRevoked),\"expired\":false,\"profile_ids\":\(profileIDs)"
-            body = request.httpMethod == "POST" ? record + scopeJSON + ",\"token\":\"synthetic_share_token\"}" : "[" + record + "}]"
+            var record: [String: Any] = [
+                "id": 42, "title": "synthetic share", "start_date": "2026-11-08", "end_date": "2026-11-09",
+                "expires_at": "2099-01-01T12:00:00.123456Z", "revoked": Self.shareRevoked, "expired": false,
+                "profile_ids": Self.lastShareBody["profile_ids"] as? [Int] ?? [], "card_description": "默认文案"
+            ]
+            var response: Any = [record]
+            if request.httpMethod == "POST" {
+                record["scope"] = batchName != nil ? "batch" : selected == nil ? "date_range" : "selection"
+                record["selected_count"] = selected.map { Set($0).count }
+                record["batch_name"] = batchName
+                record["token"] = "synthetic_share_token"
+                if Self.lastShareBody["generate_card_copy"] as? Bool == true {
+                    record["card_title"] = "海边时光"
+                    record["card_description"] = "一起看看海边的贝壳。"
+                    record["card_copy_generated"] = true
+                }
+                response = record
+            }
+            body = String(decoding: try! JSONSerialization.data(withJSONObject: response), as: UTF8.self)
         case "/yearly/api/timeline":
             if Self.timelineFails { status = 503; body = "{}"; break }
             let params = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
@@ -577,6 +591,7 @@ private final class SessionHTTP: URLProtocol {
         precondition(SessionHTTP.requests.count == beforeInvalid)
         await sharing.create(title: "Family", start: startDate, end: endDate, hours: 24)
         precondition(sharing.created?.link(site: site)?.absoluteString == "https://native.invalid/yearly/share/synthetic_share_token")
+        precondition(SessionHTTP.lastShareBody["generate_card_copy"] == nil && sharing.created?.card_copy_generated == nil)
         let createShare = SessionHTTP.requests.last!
         precondition(createShare.httpMethod == "POST" && createShare.value(forHTTPHeaderField: "X-CSRF-Token") == "test-csrf")
         precondition(createShare.value(forHTTPHeaderField: "Origin") == "https://native.invalid")
@@ -591,8 +606,11 @@ private final class SessionHTTP: URLProtocol {
         let beforeEmpty = SessionHTTP.requests.count
         await selection.create(title: "Empty", start: startDate, end: endDate, hours: 24, mediaIDs: [])
         precondition(SessionHTTP.requests.count == beforeEmpty && selection.created == nil)
-        await selection.create(title: "Selected", start: endDate, end: startDate, hours: 24, mediaIDs: [7, 8], profileIDs: [1, 3])
+        await selection.create(title: "", start: endDate, end: startDate, hours: 24, mediaIDs: [7, 8], profileIDs: [1, 3],
+                               generateCardCopy: true)
         precondition(selection.created?.scope == "selection" && selection.created?.selected_count == 2)
+        precondition(SessionHTTP.lastShareBody["generate_card_copy"] as? Bool == true && selection.created?.card_copy_generated == true)
+        precondition(selection.created?.displayTitle == "海边时光" && selection.created?.card_description == "一起看看海边的贝壳。")
         precondition(SessionHTTP.lastShareBody["media_ids"] as? [Int] == [7, 8])
         precondition(SessionHTTP.lastShareBody["profile_ids"] as? [Int] == [1, 3])
         precondition(SessionHTTP.lastShareBody["start_date"] == nil && SessionHTTP.lastShareBody["end_date"] == nil)
@@ -610,14 +628,15 @@ private final class SessionHTTP: URLProtocol {
         await incompatible.create(title: "Must keep batch scope", start: startDate, end: endDate, hours: 24, batchName: "野餐")
         precondition(incompatible.created == nil && !incompatible.error.isEmpty && SessionHTTP.shareRevoked)
         SessionHTTP.ignoreSelection = false
-        let unsafe = try JSONDecoder().decode(NativeShare.self, from: Data(#"{"id":1,"title":"","start_date":"2026-11-08","end_date":"2026-11-09","expires_at":"2099-01-01T00:00:00Z","expired":false,"revoked":false,"token":"../../outside?secret","profile_ids":[]}"#.utf8))
+        let unsafe = try JSONDecoder().decode(NativeShare.self, from: Data(#"{"id":1,"title":"","start_date":"2026-11-08","end_date":"2026-11-09","expires_at":"2099-01-01T00:00:00Z","expired":false,"revoked":false,"token":"../../outside?secret","profile_ids":[],"card_description":"默认文案"}"#.utf8))
         precondition(unsafe.link(site: site) == nil)
-        let savedShare = try JSONDecoder().decode(NativeShare.self, from: Data(#"{"id":42,"title":"","start_date":"2026-11-08","end_date":"2026-11-09","expires_at":"2099-01-01T00:00:00Z","expired":false,"revoked":false,"link_available":true,"profile_ids":[]}"#.utf8))
+        let savedShare = try JSONDecoder().decode(NativeShare.self, from: Data(#"{"id":42,"title":"","start_date":"2026-11-08","end_date":"2026-11-09","expires_at":"2099-01-01T00:00:00Z","expired":false,"revoked":false,"link_available":true,"profile_ids":[],"card_description":"默认文案"}"#.utf8))
         let savedURL = try await sharing.link(for: savedShare)
         precondition(savedURL?.absoluteString == "https://native.invalid/yearly/share/saved_share_token")
-        await sharing.createCopy(of: savedShare, hours: 18)
+        await sharing.createCopy(of: savedShare, hours: 18, generateCardCopy: true)
         precondition(sharing.created?.link(site: site)?.absoluteString == "https://native.invalid/yearly/share/copy_share_token")
-        let expiredLink = try JSONDecoder().decode(NativeShare.self, from: Data(#"{"id":1,"title":"","start_date":"2026-11-08","end_date":"2026-11-09","expires_at":"2020-01-01T00:00:00Z","expired":false,"revoked":false,"token":"synthetic_expired","profile_ids":[]}"#.utf8))
+        precondition(SessionHTTP.lastShareBody["generate_card_copy"] as? Bool == true && sharing.created?.card_copy_generated == false)
+        let expiredLink = try JSONDecoder().decode(NativeShare.self, from: Data(#"{"id":1,"title":"","start_date":"2026-11-08","end_date":"2026-11-09","expires_at":"2020-01-01T00:00:00Z","expired":false,"revoked":false,"token":"synthetic_expired","profile_ids":[],"card_description":"默认文案"}"#.utf8))
         precondition(expiredLink.link(site: site) == nil && !expiredLink.usable)
         let own = try JSONDecoder().decode(NativeTimelineItem.self, from: Data(#"{"id":9,"owner_id":1,"can_edit":true}"#.utf8))
         let locked = try JSONDecoder().decode(NativeTimelineItem.self, from: Data(#"{"id":10,"owner_id":2,"can_edit":false}"#.utf8))

@@ -432,6 +432,7 @@ class TimelineShare(Base):
     batch_name: Mapped[str | None] = mapped_column(String(255))
     created_by: Mapped[int] = mapped_column(ForeignKey("sys_user.id"), index=True)
     title: Mapped[str] = mapped_column(String(120))
+    card_copy: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     start_date: Mapped[date] = mapped_column(Date)
     end_date: Mapped[date] = mapped_column(Date)
     expires_at: Mapped[datetime] = mapped_column(DT)

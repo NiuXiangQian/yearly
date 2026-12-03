@@ -47,7 +47,9 @@
 
 分享链接卡片和分享页使用同一张封面。按日期或指定影像分享时，未选人物显示 Yearly 标志，选了多人则按人物列表顺序最多取 9 张可用头像。批次分享勾选档案时，封面使用所选人物和宠物的头像。选「全部内容」时，封面合成接收者可查看的影像所关联的人物和宠物头像，每个档案显示一次。没有可用头像的档案显示档案颜色的占位图，没有可用于封面的档案时显示 Yearly 标志。
 
-链接卡片使用你填写的分享标题。留空时会按所选档案生成标题，例如“小禾的成长相册”。卡片说明会区分日期范围和指定影像。
+在 iOS 创建链接或按原范围创建新链接时，可以打开「用 AI 生成卡片文案」。OpenAI 根据本次范围内允许分享的影像标题、已有画面描述和日记标题，生成卡片标题和一句说明。填写了标题时，卡片会使用填写的标题。创建后可以在链接页查看文案再发送。
+
+这项功能沿用服务端的 OpenAI 配置和智能搜索月度预算。生成只提交上述文字，每次创建都会按当时的分享范围重新取样。未开启、生成失败，或生成时参考的内容后来移出分享范围时，卡片会用默认文案。默认标题优先使用填写的标题，其次参考所选档案。
 
 ## 界面预览
 
@@ -83,6 +85,8 @@ Alembic `0008` 为文件、文件夹和日记增加 `share_allowed`，并用 `ti
 批次设置由迁移 `0029` 建表并纳入便携备份。`GET /api/media-batches` 搜索并分页列出当前账号可见的命名批次，`GET /api/media-batches/detail?name=…` 查看统计，`GET /api/media?batch_name=…` 精确列出批次内影像。管理员通过 `PATCH /api/media-batches/settings?name=…` 修改 `hidden`、`note` 或 `timeline_date`。提交空日期值会改按拍摄日期归档。影像响应的 `batch_hidden` 表示继承到的批次限制，`share_allowed` 仍为影像自身的设置。
 
 迁移 `0030` 增加批次的 `share_allowed` 字段和批次分享范围。`POST /api/shares` 可提交 `batch_name`、`title`、`hours`、`profile_ids`。批次名称、日期范围和 `media_ids` 三种范围互斥，返回的 `scope` 为 `batch`。批次详情的 `shareable_count` 按当前账号的权限计数。影像响应的 `batch_share_allowed` 表示批次的链接分享开关。
+
+迁移 `0034_share_card_copy` 保存生成的文案和来源。`POST /api/shares` 和 `POST /api/shares/{id}/copy` 接受可选的 `generate_card_copy`（默认 `false`）。开启时创建结果以 `card_copy_generated` 表示是否采用了生成文案。分享记录、公开页面和链接预览继续读取 `card_title` 与 `card_description`。
 
 登录后的 `GET /api/timeline` 也接受可选的 `batch_name`。传入完整批次名称时，按原有可见权限逐项返回该批次影像，包含文件夹中的匹配项。总数、日期索引和分页都使用同一筛选范围。
 
