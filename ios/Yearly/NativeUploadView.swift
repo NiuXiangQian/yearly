@@ -74,7 +74,7 @@ struct NativeUploadView: View {
         items.filter { $0.isTerminal && ($0.phase != .skipped || $0.hasVisibleDuplicateRecord) }
     }
     private var preparing: [UploadItem] {
-        selections.filter { $0.phase == .preparing } + selections.filter { $0.phase == .selected }
+        selections.filter { $0.phase == .preparing } + selections.filter { $0.phase.isPendingPreparation }
     }
     private var readyItems: [UploadItem] { selections.reversed().filter { $0.phase == .ready } }
     private var activeTransfers: [UploadItem] {
@@ -94,11 +94,6 @@ struct NativeUploadView: View {
     }
     private var canAdd: Bool { account != nil && !openingPicker && addingCount == 0 }
     private var canUpload: Bool { account != nil && addingCount == 0 && !ready.isEmpty && batchNameError == nil }
-    private var preparation: UploadQueue.Preparation? {
-        guard let sample = queue.preparation,
-              preparing.contains(where: { $0.id == sample.itemID && $0.phase == .preparing }) else { return nil }
-        return sample
-    }
     private var batchResult: (title: String, detail: String, ids: [Int], success: Bool)? {
         let group = items.filter { queue.uploadGroup.contains($0.id) }
         guard !group.isEmpty, group.allSatisfy({ $0.isTerminal || $0.phase == .failed }) else { return nil }
@@ -133,12 +128,18 @@ struct NativeUploadView: View {
         let preparingItems = preparing
         let ready = readyItems
         if !preparingItems.isEmpty {
+            let samples = preparingItems.filter { $0.phase == .preparing }.compactMap { queue.preparations[$0.id] }
             let readyBytes = ready.reduce(Int64(0)) { $0 + $1.size }
             let knownSizes = preparingItems.compactMap(\.sourceByteCount)
             let total = knownSizes.count == preparingItems.count ? readyBytes + knownSizes.reduce(0, +) : nil
-            let progress = ByteProgress(processed: readyBytes + (preparation?.bytesRead ?? 0), total: total)
+            let progress = ByteProgress(processed: samples.reduce(readyBytes) { $0 + $1.bytesRead }, total: total)
             let count = "\(ready.count) / \(ready.count + preparingItems.count) 项就绪"
             let read = "已读取 \(progressLabel(progress))"
+            let cloudDownloads = samples.compactMap(\.iCloudFraction)
+            let iCloud = cloudDownloads.count > 1 ? "\(cloudDownloads.count) 项从 iCloud 下载" : cloudDownloads.first.map {
+                "iCloud 下载 \($0.formatted(.percent.precision(.fractionLength(0))))"
+            }
+            let summary = iCloud.map { "\(read) · \($0)" } ?? read
             Section {
                 Button {
                     withAnimation(reduceMotion ? nil : NativeMotion.spring) { showingPreparationTasks.toggle() }
@@ -150,8 +151,10 @@ struct NativeUploadView: View {
                             if let fraction = progress.fraction { ProgressView(value: fraction) }
                             else { ProgressView() }
                             Group {
-                                if !preparingItems.isEmpty && progress.fraction == 1 { Text("原件已读取，正在校验") }
-                                else if progress.total != nil, let sample = preparation {
+                                if iCloud != nil { Text(summary) }
+                                else if progress.fraction == 1 { Text("原件已读取，正在校验") }
+                                else if progress.total != nil, samples.count == 1, let sample = samples.first,
+                                        !preparingItems.contains(where: { $0.phase == .waitingForICloud }) {
                                     TimelineView(.periodic(from: .now, by: 1)) { context in
                                         if context.date.timeIntervalSince(sample.sampledAt) < 5,
                                            let seconds = progress.remainingTime(bytesPerSecond: sample.bytesPerSecond) {
@@ -172,7 +175,7 @@ struct NativeUploadView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("准备原件")
-                .accessibilityValue("\(count)，\(read)，\(showingPreparationTasks ? "已展开" : "已收起")")
+                .accessibilityValue("\(count)，\(summary)，\(showingPreparationTasks ? "已展开" : "已收起")")
                 .accessibilityHint(showingPreparationTasks ? "收起准备任务列表" : "展开准备任务列表")
                 .accessibilityIdentifier("upload-preparation-tasks")
                 if showingPreparationTasks {
@@ -568,8 +571,7 @@ struct NativeUploadView: View {
 
     private func taskProgress(_ item: UploadItem) -> ByteProgress? {
         if item.phase == .preparing {
-            let sample = queue.preparation
-            let bytesRead = sample?.itemID == item.id ? sample?.bytesRead ?? 0 : 0
+            let bytesRead = queue.preparations[item.id]?.bytesRead ?? 0
             return ByteProgress(processed: bytesRead, total: item.sourceByteCount)
         }
         guard item.confirmed, !item.duplicate, item.phase != .cancelled, item.size > 0 else { return nil }
@@ -579,12 +581,13 @@ struct NativeUploadView: View {
     private func taskRow(_ item: UploadItem) -> some View {
         let size = item.resources.isEmpty ? item.sourceByteCount : item.size
         let progress = taskProgress(item)
+        let iCloudFraction = item.phase == .preparing ? queue.preparations[item.id]?.iCloudFraction : nil
         let isActive = item.phase == .preparing || item.phase == .uploading
         let isExcluded = item.phase == .ready && excluded.contains(item.id)
         let status: String
         switch item.phase {
         case .selected: status = "等待准备"
-        case .preparing: status = "准备中"
+        case .preparing: status = iCloudFraction == nil ? "准备中" : "iCloud 下载"
         case .ready: status = isExcluded ? "未选入本批" : "待上传"
         case .queued: status = item.retry == nil ? "排队上传" : "等待自动重试"
         case .uploading: status = queue.uploadStatus(for: item)
@@ -593,7 +596,7 @@ struct NativeUploadView: View {
         }
         let statusColor = item.phase == .failed ? NativeTheme.inputError : isActive ? NativeTheme.accent : NativeTheme.secondaryText
         let detail = isActive
-            ? progress?.fraction?.formatted(.percent.precision(.fractionLength(0)))
+            ? (iCloudFraction ?? progress?.fraction)?.formatted(.percent.precision(.fractionLength(0)))
             : size.map(bytesLabel)
         let expanded = expandedTaskID == item.id
         return VStack(alignment: .leading, spacing: 0) {
@@ -624,7 +627,7 @@ struct NativeUploadView: View {
                                     .lineLimit(2)
                             }
                             if let progress, isActive || expanded {
-                                ProgressView(value: progress.fraction)
+                                ProgressView(value: iCloudFraction ?? progress.fraction)
                                     .progressViewStyle(.linear)
                                     .accessibilityHidden(true)
                             }

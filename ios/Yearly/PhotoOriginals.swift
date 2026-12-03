@@ -8,26 +8,27 @@ private final class PhotoResourceWriter: @unchecked Sendable {
     private let lock = NSLock()
     private let manager = PHAssetResourceManager.default()
     private let file: FileHandle
-    private let limit: Int64
+    private let store: UploadStore
     private var count: Int64 = 0
     private var lastReport = Date.distantPast
     private var requestID: PHAssetResourceDataRequestID?
     private var continuation: CheckedContinuation<Int64, Error>?
     private var result: Result<Int64, Error>?
 
-    init(url: URL, limit: Int64) throws {
-        self.limit = limit
+    init(url: URL, store: UploadStore) throws {
+        self.store = store
+        try store.beginOriginalWrite()
         guard FileManager.default.createFile(atPath: url.path, contents: nil) else { throw UploadFailure(message: "无法创建原件缓存。") }
         file = try FileHandle(forWritingTo: url)
     }
-    func start(_ resource: PHAssetResource, progress: @escaping @Sendable (Int64, Double?) -> Void,
+    func start(_ resource: PHAssetResource, allowICloud: Bool, progress: @escaping @Sendable (Int64, Double?) -> Void,
                continuation: CheckedContinuation<Int64, Error>) {
         lock.lock()
         if let result { lock.unlock(); continuation.resume(with: result); return }
         self.continuation = continuation
         lock.unlock()
         let options = PHAssetResourceRequestOptions()
-        options.isNetworkAccessAllowed = true
+        options.isNetworkAccessAllowed = allowICloud
         options.progressHandler = { [weak self] fraction in
             guard let self else { return }
             lock.lock()
@@ -38,10 +39,7 @@ private final class PhotoResourceWriter: @unchecked Sendable {
             lock.lock()
             guard result == nil else { lock.unlock(); return }
             do {
-                guard count + Int64(data.count) <= limit else {
-                    throw UploadFailure(message: "原件超过剩余缓存预算。请先完成部分上传或删除已取消任务的缓存，再重试。")
-                }
-                try file.write(contentsOf: data)
+                try store.writeOriginal(data, to: file)
                 count += Int64(data.count)
                 report(progress)
                 lock.unlock()
@@ -82,6 +80,16 @@ private final class PhotoResourceWriter: @unchecked Sendable {
 }
 
 enum PhotoOriginals {
+    typealias Progress = @Sendable (Int64, Int64?, String, Double?) -> Void
+
+    struct ICloudRequired: Error {
+        init?(from error: Error) {
+            let error = error as NSError
+            guard error.domain == PHPhotosError.errorDomain,
+                  error.code == PHPhotosError.Code.networkAccessRequired.rawValue else { return nil }
+        }
+    }
+
     struct Selection {
         let resources: [PHAssetResource]
         let edited: Bool
@@ -120,8 +128,8 @@ enum PhotoOriginals {
         return Selection(resources: selected, edited: choice.edited)
     }
 
-    static func prepare(_ item: UploadItem, store: UploadStore,
-                        progress: @escaping @Sendable (Int64, Int64?, String) -> Void) async throws -> UploadItem {
+    static func prepare(_ item: UploadItem, store: UploadStore, allowICloud: Bool,
+                        progress: @escaping Progress) async throws -> UploadItem {
         try Task.checkCancellation()
         let assets = PHAsset.fetchAssets(withLocalIdentifiers: [item.assetIdentifier], options: nil)
         guard let asset = assets.firstObject else {
@@ -130,7 +138,8 @@ enum PhotoOriginals {
         let live = asset.mediaSubtypes.contains(.photoLive)
         let video = asset.mediaType == .video
         let choice = try selection(for: asset)
-        return try await prepare(item, store: store, choice: choice, asset: asset, live: live, video: video, progress: progress)
+        return try await prepare(item, store: store, choice: choice, asset: asset, live: live, video: video,
+                                 allowICloud: allowICloud, progress: progress)
     }
 
     static func prepare(livePhoto: PHLivePhoto, site: SiteOrigin, ownerID: Int, store: UploadStore) async throws -> UploadItem {
@@ -139,11 +148,12 @@ enum PhotoOriginals {
         let choice = Selection(resources: policy.types.compactMap { type in resources.first { $0.type.rawValue == type } }, edited: policy.edited)
         let item = UploadItem(assetIdentifier: "share:" + UUID().uuidString, site: site.url.absoluteString,
                               ownerID: ownerID, name: "", mediaType: "live_photo")
-        return try await prepare(item, store: store, choice: choice, asset: nil, live: true, video: false, progress: { _, _, _ in })
+        return try await prepare(item, store: store, choice: choice, asset: nil, live: true, video: false,
+                                 allowICloud: true, progress: { _, _, _, _ in })
     }
 
     private static func prepare(_ item: UploadItem, store: UploadStore, choice: Selection, asset: PHAsset?,
-                                live: Bool, video: Bool, progress: @escaping @Sendable (Int64, Int64?, String) -> Void) async throws -> UploadItem {
+                                live: Bool, video: Bool, allowICloud: Bool, progress: @escaping Progress) async throws -> UploadItem {
         let selected = choice.resources
         let extensions: Set<String> = ["jpg", "jpeg", "png", "heic", "heif", "webp", "dng", "cr2", "cr3", "nef", "arw", "orf", "rw2", "raf", "mp4", "mov"]
         for (index, resource) in selected.enumerated() {
@@ -165,30 +175,28 @@ enum PhotoOriginals {
         do {
             for (index, resource) in selected.enumerated() {
                 try Task.checkCancellation()
-                try store.checkSpace()
-                let free = try FileManager.default.attributesOfFileSystem(forPath: directory.path)[.systemFreeSize] as? NSNumber
-                let budget = min(UploadStore.cacheLimit - (try store.cacheBytes()), (free?.int64Value ?? 0) - UploadStore.freeReserve)
                 let role = index == 0 ? "original" : "live_video"
                 let filename = role + "." + (resource.originalFilename as NSString).pathExtension.lowercased()
                 let url = directory.appendingPathComponent(filename)
                 let priorBytes = readBytes
                 let expected = totalSize(resourceSizes)
-                let reading = "正在读取 \(resource.originalFilename)（可能需要从 iCloud 下载）"
-                progress(priorBytes, expected, reading)
-                let writer = try PhotoResourceWriter(url: url, limit: budget)
+                let reading = "正在读取 \(resource.originalFilename)"
+                let starting = allowICloud ? "正在取得 \(resource.originalFilename) 的原件" : reading
+                progress(priorBytes, expected, starting, nil)
+                let writer = try PhotoResourceWriter(url: url, store: store)
                 let copied: Int64 = try await withTaskCancellationHandler {
                     try await withCheckedThrowingContinuation { continuation in
-                        writer.start(resource, progress: { bytes, cloudFraction in
+                        writer.start(resource, allowICloud: allowICloud, progress: { bytes, cloudFraction in
                             let totalRead = priorBytes + bytes
                             let message = cloudFraction.map { "iCloud 下载 \($0.formatted(.percent.precision(.fractionLength(0))))" } ?? reading
-                            progress(totalRead, expected.flatMap { $0 >= totalRead ? $0 : nil }, message)
+                            progress(totalRead, expected.flatMap { $0 >= totalRead ? $0 : nil }, message, cloudFraction)
                         }, continuation: continuation)
                     }
                 } onCancel: { writer.cancel() }
                 try Task.checkCancellation()
                 readBytes += copied
                 resourceSizes[index] = copied
-                progress(readBytes, totalSize(resourceSizes), "正在流式校验 \(resource.originalFilename)")
+                progress(readBytes, totalSize(resourceSizes), "正在流式校验 \(resource.originalFilename)", nil)
                 let digest = try FileIntegrity.fingerprint(url, check: { try Task.checkCancellation() })
                 prepared.resources.append(UploadResource(role: role, filename: resource.originalFilename,
                     mimeType: UTType(resource.uniformTypeIdentifier)?.preferredMIMEType ?? "application/octet-stream",
@@ -207,6 +215,9 @@ enum PhotoOriginals {
             return prepared
         } catch {
             try? store.removeFiles(item.id)
+            if !allowICloud, let requiresICloud = ICloudRequired(from: error) {
+                throw requiresICloud
+            }
             throw error
         }
     }

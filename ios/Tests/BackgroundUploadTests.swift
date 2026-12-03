@@ -1,4 +1,5 @@
 import Foundation
+import Photos
 
 // Every request, including the file-backed PUT, is intercepted. No production media,
 // credentials or COS are used. Held requests let tests expire a lease mid-transfer.
@@ -185,7 +186,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
                    extensionMode: Bool = false, phases: [UploadPhase] = [],
                    retryDelay: @escaping (Int) -> TimeInterval = UploadRetry.delay,
                    preparations: [UploadItem] = [],
-                   prepareOriginals: @escaping UploadQueue.PrepareOriginals = { _, _, _ in
+                   prepareOriginals: @escaping UploadQueue.PrepareOriginals = { _, _, _, _ in
                        preconditionFailure("Unexpected Photos request")
                    },
                    updates: @escaping @MainActor (UploadQueue.BackgroundUpdate) -> Void = { _ in }) throws -> UploadQueue {
@@ -631,8 +632,9 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         let gate = PreparationGate(), concurrentLease = ExecutionLease()
         var concurrentUpdates: [UploadQueue.BackgroundUpdate] = []
         let concurrent = try queue("concurrent", count: 2, execution: concurrentLease, phases: [.queued, .queued],
-                                   preparations: preparations, prepareOriginals: { item, store, progress in
-            progress(4, 8, "Synthetic original")
+                                   preparations: preparations, prepareOriginals: { item, store, allowICloud, progress in
+            precondition(!allowICloud)
+            progress(4, 8, "Synthetic original", nil)
             try await gate.wait(for: item.id)
             var prepared = item
             prepared.resources = [try original("original", data: Data(item.name.utf8), item: item, store: store)]
@@ -640,18 +642,19 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
             return prepared
         }, updates: { concurrentUpdates.append($0) })
         let uploadIDs = concurrent.items.suffix(2).map { $0.id.uuidString.lowercased() }
+        let firstOriginal = preparations[0].id
+        let secondOriginal = preparations[1].id
         precondition(concurrent.batchProgress(for: concurrent.uploadGroup).totalItems == 2,
                      "The restored progress includes all queued uploads")
         try await wait("preparation and the first PUT both start after queue recovery") {
-            concurrent.preparation?.bytesRead == 4 && BackgroundHTTP.captured().filter { $0.httpMethod == "PUT" }.count == 4
+            concurrent.preparations[firstOriginal]?.bytesRead == 4 && BackgroundHTTP.captured().filter { $0.httpMethod == "PUT" }.count == 4
         }
-        precondition(concurrent.preparation?.itemID == preparations[0].id)
         precondition(concurrent.items.map(\.phase) == [.preparing, .selected, .paused, .uploading, .uploading])
-        let startedAt = concurrent.preparation!.startedAt
-        concurrent.pause(preparations[0].id)
-        concurrent.resume(preparations[0].id)
+        let startedAt = concurrent.preparations[firstOriginal]!.startedAt
+        concurrent.pause(firstOriginal)
+        concurrent.resume(firstOriginal)
         try await wait("an immediate preparation retry does not cancel the PUT") {
-            concurrent.preparation?.bytesRead == 4 && concurrent.preparation?.startedAt != startedAt
+            concurrent.preparations[firstOriginal]?.bytesRead == 4 && concurrent.preparations[firstOriginal]?.startedAt != startedAt
         }
         precondition(concurrent.items[3].phase == .uploading)
         concurrent.enteredBackground()
@@ -665,27 +668,87 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         let created = BackgroundHTTP.captured().compactMap { $0.value(forHTTPHeaderField: "Idempotency-Key") }
         precondition(created.count == uploadIDs.count && Set(created) == Set(uploadIDs), "Each selected file has one create request")
         concurrent.enteredForeground()
-        await gate.open(preparations[0].id)
+        await gate.open(firstOriginal)
         try await wait("next original starts when the first is ready") {
-            concurrent.items[0].phase == .ready && concurrent.preparation?.itemID == preparations[1].id
+            concurrent.items[0].phase == .ready && concurrent.preparations[secondOriginal] != nil
         }
         precondition(!concurrent.items[0].confirmed)
-        concurrent.confirm(ids: [preparations[0].id], childIDs: [], batchName: "", archiveDate: nil)
+        concurrent.confirm(ids: [firstOriginal], childIDs: [], batchName: "", archiveDate: nil)
         try await wait("a newly confirmed original uploads during the next preparation") {
             concurrent.items[0].phase == .complete
         }
         precondition(concurrent.items[1].phase == .preparing)
-        await gate.open(preparations[1].id)
+        await gate.open(secondOriginal)
         try await wait("preparation completes independently") { !concurrent.running }
         precondition(concurrent.items.map(\.phase) == [.complete, .ready, .paused, .complete, .complete])
+
+        BackgroundHTTP.reset()
+        let cloudVideo = UploadItem(assetIdentifier: "cloud-video", site: site.url.absoluteString, ownerID: 1,
+                                    name: "cloud.mov", mediaType: "video")
+        let cloudPhoto = UploadItem(assetIdentifier: "cloud-photo", site: site.url.absoluteString, ownerID: 1,
+                                    name: "cloud.jpg", mediaType: "photo")
+        let laterCloudPhoto = UploadItem(assetIdentifier: "cloud-later", site: site.url.absoluteString, ownerID: 1,
+                                         name: "cloud-later.jpg", mediaType: "photo")
+        let localPhoto = UploadItem(assetIdentifier: "local-photo", site: site.url.absoluteString, ownerID: 1,
+                                     name: "local.jpg", mediaType: "photo")
+        let networkRequiredCode = PHPhotosError.Code.networkAccessRequired.rawValue
+        let photosError = NSError(domain: PHPhotosError.errorDomain, code: networkRequiredCode)
+        let requiresICloud = PhotoOriginals.ICloudRequired(from: photosError)!
+        let otherError = NSError(domain: NSURLErrorDomain, code: networkRequiredCode)
+        precondition(PhotoOriginals.ICloudRequired(from: otherError) == nil)
+        let cloudGate = PreparationGate()
+        let cloudQueue = try queue("icloud-preparation", count: 0, preparations: [cloudVideo, cloudPhoto, laterCloudPhoto, localPhoto],
+                                   prepareOriginals: { item, store, allowICloud, progress in
+            if item.assetIdentifier.hasPrefix("cloud-") {
+                guard allowICloud else { throw requiresICloud }
+                progress(0, 16, "iCloud download", 0.3)
+                try await cloudGate.wait(for: item.id)
+            } else {
+                precondition(!allowICloud)
+            }
+            var prepared = item
+            prepared.resources = [try original("original", data: Data(item.name.utf8), item: item, store: store)]
+            prepared.phase = .ready
+            return prepared
+        })
+        try await wait("local original gets past downloading and waiting iCloud items") {
+            cloudQueue.items.map(\.phase) == [.preparing, .preparing, .waitingForICloud, .ready] &&
+                cloudQueue.preparations[cloudVideo.id]?.iCloudFraction == 0.3 &&
+                cloudQueue.preparations[cloudPhoto.id]?.iCloudFraction == 0.3
+        }
+        precondition(cloudQueue.preparations.count == 2)
+        let cloudStore = try UploadStore(directory: root.appendingPathComponent("icloud-preparation"))
+        let restoredCloudQueue = try cloudStore.load(resumeActiveWork: true)
+        precondition(restoredCloudQueue.map(\.phase) == [.selected, .selected, .waitingForICloud, .ready])
+        cloudQueue.confirm(ids: [localPhoto.id], childIDs: [], batchName: "", archiveDate: nil)
+        try await wait("the local original uploads before iCloud finishes") { cloudQueue.items[3].phase == .complete }
+        await cloudGate.open(cloudPhoto.id)
+        try await wait("another iCloud original becomes ready while the large video downloads") {
+            cloudQueue.items.map(\.phase) == [.preparing, .ready, .preparing, .complete] &&
+                cloudQueue.preparations[laterCloudPhoto.id]?.iCloudFraction == 0.3
+        }
+        cloudQueue.pause(cloudVideo.id)
+        try await wait("pausing the video leaves the other iCloud download running") {
+            cloudQueue.items.map(\.phase) == [.paused, .ready, .preparing, .complete] &&
+                cloudQueue.preparations[cloudVideo.id] == nil
+        }
+        cloudQueue.resume(cloudVideo.id)
+        try await wait("the video resumes using the free iCloud slot") {
+            cloudQueue.preparations[cloudVideo.id]?.iCloudFraction == 0.3 && cloudQueue.items[2].phase == .preparing
+        }
+        await cloudGate.open(laterCloudPhoto.id)
+        await cloudGate.open(cloudVideo.id)
+        try await wait("the remaining iCloud originals finish preparation") { !cloudQueue.running }
+        precondition(cloudQueue.items.map(\.phase) == [.ready, .ready, .ready, .complete] && cloudQueue.preparations.isEmpty)
 
         BackgroundHTTP.reset(hold: "later part signatures")
         let waitingOriginal = UploadItem(assetIdentifier: "waiting-original", site: site.url.absoluteString, ownerID: 1,
                                          name: "waiting-original", mediaType: "photo", phase: .selected)
         let pauseGate = PreparationGate()
         let pausedUploads = try queue("pause-uploads-only", count: 3, phases: [.queued, .queued, .failed],
-                                      preparations: [waitingOriginal], prepareOriginals: { item, store, progress in
-            progress(4, 8, "Synthetic original")
+                                      preparations: [waitingOriginal], prepareOriginals: { item, store, allowICloud, progress in
+            precondition(!allowICloud)
+            progress(4, 8, "Synthetic original", nil)
             try await pauseGate.wait(for: item.id)
             var prepared = item
             prepared.resources = [try original("original", data: Data(item.name.utf8), item: item, store: store)]
@@ -693,7 +756,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
             return prepared
         })
         try await wait("preparation and the second part signature before pausing uploads") {
-            pausedUploads.preparation?.bytesRead == 4 && BackgroundHTTP.waiting() && pausedUploads.items[1].uploadedBytes == 4
+            pausedUploads.preparations[waitingOriginal.id]?.bytesRead == 4 && BackgroundHTTP.waiting() && pausedUploads.items[1].uploadedBytes == 4
         }
         precondition(pausedUploads.items[1].uploadedBytes == 4)
         let firstUploadID = pausedUploads.items[1].id
@@ -775,6 +838,6 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         try await wait("confirmed replacement completes") { !replacementQueue.running }
         precondition(replacementQueue.items[1].phase == .complete)
 
-        print("Passed background upload checks: early daemon handoff, continued processing progress, file bytes, Live Photo multipart continuation, lease expiration/wake, credential isolation, pause/resume, relaunch recovery, background notices, extension lifetime, bulk retry, and independent preparation with up to three concurrent files.")
+        print("Passed background upload checks: daemon handoff, continued processing, file bytes, Live Photo continuation, lease recovery, credential isolation, pause/resume, relaunch, notices, extension lifetime, bulk retry, parallel uploads, and independent local and iCloud preparation.")
     }
 }

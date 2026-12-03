@@ -6,12 +6,18 @@ import Photos
 }
 
 @MainActor final class UploadQueue: ObservableObject {
-    typealias PrepareOriginals = @Sendable (UploadItem, UploadStore, @escaping @Sendable (Int64, Int64?, String) -> Void) async throws -> UploadItem
+    typealias PrepareOriginals = @Sendable (UploadItem, UploadStore, Bool, @escaping PhotoOriginals.Progress) async throws -> UploadItem
 
     private enum Work {
-        case upload, preparation
+        case upload, localPreparation, iCloudPreparation
 
-        var waitingPhase: UploadPhase { self == .upload ? .queued : .selected }
+        var waitingPhase: UploadPhase {
+            switch self {
+            case .upload: return .queued
+            case .localPreparation: return .selected
+            case .iCloudPreparation: return .waitingForICloud
+            }
+        }
     }
 
     enum BackgroundUpdate: Equatable {
@@ -31,8 +37,8 @@ import Photos
         var verificationStartedAt: ContinuousClock.Instant?
     }
     struct Preparation {
-        let itemID: UUID
         let bytesRead: Int64
+        let iCloudFraction: Double?
         let bytesPerSecond: Double
         let sampledAt: Date
         let startedAt: Date
@@ -65,7 +71,7 @@ import Photos
     @Published private var uploadActivities: [UUID: Set<UploadActivity>] = [:]
     private var uploadTiming = UploadTiming()
     var uploadRate: Double? { uploadTiming.bytesPerSecond() }
-    @Published private(set) var preparation: Preparation?
+    @Published private(set) var preparations: [UUID: Preparation] = [:]
     @Published private(set) var uploadGroup: Set<UUID> = []
     private var hasContinuedExecution = false
     private var hasBackgroundRetryExecution = false
@@ -101,8 +107,8 @@ import Photos
          backgroundTransport: BackgroundUploadTransport? = nil,
          reportBackgroundUpdate: @escaping @MainActor (BackgroundUpdate) -> Void = { _ in },
          retryDelay: @escaping (Int) -> TimeInterval = UploadRetry.delay,
-         prepareOriginals: @escaping PrepareOriginals = { item, store, progress in
-             try await PhotoOriginals.prepare(item, store: store, progress: progress)
+         prepareOriginals: @escaping PrepareOriginals = { item, store, allowICloud, progress in
+             try await PhotoOriginals.prepare(item, store: store, allowICloud: allowICloud, progress: progress)
          },
          serviceFactory: @escaping @MainActor (NativeSession, Int, BackgroundUploadTransport?) -> UploadAPI = { session, owner, transport in
              session.uploadAPI(ownerID: owner, backgroundTransport: transport)
@@ -140,7 +146,7 @@ import Photos
             ) ?? ""
         }
         if changed, backgroundExecution != nil, session.canEdit,
-           items(for: session).contains(where: { $0.phase == .queued || $0.phase == .selected }) {
+           items(for: session).contains(where: { $0.phase == .queued || $0.phase.isPendingPreparation }) {
             uploadGroup.formUnion(activeConfirmedUploadIDs)
             suspended = false
             start()
@@ -492,7 +498,7 @@ import Photos
         workers.values.forEach { $0.task.cancel() }
         inFlightBytes.removeAll()
         uploadTiming = UploadTiming()
-        preparation = nil
+        preparations.removeAll()
         for i in items.indices where items[i].phase.canPause {
             items[i].phase = .paused
             items[i].retry = nil
@@ -630,7 +636,7 @@ import Photos
         workers.values.forEach { $0.task.cancel() }
         inFlightBytes.removeAll()
         uploadTiming = UploadTiming()
-        preparation = nil
+        preparations.removeAll()
         do { try persist() } catch { deferredForBackgroundExecution = false; return }
         updateBackgroundWake()
         let count = backgroundBatch.intersection(activeConfirmedUploadIDs).count
@@ -647,9 +653,11 @@ import Photos
         let verifying = workers.values.contains(where: \.verifyingFinalResource)
         let uploadLimit = backgroundExecution == nil ? 1 : verifying ? 4 : 3
         var availableUploads = uploadLimit - uploadWorkerCount
-        var canPrepare = !workers.values.contains { $0.work == .preparation }
+        var canPrepareLocally = !workers.values.contains { $0.work == .localPreparation }
+        // A slow cloud original leaves room for another cloud original and for local reads.
+        var availableICloudPreparations = 2 - workers.values.filter { $0.work == .iCloudPreparation }.count
         for index in items.indices {
-            if availableUploads == 0 && !canPrepare { break }
+            if availableUploads <= 0 && !canPrepareLocally && availableICloudPreparations == 0 { break }
             let item = items[index]
             guard item.site == address, item.ownerID == ownerID, workers[item.id] == nil else { continue }
             let work: Work
@@ -657,9 +665,12 @@ import Photos
             case .queued where availableUploads > 0 && (item.retry?.notBefore ?? now) <= now:
                 work = .upload
                 availableUploads -= 1
-            case .selected where canPrepare:
-                work = .preparation
-                canPrepare = false
+            case .selected where canPrepareLocally:
+                work = .localPreparation
+                canPrepareLocally = false
+            case .waitingForICloud where availableICloudPreparations > 0:
+                work = .iCloudPreparation
+                availableICloudPreparations -= 1
             default: continue
             }
             workers[item.id] = Worker(work: work, task: Task {
@@ -710,7 +721,7 @@ import Photos
                 do { try persist() } catch { }
             }
             switch work {
-            case .preparation: preparation = nil
+            case .localPreparation, .iCloudPreparation: preparations[id] = nil
             case .upload:
                 activeServices[id] = nil
                 inFlightBytes[id] = nil
@@ -726,7 +737,8 @@ import Photos
               items[index].phase == work.waitingPhase else { return }
         do {
             switch work {
-            case .preparation: try await prepareItem(at: index, store: store)
+            case .localPreparation, .iCloudPreparation:
+                try await prepareItem(at: index, store: store, allowICloud: work == .iCloudPreparation)
             case .upload: try await uploadItem(at: index, session: session, store: store)
             }
         } catch {
@@ -734,10 +746,13 @@ import Photos
             if Task.isCancelled || error is CancellationError || items[index].phase == .paused {
                 if !Task.isCancelled || (items[index].phase != work.waitingPhase && items[index].phase != .ready) {
                     items[index].phase = .paused
-                    items[index].message = work == .preparation
-                        ? "已暂停读取原件；继续后重新准备。"
-                        : "已安全暂停；继续时读取服务端分片状态。"
+                    items[index].message = work == .upload
+                        ? "已安全暂停；继续时读取服务端分片状态。"
+                        : "已暂停读取原件，继续后重新准备。"
                 }
+            } else if work == .localPreparation, error is PhotoOriginals.ICloudRequired {
+                items[index].phase = .waitingForICloud
+                items[index].message = ""
             } else if work == .upload, backgroundExecution != nil, UploadRetry.isTransient(error) {
                 let attempt = (items[index].retry?.attempt ?? 0) + 1
                 items[index].retry = UploadRetry(attempt: attempt, notBefore: Date().addingTimeInterval(retryDelay(attempt)))
@@ -752,9 +767,9 @@ import Photos
                 items[index].retry = nil
                 // Avoid exposing signed URLs carried by network errors.
                 if error is URLError {
-                    items[index].message = work == .preparation
-                        ? "读取原件时网络中断，请重试。"
-                        : "网络中断，原件与已完成分片已保留，请重试。"
+                    items[index].message = work == .upload
+                        ? "网络中断，原件与已完成分片已保留，请重试。"
+                        : "读取原件时网络中断，请重试。"
                 } else {
                     items[index].message = error.localizedDescription
                 }
@@ -781,24 +796,25 @@ import Photos
         }
     }
 
-    private func prepareItem(at index: Int, store: UploadStore) async throws {
+    private func prepareItem(at index: Int, store: UploadStore, allowICloud: Bool) async throws {
         let started = Date()
         let id = items[index].id
         items[index].phase = .preparing
         try persist()
-        preparation = Preparation(itemID: id, bytesRead: 0, bytesPerSecond: 0, sampledAt: started, startedAt: started)
+        preparations[id] = Preparation(bytesRead: 0, iCloudFraction: nil, bytesPerSecond: 0,
+                                       sampledAt: started, startedAt: started)
         let source = items[index]
-        let extraction = Task.detached(priority: .utility) { [prepareOriginals] in
-            try await prepareOriginals(source, store) { [weak self] bytes, total, message in
+        let extraction = Task.detached(priority: .utility) { [weak self, prepareOriginals] in
+            try await prepareOriginals(source, store, allowICloud) { [weak self] bytes, total, message, iCloudFraction in
                 let sampledAt = Date()
                 Task { @MainActor in
-                    guard let self, let previous = self.preparation, previous.itemID == id, previous.startedAt == started,
+                    guard let self, let previous = self.preparations[id], previous.startedAt == started,
                           self.items[index].phase == .preparing, sampledAt >= previous.sampledAt else { return }
                     if self.items[index].sourceByteCount != total { self.items[index].sourceByteCount = total }
                     if self.items[index].message != message { self.items[index].message = message }
                     let elapsed = max(0.25, sampledAt.timeIntervalSince(started))
-                    self.preparation = Preparation(itemID: id, bytesRead: bytes, bytesPerSecond: Double(bytes) / elapsed,
-                                                   sampledAt: sampledAt, startedAt: started)
+                    self.preparations[id] = Preparation(bytesRead: bytes, iCloudFraction: iCloudFraction,
+                                                        bytesPerSecond: Double(bytes) / elapsed, sampledAt: sampledAt, startedAt: started)
                 }
             }
         }

@@ -272,6 +272,31 @@ import UniformTypeIdentifiers
         }
         expect(retries == 1, "unauthorized failure is immediate")
 
+        let budgetStore = try UploadStore(directory: root.appendingPathComponent("cache-budget"))
+        let previousOriginal = budgetStore.directory.appendingPathComponent("previous-original")
+        try Data().write(to: previousOriginal)
+        let previousFile = try FileHandle(forWritingTo: previousOriginal)
+        try previousFile.truncate(atOffset: UInt64(UploadStore.cacheLimit - 8))
+        try previousFile.close()
+        let activeOriginals = try ["local", "icloud"].map { name in
+            let url = budgetStore.directory.appendingPathComponent(name)
+            try Data().write(to: url)
+            return try FileHandle(forWritingTo: url)
+        }
+        defer { for file in activeOriginals { try? file.close() } }
+        let cloudBudget = budgetStore
+        try budgetStore.beginOriginalWrite()
+        try cloudBudget.beginOriginalWrite()
+        try budgetStore.writeOriginal(Data(repeating: 0, count: 6), to: activeOriginals[0])
+        await rejects("local and iCloud originals share one cache limit") {
+            try cloudBudget.writeOriginal(Data(repeating: 0, count: 6), to: activeOriginals[1])
+        }
+        try cloudBudget.writeOriginal(Data(repeating: 0, count: 2), to: activeOriginals[1])
+        expect(try budgetStore.cacheBytes() == UploadStore.cacheLimit, "concurrent originals can fill but not exceed the cache")
+        try FileManager.default.removeItem(at: previousOriginal)
+        try cloudBudget.writeOriginal(Data(repeating: 0, count: 1), to: activeOriginals[1])
+        expect(try budgetStore.cacheBytes() == 9, "an in-progress original can use space released by a completed upload")
+
         let store = try UploadStore(directory: root.appendingPathComponent("store"))
         var live = UploadItem(assetIdentifier: "synthetic", site: "https://yearly.invalid/", ownerID: 1, name: "Live", mediaType: "live_photo")
         let shanghai = TimeZone(identifier: "Asia/Shanghai")!

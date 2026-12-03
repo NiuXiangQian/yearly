@@ -207,7 +207,9 @@ xcrun devicectl device process launch --device "$YEARLY_DEVICE_ID" family.yearly
 | 去重与关联 | 本机确认时跳过已有相同原件任务；服务端按原件角色、SHA-256、大小和媒体类型匹配，未完成重复返回 409，已完成重复返回空任务并合并人物关联。两者均直接跳过重复上传；App 将重复项单独计为“重复已跳过”，保留旧日期和位置 |
 | 清理 | 成功状态先原子写盘，再删除缓存；任一资源失败保留已完成状态，重试跳过成功资源 |
 
-客户端按任务返回的 `part_size` 分片，服务端默认 16 MiB。哈希读取固定 4 MiB，测试覆盖 4 MiB 和 16 MiB 分片。主 App 顺序准备原件，最多同时上传 3 项影像，有空位即开始下一项。系统相册分享扩展每次上传 1 项。经服务器上传时每项最多同时发送两个分片，续传复用服务器已暂存和云存储已确认的分片。视频直传时每次发送一个分片，续传跳过所在桶已确认的分片。
+主 App 先尝试读取本机原件。最多同时从 iCloud 取得两项原件，下载期间继续准备后续本机原件。云端原件到齐后自动继续读取和校验，两类准备共用原件缓存上限。「待上传」显示 iCloud 下载状态和已读取字节数，展开列表可查看各项下载进度。
+
+客户端按任务返回的 `part_size` 分片，服务端默认 16 MiB。哈希读取固定 4 MiB，测试覆盖 4 MiB 和 16 MiB 分片。主 App 最多同时上传 3 项影像，有空位即开始下一项。系统相册分享扩展每次上传 1 项。经服务器上传时每项最多同时发送两个分片，续传复用服务器已暂存和云存储已确认的分片。视频直传时每次发送一个分片，续传跳过所在桶已确认的分片。
 
 PhotoKit 的 `writeData` 能直接导出文件，但不返回可取消的 request ID；为满足中途取消和低磁盘空间硬限，本队列使用同一资源管理器的可取消 `requestData` 字节流，保持同一资源原始字节。旧 WebView 与单张导入桥接源码已删除。[Apple 原始/完整尺寸资源类型说明](https://developer.apple.com/documentation/photos/phassetresourcetype)、[编辑后 paired video](https://developer.apple.com/documentation/photos/phassetresourcetype/fullsizepairedvideo)。
 

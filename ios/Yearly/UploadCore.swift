@@ -49,11 +49,13 @@ struct UploadRetry: Codable {
 }
 
 enum UploadPhase: String, Codable {
-    case selected, preparing, ready, queued, uploading, paused, failed, complete, cancelled, skipped
-    var canPause: Bool { [.selected, .preparing, .queued, .uploading].contains(self) }
+    case selected, waitingForICloud, preparing, ready, queued, uploading, paused, failed, complete, cancelled, skipped
+    var isPendingPreparation: Bool { self == .selected || self == .waitingForICloud }
+    var canPause: Bool { isPendingPreparation || [.preparing, .queued, .uploading].contains(self) }
     var label: String {
         switch self {
         case .selected: return "等待提取"
+        case .waitingForICloud: return "等待从 iCloud 下载"
         case .preparing: return "准备原始资源"
         case .ready: return "待确认上传"
         case .queued: return "等待上传"
@@ -308,7 +310,13 @@ struct UploadTiming {
 }
 
 struct UploadStore {
+    private final class OriginalWriteBudget: @unchecked Sendable {
+        let lock = NSLock()
+        var remaining: Int64 = 0
+    }
+
     let directory: URL
+    private let originalWriteBudget = OriginalWriteBudget()
     var manifest: URL { directory.appendingPathComponent("queue.json") }
     static let cacheLimit: Int64 = 8 * 1024 * 1024 * 1024
     static let freeReserve: Int64 = 512 * 1024 * 1024
@@ -331,9 +339,9 @@ struct UploadStore {
             if resumeActiveWork, items[i].confirmed, items[i].phase == .queued || items[i].phase == .uploading {
                 items[i].phase = .queued
                 if items[i].retry == nil { items[i].message = "等待续传，将核对服务端分片。" }
-            } else if resumeActiveWork, !items[i].confirmed, items[i].phase == .selected || items[i].phase == .preparing {
-                items[i].phase = .selected
-                items[i].message = "等待重新读取原件。"
+            } else if resumeActiveWork, !items[i].confirmed, items[i].phase.isPendingPreparation || items[i].phase == .preparing {
+                if items[i].phase == .preparing { items[i].phase = .selected }
+                items[i].message = items[i].phase == .waitingForICloud ? "" : "等待重新读取原件。"
             } else {
                 items[i].phase = .paused
                 items[i].message = "已恢复本机记录；继续时将核对服务端分片。"
@@ -372,10 +380,37 @@ struct UploadStore {
         return total
     }
     func checkSpace() throws {
+        _ = try availableCacheBytes()
+    }
+
+    func beginOriginalWrite() throws {
+        try originalWriteBudget.lock.withLock {
+            originalWriteBudget.remaining = try availableCacheBytes()
+        }
+    }
+
+    func writeOriginal(_ data: Data, to file: FileHandle) throws {
+        try originalWriteBudget.lock.withLock {
+            let size = Int64(data.count)
+            if size > originalWriteBudget.remaining {
+                // Completed uploads may have released cache space since the last write.
+                originalWriteBudget.remaining = try availableCacheBytes()
+            }
+            guard size <= originalWriteBudget.remaining else {
+                throw UploadFailure(message: "原件超过剩余缓存预算。请先完成部分上传或删除已取消任务的缓存，再重试。")
+            }
+            originalWriteBudget.remaining -= size
+            try file.write(contentsOf: data)
+        }
+    }
+
+    private func availableCacheBytes() throws -> Int64 {
         let free = try FileManager.default.attributesOfFileSystem(forPath: directory.path)[.systemFreeSize] as? NSNumber
-        guard (free?.int64Value ?? 0) > Self.freeReserve, try cacheBytes() < Self.cacheLimit else {
+        let available = min(Self.cacheLimit - (try cacheBytes()), (free?.int64Value ?? 0) - Self.freeReserve)
+        guard available > 0 else {
             throw UploadFailure(message: "原件缓存达到 8 GiB 或可用空间不足 512 MiB。请先完成部分上传或删除已取消任务的缓存，再重试。")
         }
+        return available
     }
 }
 
