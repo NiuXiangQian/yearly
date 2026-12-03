@@ -523,7 +523,7 @@ private struct NativeShareCardOptionsView: View {
                         }
                     }
                     .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
-                    .disabled(loading || saving)
+                    .disabled(saving)
                 }
                 if loading {
                     ProgressView(round == nil ? "正在生成文案…" : "正在生成新文案…")
@@ -555,23 +555,28 @@ private struct NativeShareCardOptionsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(saving)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 4) {
-                Button {
-                    guard let selection, let round else { return }
-                    Task { await save(.init(roundToken: round.round_token, index: selection)) }
-                } label: {
-                    HStack {
-                        if saving { ProgressView().tint(NativeTheme.onAccent) }
-                        Text(saving ? "正在创建…" : "选用并创建链接")
-                    }.frame(maxWidth: .infinity)
+            Button {
+                let choice: NativeShareCardChoice?
+                if let selection, let round {
+                    choice = .init(roundToken: round.round_token, index: selection)
+                } else {
+                    choice = nil
                 }
-                .buttonStyle(NativeActionStyle(kind: .primary))
-                .disabled(selection == nil || loading || saving)
-                .accessibilityIdentifier("share-card-apply")
-                Button("用默认文案创建") { Task { await save(nil) } }
-                    .buttonStyle(NativeActionStyle(kind: .quiet, compact: true))
-                    .disabled(saving)
+                Task { await save(choice) }
+            } label: {
+                HStack {
+                    if saving {
+                        ProgressView().tint(NativeTheme.onAccent)
+                        Text("正在创建…")
+                    } else {
+                        Text(selection == nil ? "用默认文案创建" : "选用并创建链接")
+                    }
+                }
+                .frame(maxWidth: .infinity)
             }
+            .buttonStyle(NativeActionStyle(kind: .primary))
+            .disabled(saving)
+            .accessibilityIdentifier("share-card-apply")
             .frame(maxWidth: 560)
             .padding(.horizontal, 16).padding(.vertical, 8)
             .frame(maxWidth: .infinity)
@@ -586,7 +591,7 @@ private struct NativeShareCardOptionsView: View {
     private func optionRow(_ option: NativeShareCardRound.Option, index: Int) -> some View {
         let selected = selection == index
         return Button {
-            selection = index
+            selection = selected ? nil : index
             UISelectionFeedbackGenerator().selectionChanged()
         } label: {
             HStack(alignment: .top, spacing: 12) {
