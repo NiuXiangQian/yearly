@@ -245,6 +245,23 @@ def test_regeneration_offers_three_new_choices_and_only_creates_the_selected_sha
     assert "拍下它在阳台晒着太阳的样子。" in preview and "发张阳台上的猫咪照片。" not in preview
 
 
+def test_undated_collection_skips_unsupported_capture_times(context, openai):
+    _, replies = openai
+    with context.db() as db:
+        media_ids = [add_media(db, f"照片 {index}") for index in range(10)]
+        db.commit()
+    replies.append([
+        ("最新拍的照片", "把这几天的照片发来给大家看看。"),
+        ("发些照片", "挑了一些照片，发给你们看看。"),
+        ("翻翻这个相册", "照片放在一起了，有空可以翻翻。"),
+        ("家里的相册", "把照片收在一起了，顺手发给大家。"),
+    ])
+
+    options = card_round(context.client, media_ids=media_ids)["options"]
+
+    assert [option["title"] for option in options] == ["发些照片", "翻翻这个相册", "家里的相册"]
+
+
 def test_selection_rechecks_scope_signature_and_current_share_permissions(context, openai):
     _, replies = openai
     with context.db() as db:
