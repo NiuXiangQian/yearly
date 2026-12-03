@@ -734,6 +734,9 @@ private fun TimelineCard(api: YearlyApi, memory: Memory, selected: Boolean, byUp
     }
     if (memory.kind == "media") {
         Column(Modifier.padding(top = 5.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            memory.shareVisitCount?.let { count ->
+                Text("浏览 $count 次", style = typography.bodySmall, color = colors.onSurfaceVariant)
+            }
             memory.children.filter { it.type == "child" }.forEach { child ->
                 val age = child.raw.text("age")
                 if (age.isNotEmpty()) Text("${child.label} · $age", style = typography.bodySmall, color = colors.onSurfaceVariant)

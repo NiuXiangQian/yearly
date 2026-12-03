@@ -121,8 +121,7 @@ def test_public_cards_show_capture_ages_for_tagged_children(context):
     for page in (client.get(base).json()["days"][0], client.get(base + "/days/2024-04-02").json()):
         by_id = {item["id"]: item for item in page["items"]}
         assert by_id[root] == {
-            "kind": "media", "id": root, "title": "", "media_type": "photo",
-            "child_ages": expected, "visit_count": 0,
+            "kind": "media", "id": root, "title": "", "media_type": "photo", "child_ages": expected,
         }
         assert "child_ages" not in by_id[unknown]
     archived = client.get(base + "/days/2024-03-31").json()["items"]

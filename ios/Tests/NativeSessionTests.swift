@@ -151,7 +151,7 @@ private final class SessionHTTP: URLProtocol {
                 }
                 break
             }
-            body = more ? #"{"items":[{"id":7,"kind":"media","media_type":"live_photo"},{"id":8,"kind":"media","media_type":"video","timeline_day":"2026-11-07"}],"total":3,"next_cursor":null}"# : #"{"items":[{"id":7,"kind":"media","media_type":"live_photo","timeline_day":"2026-11-08","media_position":{"index":1,"total":2,"day_index":1,"day_total":1},"child_ids":[1,2],"files":[{"id":10,"file_role":"original","original_filename":"test.heic","mime_type":"image/heic","file_size":8},{"id":11,"file_role":"live_video","original_filename":"test.mov","mime_type":"video/quicktime","file_size":9}]},{"id":7,"kind":"event","content":"synthetic diary"}],"total":3,"next_cursor":"next+cursor/=="}"#
+            body = more ? #"{"items":[{"id":7,"kind":"media","media_type":"live_photo","share_visit_count":3},{"id":8,"kind":"media","media_type":"video","timeline_day":"2026-11-07","share_visit_count":0}],"total":3,"next_cursor":null}"# : #"{"items":[{"id":7,"kind":"media","media_type":"live_photo","timeline_day":"2026-11-08","share_visit_count":3,"media_position":{"index":1,"total":2,"day_index":1,"day_total":1},"child_ids":[1,2],"files":[{"id":10,"file_role":"original","original_filename":"test.heic","mime_type":"image/heic","file_size":8},{"id":11,"file_role":"live_video","original_filename":"test.mov","mime_type":"video/quicktime","file_size":9}]},{"id":7,"kind":"event","content":"synthetic diary"}],"total":3,"next_cursor":"next+cursor/=="}"#
             if more && !Self.olderMediaTitle.isEmpty {
                 body = body.replacingOccurrences(of: #""id":8,"#, with: #""id":8,"title":"\#(Self.olderMediaTitle)","#)
             }
@@ -374,6 +374,7 @@ private final class SessionHTTP: URLProtocol {
         precondition(timeline.items.count == 2 && !timeline.loading && timeline.total == 3)
         precondition(timeline.items[0].primary?.id == 10 && timeline.items[0].motion?.id == 11)
         precondition(timeline.items[0].media_position?.total == 2 && timeline.items[0].media_position?.day_total == 1)
+        precondition(timeline.items[0].share_visit_count == 3 && timeline.items[1].share_visit_count == nil)
         precondition(timeline.items[0].stableID != timeline.items[1].stableID)
         let firstLoadCount = SessionHTTP.requests.count
         let reopenedTimeline = NativeTimelineStore(session: session)
@@ -393,8 +394,10 @@ private final class SessionHTTP: URLProtocol {
         let filterQuery = URLComponents(url: SessionHTTP.requests.last!.url!, resolvingAgainstBaseURL: false)!.queryItems!
         precondition(filterQuery.filter { $0.name == "child_id" }.compactMap(\.value) == ["1", "2"])
         precondition(filterQuery.contains(URLQueryItem(name: "media_positions", value: "true")))
+        precondition(filterQuery.contains(URLQueryItem(name: "include_share_visits", value: "true")))
         await timeline.load(more: true)
         precondition(timeline.items.count == 3 && timeline.cursor == nil && !timeline.loading)
+        precondition(timeline.items.first { $0.kind == "media" && $0.id == 8 }?.share_visit_count == 0)
         precondition(timeline.mediaPages(timeline.items).map(\.day) == ["2026-11-08", "2026-11-07"])
         var afterDeletion = NativeMediaPosition(index: 4, total: 5, day_index: 3, day_total: 4)
         afterDeletion.remove(NativeMediaPosition(index: 3, total: 5, day_index: 2, day_total: 4), sameDay: true)

@@ -841,7 +841,6 @@
   "指定影像分享": "Selected media share",
   "所选影像": "Selected media",
   "访问 {count} 次": "{count} visits",
-  "浏览 {count} 次": "Views: {count}",
   "访客 {count} 人": "{count} visitors",
   "访客按浏览器客户端去重，清除 Cookie 或更换浏览器会计为新访客。统计从功能启用后开始，预览也计入访问。": "Visitors are deduplicated per browser. Clearing cookies or switching browsers counts as a new visitor. Statistics start when this feature is enabled and include previews.",
   "账户管理": "Account management",

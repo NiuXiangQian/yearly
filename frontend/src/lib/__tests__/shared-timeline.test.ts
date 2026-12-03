@@ -24,14 +24,12 @@ const items: {
   kind: string;
   media_type: string;
   title: string;
-  visit_count: number;
   child_ages?: { name: string; age: string }[];
 }[] = Array.from({ length: 12 }, (_, i) => ({
   id: i + 1,
   kind: "media",
   media_type: "photo",
   title: "Memory " + i,
-  visit_count: 0,
 }));
 const childAges = [{ name: "小禾", age: "出生当天" }, { name: "小满", age: "2 个月" }];
 function response() {
@@ -67,8 +65,7 @@ function button(text: string) {
     buttons.find((b) => b.textContent?.includes(text)))!;
 }
 beforeEach(() => {
-  for (const item of items) item.visit_count = 0;
-  vi.mocked(post).mockResolvedValue({ visit_count: 1 });
+  vi.mocked(post).mockResolvedValue({ ok: true });
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false }));
   vi.stubGlobal("IntersectionObserver", class {
     target?: Element;
@@ -450,32 +447,25 @@ it.each(["photo", "video", "live_photo"])("opens a shared %s fullscreen immediat
   expect(host.querySelectorAll(".shared-card")).toHaveLength(1);
 });
 
-it("counts each opened file and updates its card without counting a retry", async () => {
+it("records each opened file without counting a retry", async () => {
   const base = "/public/shares/virtual";
   const data = response();
   data.media_counts = { "2024-01-01": 0, "2024-01-02": 2 };
-  data.days = [{ day: "2024-01-02", total: 2, items: [
-    { ...items[0], visit_count: 2 }, { ...items[1], visit_count: 4 },
-  ] }];
+  data.days = [{ day: "2024-01-02", total: 2, items: items.slice(0, 2) }];
   vi.mocked(api).mockImplementation(async (path) =>
     path.includes("/url?") ? { url: null, status: "pending" } : data);
-  vi.mocked(post).mockResolvedValueOnce({ ok: true })
-    .mockResolvedValueOnce({ visit_count: 3 }).mockResolvedValueOnce({ visit_count: 5 });
-
   await mount();
-  const counts = () => [...host.querySelectorAll(".shared-media-visit-count")].map(el => el.textContent);
-  await vi.waitFor(() => expect(counts()).toEqual(["浏览 2 次", "浏览 4 次"]));
+  await vi.waitFor(() => expect(host.querySelectorAll(".shared-card")).toHaveLength(2));
   expect(post).toHaveBeenCalledExactlyOnceWith(base + "/visits");
   button("Memory 0").click();
-  await vi.waitFor(() => expect(counts()).toEqual(["浏览 3 次", "浏览 4 次"]));
   expect(post).toHaveBeenLastCalledWith(base + "/media/1/visits", {}, { invalidateLists: false });
   await vi.waitFor(() => expect(document.querySelector(".shared-status button")).not.toBeNull());
   document.querySelector<HTMLButtonElement>(".shared-status button")!.click();
   expect(post).toHaveBeenCalledTimes(2);
 
   window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
-  await vi.waitFor(() => expect(counts()).toEqual(["浏览 3 次", "浏览 5 次"]));
-  expect(post).toHaveBeenLastCalledWith(base + "/media/2/visits", {}, { invalidateLists: false });
+  await vi.waitFor(() => expect(post).toHaveBeenLastCalledWith(base + "/media/2/visits", {}, { invalidateLists: false }));
+  expect(post).toHaveBeenCalledTimes(3);
 });
 
 it("shows exact selection without implying a date range or month grouping, and keeps pagination", async () => {
@@ -532,7 +522,7 @@ it("opens a full-screen diary with its archive date and keeps the timeline posit
 
 it("continues fullscreen browsing past the day fold and into the next day", async () => {
   const base = "/public/shares/virtual";
-  const previousDay = { id: 17, kind: "media", media_type: "photo", title: "Previous day", visit_count: 0 };
+  const previousDay = { id: 17, kind: "media", media_type: "photo", title: "Previous day" };
   const data = {
     ...response(), total: 10, media_counts: { "2024-01-02": 9, "2024-01-01": 1 },
     days: [

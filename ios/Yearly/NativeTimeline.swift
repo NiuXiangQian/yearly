@@ -557,6 +557,11 @@ struct NativeTimelineView: View {
                             }
                         }
                         if item.kind == "media" {
+                            if let count = item.share_visit_count {
+                                Text("浏览 \(count.formatted()) 次")
+                                    .font(.caption).monospacedDigit().foregroundStyle(NativeTheme.secondaryText)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                             let ageCaption = item.childAgeCaption
                             if !ageCaption.isEmpty {
                                 Text(verbatim: ageCaption)

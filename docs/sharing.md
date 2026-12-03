@@ -37,7 +37,7 @@
 
 分享列表通过 `duration_ms` 返回已记录的视频时长。接收者可在卡片和播放器中看到时长，播放时才加载视频。
 
-每张影像卡片下方显示文件的累计浏览次数。同一文件通过不同分享链接打开时合并统计。打开或滑入某个文件的全屏预览计一次，页内翻页、加载缩略图和在当前预览中重试沿用已有次数。计数从迁移 `0035_media_share_visits` 生效后开始，分享列表和 `POST /api/public/shares/{token}/media/{id}/visits` 都以 `visit_count` 返回文件的累计次数。
+App 的时间线在文件卡片下方显示累计浏览次数。同一文件通过不同分享链接打开时合并统计，进入该文件的全屏预览计一次。统计从迁移 `0035_media_share_visits` 生效后开始。公开分享页通过 `POST /api/public/shares/{token}/media/{id}/visits` 记录一次打开。登录后的 App 使用 `GET /api/timeline?include_share_visits=true` 读取文件的 `share_visit_count`。
 
 在“归档”菜单切换从新到旧或从旧到新，默认从新到旧。切换会从相应端重新加载，影像的手动排序优先级保持不变。
 

@@ -14,7 +14,6 @@ export type SharedMedia = {
   id: number;
   title: string;
   media_type: string;
-  visit_count: number;
   duration_ms?: number;
   child_ages?: { name: string; age: string }[];
 };

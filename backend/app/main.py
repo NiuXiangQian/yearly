@@ -24,6 +24,7 @@ from .models import (
     LoginGuard,
     Child,
     Media,
+    MediaShareVisit,
     MediaFile,
     UploadTask,
     TimelineFolder,
@@ -1137,6 +1138,7 @@ def timeline(
     before: bool = False,
     order: Literal["asc", "desc"] = "desc",
     media_positions: bool = False,
+    include_share_visits: bool = False,
     db=Depends(get_db),
     user=Depends(current_user),
 ):
@@ -1370,6 +1372,12 @@ def timeline(
             folder_previews[media.folder_id].append(media_data(media))
     media_rows = select(Media).where(Media.id.in_(media_ids)).options(media_visibility_option())
     media_map = {m.id: m for m in db.scalars(media_rows)}
+    share_visits = {}
+    if include_share_visits and media_ids:
+        share_visits = dict(db.execute(
+            select(MediaShareVisit.media_id, MediaShareVisit.visit_count)
+            .where(MediaShareVisit.media_id.in_(media_ids))
+        ).all())
     positions = timeline_media_positions(
         db, media_query, [row for row in rows if row["kind"] == "media"], order
     ) if media_positions and not group_folders else {}
@@ -1380,6 +1388,8 @@ def timeline(
     for row in rows:
         if row["kind"] == "media":
             item = {**media_data(media_map[row["id"]]), "kind": "media"}
+            if include_share_visits:
+                item["share_visit_count"] = share_visits.get(row["id"], 0)
             if row["id"] in positions:
                 item["media_position"] = positions[row["id"]]
             if upload_order:

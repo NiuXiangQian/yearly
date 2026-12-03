@@ -60,17 +60,16 @@ it("expires cached pages and keeps share validation on the network", async () =>
   await api("/public/shares/virtual/dates");
   expect(network).toHaveBeenCalledTimes(4);
 });
-it("fetches current file visits while keeping private lists cached during a view", async () => {
+it("keeps cached lists when recording a shared file view", async () => {
   network.mockImplementation(async () => reply({ items: [] }));
   await api("/timeline");
   const page = "/public/shares/virtual?order=desc";
-  network.mockResolvedValueOnce(reply({ days: [{ items: [{ visit_count: 0 }] }] }));
-  expect((await api(page)).days[0].items[0].visit_count).toBe(0);
-  network.mockResolvedValueOnce(reply({ visit_count: 1 }));
+  await api(page);
+  network.mockResolvedValueOnce(reply({ ok: true }));
   await post("/public/shares/virtual/media/1/visits", {}, { invalidateLists: false });
-  expect(await readCachedJSON("account:1", "/timeline")).toEqual({ items: [] });
-  network.mockResolvedValueOnce(reply({ days: [{ items: [{ visit_count: 1 }] }] }));
-  expect((await api(page)).days[0].items[0].visit_count).toBe(1);
+  await api("/timeline");
+  await api(page);
+  expect(network).toHaveBeenCalledTimes(3);
 });
 it("limits cached share pages to the link expiration and removes revoked pages", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });

@@ -648,7 +648,6 @@ def public_media(media, child_ages=None):
         "id": media.id,
         "title": media.title,
         "media_type": media.media_type,
-        "visit_count": media.visit_count,
     }
     if media.media_type == "video" and (media.duration_ms or 0) > 0:
         item["duration_ms"] = media.duration_ms
@@ -682,12 +681,9 @@ def entries(db, share, day, offset=0, limit=8, order="desc"):
     media_map = {
         m.id: m
         for m in db.execute(
-            select(
-                Media.id, Media.title, Media.media_type, Media.duration_ms,
-                func.coalesce(MediaShareVisit.visit_count, 0).label("visit_count"),
+            select(Media.id, Media.title, Media.media_type, Media.duration_ms).where(
+                Media.id.in_(media_ids)
             )
-            .outerjoin(MediaShareVisit, MediaShareVisit.media_id == Media.id)
-            .where(Media.id.in_(media_ids))
         )
     }
     child_ages = public_child_ages(db, media_ids)
@@ -788,9 +784,8 @@ def record_media_visit(mid: int, share=Depends(public_share), db=Depends(get_db)
         .values(media_id=mid, visit_count=1)
         .on_duplicate_key_update(visit_count=MediaShareVisit.visit_count + 1)
     )
-    visit_count = db.get(MediaShareVisit, mid).visit_count
     db.commit()
-    return {"visit_count": visit_count}
+    return {"ok": True}
 
 
 @router.get("/public/shares/{token}/media/{mid}/url")

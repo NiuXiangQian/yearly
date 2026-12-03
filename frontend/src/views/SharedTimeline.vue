@@ -436,8 +436,7 @@ async function openMedia(item: SharedItem, playLive = item.kind === "media" && i
   const generation = ++previewGeneration;
   if (item.kind === "event") { previewLoading.value = false; return; }
   if (enteringMedia) {
-    void post<{ visit_count: number }>(`${base}/media/${item.id}/visits`, {}, { invalidateLists: false })
-      .then(({ visit_count }) => { item.visit_count = Math.max(item.visit_count, visit_count); })
+    void post(`${base}/media/${item.id}/visits`, {}, { invalidateLists: false })
       .catch(() => {});
   }
   previewLoading.value = true;

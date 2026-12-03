@@ -85,14 +85,20 @@ def test_media_visit_count_follows_the_file_across_shares(context):
     assert client.get(f"{base}/media/{first_id}/url?purpose=thumbnail").status_code == 200
     assert client.get(f"{base}/media/{first_id}/url").status_code == 200
     day = client.get(base).json()["days"][0]
-    assert [item["visit_count"] for item in day["items"]] == [0, 0]
+    assert all({"visit_count", "share_visit_count"}.isdisjoint(item) for item in day["items"])
 
-    assert client.post(f"{base}/media/{first_id}/visits", json={}).json() == {"visit_count": 1}
-    assert client.post(f"{other}/media/{first_id}/visits", json={}).json() == {"visit_count": 2}
+    assert client.post(f"{base}/media/{first_id}/visits", json={}).json() == {"ok": True}
+    assert client.post(f"{other}/media/{first_id}/visits", json={}).json() == {"ok": True}
     assert client.post(f"{other}/media/{second_id}/visits", json={}).status_code == 404
     items = client.get(f'{base}/days/{day["day"]}').json()["items"]
-    assert {item["id"]: item["visit_count"] for item in items} == {first_id: 2, second_id: 0}
-    assert client.post(f"{base}/media/{second_id}/visits", json={}).json() == {"visit_count": 1}
+    assert items == day["items"]
+
+    app_timeline = "/api/timeline?include_share_visits=true"
+    assert client.get(app_timeline).status_code == 401
+    client.cookies.set("yearly_session", "admin")
+    items = client.get(app_timeline).json()["items"]
+    assert {item["id"]: item["share_visit_count"] for item in items} == {first_id: 2, second_id: 0}
+    assert all("share_visit_count" not in item for item in client.get("/api/timeline").json()["items"])
 
 
 @pytest.mark.parametrize("invalid", ["expired", "revoked", "owner_inactive", "missing"])
@@ -205,7 +211,7 @@ def test_content_permissions_and_direct_access(context):
     }
     items = response.json()["days"][0]["items"]
     assert [m["id"] for m in items] == [visible]
-    assert set(items[0]) == {"kind", "id", "title", "media_type", "visit_count"}
+    assert set(items[0]) == {"kind", "id", "title", "media_type"}
     for mid in [blocked, outside, day_hidden, folder_hidden, avatar]:
         assert context.client.post(f"{base}/media/{mid}/visits", json={}).status_code == 404
         for purpose in ["thumbnail", "preview"]:
@@ -404,7 +410,6 @@ def test_video_only_returns_compressed_preview(context):
         item = (payload["days"][0] if "days" in payload else payload)["items"][0]
         assert item == {
             "kind": "media", "id": mid, "title": "", "media_type": "video", "duration_ms": 90_750,
-            "visit_count": 0,
         }
     assert context.client.get(f"{base}/media/{mid}/url").json()["url"] is None
     with context.db() as db:

@@ -190,6 +190,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 error = ""
                 try {
                     val params = requested.parameters()
+                    params += "include_share_visits" to "true"
                     if (more) {
                         (if (newer) previousCursor else nextCursor)?.let {
                             params += "cursor" to it

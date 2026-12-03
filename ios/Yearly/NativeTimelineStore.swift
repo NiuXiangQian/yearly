@@ -122,6 +122,7 @@ struct NativeTimelineItem: Decodable, Identifiable {
     var width: Int?
     var height: Int?
     var duration_ms: Int?
+    var share_visit_count: Int?
     var device_make: String?
     var device_model: String?
     var metadata: NativeMediaMetadata?
@@ -535,7 +536,10 @@ enum NativeMediaRestriction: String, CaseIterable {
             } catch { if ticket == generation && !Task.isCancelled { self.error = friendly(error) } }
             return
         }
-        var params = timelineFilters + [URLQueryItem(name: "page_size", value: "40")]
+        var params = timelineFilters + [
+            URLQueryItem(name: "page_size", value: "40"),
+            URLQueryItem(name: "include_share_visits", value: "true"),
+        ]
         if !usesUploadOrder { params.append(URLQueryItem(name: "media_positions", value: "true")) }
         if useDateRange {
             if usesUploadOrder {

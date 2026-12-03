@@ -35,7 +35,7 @@ Recipients need no account. The shared timeline follows the iOS archive layout. 
 
 Public lists return `duration_ms` when a video has a recorded duration. The card and player show that duration before the video loads on play.
 
-Each media card shows the file's cumulative views across share links. Opening a file fullscreen or swiping to it adds one view. Paging through the list, loading thumbnails, and retrying the current preview leave the count as it is. Counts start after migration `0035_media_share_visits`. Share lists and `POST /api/public/shares/{token}/media/{id}/visits` return the file total as `visit_count`.
+The app timeline shows each file’s cumulative views across share links. Opening a file fullscreen or swiping to it adds one view. Counts start after migration `0035_media_share_visits`. The public page records each open with `POST /api/public/shares/{token}/media/{id}/visits`. The signed-in app reads `share_visit_count` with `GET /api/timeline?include_share_visits=true`.
 
 The **Archive** menu switches between newest first and oldest first. The browser remembers the choice. Changing direction reloads from that end while preserving manual item priority.
 
