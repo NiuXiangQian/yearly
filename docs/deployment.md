@@ -92,7 +92,9 @@ sudo systemctl status yearly.service
 
 服务仅监听 127.0.0.1。`--forwarded-allow-ips=127.0.0.1` 只信任本机 Nginx 的代理头。禁止将 8000 端口直接暴露公网。
 
-`yearly-previews.service` 必须一起启用，否则新视频会保持「预览正在准备」。它每 15 秒发现已完成上传的历史或新视频，串行转码并按 SHA-256 复用副本。`imageio-ffmpeg` 提供独立 FFmpeg 可执行文件；无对应平台 wheel 时可安装系统 FFmpeg，并通过 `IMAGEIO_FFMPEG_EXE=/绝对路径/ffmpeg` 指定。需包含 libx264、AAC、zscale、tonemap。转码使用两个编码线程，部署前确认临时空间和 CPU 配额。
+`yearly-previews.service` 为历史和新上传的影像生成封面和压缩视频，按 SHA-256 复用预览。应用迁移 `0033_media_duplicates` 后重启 API 和该服务，服务会自动检测预览就绪的影像并保存进度。检测失败的影像隔一小时自动重试。`--retry-failed` 可立即重试检测和失败的预览。视频检测会把压缩预览暂存到本机并分段取样，部署前确认临时空间和 CPU 配额。
+
+`imageio-ffmpeg` 提供独立 FFmpeg 可执行文件。无对应平台 wheel 时可安装系统 FFmpeg，通过 `IMAGEIO_FFMPEG_EXE=/绝对路径/ffmpeg` 指定。需包含 libx264、AAC、zscale、tonemap。转码使用两个编码线程。
 
 ```bash
 # 一次性处理历史记录（与常驻进程二选一，同库只允许一个生成进程）

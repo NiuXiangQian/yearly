@@ -20,6 +20,11 @@ struct NativeOrganizationHomeView: View {
                     } label: {
                         NativeOrganizationTaskLabel(title: "整理到家人相册", detail: "选照片，再选择要加入的家人或宠物相册", symbol: "person.crop.rectangle.stack")
                     }
+                    NavigationLink {
+                        NativeDuplicateReviewView(session: session, onUpdated: onUpdated)
+                    } label: {
+                        NativeOrganizationTaskLabel(title: "疑似重复", detail: "对比系统发现的相似照片和视频", symbol: "rectangle.on.rectangle")
+                    }
                 }
             }
             if session.isAdmin {

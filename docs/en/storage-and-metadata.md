@@ -118,6 +118,12 @@ Upload creation matches completed, non-recycled media by media type, original-fi
 
 On first use, the upload page selects the child automatically if there is only one. An explicit empty “家庭时光” (Family time) selection is preserved. Child selection immediately applies to selected files whose upload tasks have not yet been created; each row shows its actual associations. Individual files can still have their associations changed in the detail view.
 
+## Automatic duplicate detection
+
+The preview worker scans existing media in batches and checks new uploads once their previews are ready. It compares photo composition and local details on thumbnails, and checks video duration, multiple frames, and audio samples on playback previews. Live Photos are checked against both still and motion content. Matches can span dates, folders, and upload batches.
+
+In the iOS Photo Assistant, administrators can review suspected duplicates side by side and compare resolution, capture times, family associations, and active share links. Confirming a duplicate or marking a pair as different saves the decision and keeps both items. To recycle a copy, select it explicitly in the comparison view.
+
 ## Date confirmation when appending
 
 When appending to a specified timeline date, the page checks selected files without created upload tasks before starting. It prefers a corrected local capture date, then a parsed capture / creation date. Modification-time-only dates are marked for confirmation; explicitly unknown dates are excluded. If dates differ, a dialog groups files by date and offers keeping the append date, assigning each file to its own date, or canceling. No tasks are created before confirmation. Unknown-date files stay on the append date. This changes only `timeline_date`, not original files or capture metadata. Per-day ordering follows the upload queue, subject to the default/manual-order rules below. Resumed tasks keep their previous archive date, and duplicate imports retain the existing position. The browser File API does not expose filesystem creation time; modification time must not be described as creation time.

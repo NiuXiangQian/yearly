@@ -10,12 +10,13 @@ from threading import Event
 import imageio_ffmpeg
 from PIL import Image, ImageOps
 from pillow_heif import register_heif_opener
-from sqlalchemy import select, text, or_
+from sqlalchemy import select, text, or_, update
 from sqlalchemy.orm import aliased
 
 from .backup import hash_file
-from .db import SessionLocal, engine
-from .models import Media, MediaFile, VideoPreview, DisplayPreview
+from .db import SessionLocal, engine, now
+from .duplicates import detect_batch
+from .models import Media, MediaDuplicateIndex, MediaFile, VideoPreview, DisplayPreview
 
 log = logging.getLogger(__name__)
 register_heif_opener()
@@ -292,12 +293,12 @@ def generate_display_one(db, storage):
 def generate_previews(storage_factory, watch=False, retry_failed=False):
     stopping = Event()
 
-    def run(work, covers=None):
+    def run(work, preceding=None):
         storage = storage_factory()
         with SessionLocal() as db:
             while not stopping.is_set():
-                # For a one-shot run, scan after the cover thread has finished.
-                drain_until_empty = not watch and (covers is None or covers.done())
+                # A one-shot run drains each queue after its inputs stop arriving.
+                drain_until_empty = not watch and (preceding is None or preceding.done())
                 if work(db, storage):
                     continue
                 db.rollback()
@@ -319,12 +320,16 @@ def generate_previews(storage_factory, watch=False, retry_failed=False):
                             select(model).where(model.status == "failed")
                         ):
                             row.status = "processing"
+                    db.execute(update(MediaDuplicateIndex).where(
+                        MediaDuplicateIndex.retry_at.is_not(None),
+                    ).values(retry_at=now()))
                     db.commit()
-            with ThreadPoolExecutor(max_workers=2, thread_name_prefix="preview") as pool:
+            with ThreadPoolExecutor(max_workers=3, thread_name_prefix="preview") as pool:
                 covers = pool.submit(run, generate_display_one)
                 video = pool.submit(run, generate_one, covers)
+                duplicates = pool.submit(run, detect_batch, video)
                 try:
-                    remaining = {covers, video}
+                    remaining = {covers, video, duplicates}
                     while remaining:
                         completed, remaining = wait(
                             remaining, timeout=15, return_when=FIRST_EXCEPTION

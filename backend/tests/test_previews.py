@@ -135,6 +135,7 @@ def test_cover_worker_can_progress_while_transcoding(monkeypatch):
     monkeypatch.setattr("app.previews.SessionLocal", lambda: nullcontext(Mock()))
     monkeypatch.setattr("app.previews.generate_display_one", cover)
     monkeypatch.setattr("app.previews.generate_one", video)
+    monkeypatch.setattr("app.previews.detect_batch", lambda db, storage: False)
     generate_previews(object)
     assert len(cover_clients) == len(video_clients) == 1
     assert cover_clients.isdisjoint(video_clients)

@@ -44,6 +44,7 @@
 		55E2E33F0CD4435CBD0772FD /* NativeMediaPaging.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1DD08A84809A43648DB42EBA /* NativeMediaPaging.swift */; };
 		49A073F297A142C3981AC5ED /* NativeMediaDetailsPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62715B51449F471C991D8DDC /* NativeMediaDetailsPanel.swift */; };
 		B00000000000000000000036 /* NativeMemoryReviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000036 /* NativeMemoryReviewView.swift */; };
+		B0000000000000000000004B /* NativeDuplicateReviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000004B /* NativeDuplicateReviewView.swift */; };
 		B00000000000000000000035 /* NativeMemoryReviewStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000035 /* NativeMemoryReviewStore.swift */; };
         D10000000000000000000001 /* SharedLivePhoto.m in Sources */ = {isa = PBXBuildFile; fileRef = D10000000000000000000003; };
         D10000000000000000000002 /* SharedLivePhoto.m in Sources */ = {isa = PBXBuildFile; fileRef = D10000000000000000000003; };
@@ -135,6 +136,7 @@
 		1DD08A84809A43648DB42EBA /* NativeMediaPaging.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeMediaPaging.swift; sourceTree = "<group>"; };
 		62715B51449F471C991D8DDC /* NativeMediaDetailsPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeMediaDetailsPanel.swift; sourceTree = "<group>"; };
 		A00000000000000000000036 /* NativeMemoryReviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeMemoryReviewView.swift; sourceTree = "<group>"; };
+		A0000000000000000000004B /* NativeDuplicateReviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeDuplicateReviewView.swift; sourceTree = "<group>"; };
 		A00000000000000000000035 /* NativeMemoryReviewStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeMemoryReviewStore.swift; sourceTree = "<group>"; };
         D10000000000000000000003 /* SharedLivePhoto.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = SharedLivePhoto.m; sourceTree = "<group>"; };
         D10000000000000000000004 /* SharedLivePhoto.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SharedLivePhoto.h; sourceTree = "<group>"; };
@@ -239,6 +241,7 @@
 				F91383CF575D4094A882FC04 /* MainlandMapBoundary.json */,
 				A00000000000000000000031 /* NativeMotion.swift */,
 				A00000000000000000000036 /* NativeMemoryReviewView.swift */,
+				A0000000000000000000004B /* NativeDuplicateReviewView.swift */,
 				A00000000000000000000035 /* NativeMemoryReviewStore.swift */,
 				A00000000000000000000021 /* NativeDesign.swift */,
 				909E85917534463CA4D9743A /* NativeInputHistory.swift */,
@@ -413,6 +416,7 @@
 				49A073F297A142C3981AC5ED /* NativeMediaDetailsPanel.swift in Sources */,
 				B00000000000000000000031 /* NativeMotion.swift in Sources */,
 				B00000000000000000000036 /* NativeMemoryReviewView.swift in Sources */,
+				B0000000000000000000004B /* NativeDuplicateReviewView.swift in Sources */,
 				B00000000000000000000035 /* NativeMemoryReviewStore.swift in Sources */,
 				B00000000000000000000021 /* NativeDesign.swift in Sources */,
 				34AA8874DEE6441D89B376C8 /* NativeInputHistory.swift in Sources */,

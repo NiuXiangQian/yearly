@@ -12,19 +12,94 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select, func
+from sqlalchemy import and_, case, select, func
+from sqlalchemy.orm import aliased
 
 from .accounts import record_change
 from .ai_search import chat, image_input
 from .config import settings
-from .db import get_db
-from .models import MediaFaceIndex, Media, MediaFile, MediaChild, MediaCuration, CurationBatch, DisplayPreview, VideoPreview
+from .db import get_db, now
+from .duplicates import VERSION as DUPLICATE_VERSION
+from .models import (
+    CurationBatch, DisplayPreview, Media, MediaChild, MediaCuration, MediaDuplicateIndex,
+    MediaDuplicatePair, MediaFaceIndex, MediaFile, TimelineShare, VideoPreview,
+)
 from .security import admin
 from .services import pin_manual_people, media_data, set_children, validate_children
+from .shares import shared_queries
 from .storage import get_storage
 
 router = APIRouter(prefix="/api/curation", tags=["影像整理"])
 QUALITY_VERSION = "visual-quality-v1"
+
+
+def duplicate_pair_query():
+    left, right = aliased(Media), aliased(Media)
+    return (
+        select(MediaDuplicatePair)
+        .join(left, left.id == MediaDuplicatePair.left_media_id)
+        .join(right, right.id == MediaDuplicatePair.right_media_id)
+        .where(MediaDuplicatePair.version == DUPLICATE_VERSION, left.status == "active", right.status == "active")
+    )
+
+
+@router.get("/duplicates")
+def duplicate_pairs(scope: Literal["pending", "reviewed"] = "pending", before: int | None = Query(None, ge=1),
+                    limit: int = Query(16, ge=1, le=32), db=Depends(get_db), user=Depends(admin)):
+    statuses = ("pending",) if scope == "pending" else ("duplicate", "different")
+    query = duplicate_pair_query().where(MediaDuplicatePair.status.in_(statuses))
+    if before is not None:
+        query = query.where(MediaDuplicatePair.id < before)
+    pairs = list(db.scalars(query.order_by(MediaDuplicatePair.id.desc()).limit(limit + 1)))
+    next_cursor = pairs[limit - 1].id if len(pairs) > limit else None
+    pairs = pairs[:limit]
+    ids = {mid for pair in pairs for mid in (pair.left_media_id, pair.right_media_id)}
+    items = []
+    if ids:
+        media = {row.id: row for row in db.scalars(select(Media).where(Media.id.in_(ids)))}
+        share_counts = dict.fromkeys(ids, 0)
+        shares = db.scalars(select(TimelineShare).where(TimelineShare.revoked.is_(False), TimelineShare.expires_at > now()))
+        for share in shares:
+            shared, _ = shared_queries(share)
+            for mid in db.scalars(shared.with_only_columns(Media.id).where(Media.id.in_(ids))):
+                share_counts[mid] += 1
+        for pair in pairs:
+            copies = (media[pair.left_media_id], media[pair.right_media_id])
+            recommended = max(copies, key=lambda m: (
+                m.media_type == "live_photo",
+                (m.width or 0) * (m.height or 0),
+                share_counts[m.id] > 0,
+                sum((m.taken_at_local is not None, m.latitude is not None, bool(m.device_model))),
+                -m.id,
+            ))
+            items.append(dict(
+                id=pair.id, kind=pair.kind, status=pair.status, recommended_id=recommended.id,
+                copies=[dict(media=media_data(m), active_share_count=share_counts[m.id]) for m in copies],
+            ))
+    current = MediaDuplicateIndex.version == DUPLICATE_VERSION
+    total, scanned, failed = db.execute(
+        select(
+            func.count(Media.id),
+            func.count(case((and_(current, MediaDuplicateIndex.fingerprint.is_not(None)), 1))),
+            func.count(case((and_(current, MediaDuplicateIndex.retry_at.is_not(None)), 1))),
+        ).outerjoin(MediaDuplicateIndex, MediaDuplicateIndex.media_id == Media.id)
+        .where(Media.status == "active", Media.purpose == "memory", Media.media_type.in_(("photo", "video", "live_photo")))
+    ).one()
+    return dict(items=items, next_cursor=next_cursor, scanned=scanned, total=total, failed=failed)
+
+
+class DuplicateReview(BaseModel):
+    status: Literal["duplicate", "different"]
+
+
+@router.post("/duplicates/{pair_id}")
+def review_duplicate(pair_id: int, data: DuplicateReview, db=Depends(get_db), user=Depends(admin)):
+    pair = db.scalar(duplicate_pair_query().where(MediaDuplicatePair.id == pair_id))
+    if pair is None:
+        raise HTTPException(404, "这组影像已不在重复检测列表")
+    pair.status = data.status
+    db.commit()
+    return dict(ok=True)
 
 
 def active(db, mid, lock=False):

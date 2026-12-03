@@ -11,6 +11,7 @@ from sqlalchemy import (
     JSON,
     Integer,
     Boolean,
+    LargeBinary,
     Numeric,
     Date,
     Time,
@@ -475,6 +476,32 @@ class CurationBatch(Base, Timestamp):
     before: Mapped[dict] = mapped_column(JSON)
     after: Mapped[dict] = mapped_column(JSON)
     undone: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class MediaDuplicateIndex(Base, Timestamp):
+    __tablename__ = "media_duplicate_index"
+    media_id: Mapped[int] = mapped_column(ForeignKey("media.id", ondelete="CASCADE"), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer)
+    band_0: Mapped[int | None] = mapped_column(Integer, index=True)
+    band_1: Mapped[int | None] = mapped_column(Integer, index=True)
+    band_2: Mapped[int | None] = mapped_column(Integer, index=True)
+    band_3: Mapped[int | None] = mapped_column(Integer, index=True)
+    fingerprint: Mapped[bytes | None] = mapped_column(LargeBinary)
+    retry_at: Mapped[datetime | None] = mapped_column(DT)
+
+
+class MediaDuplicatePair(Base, Timestamp):
+    __tablename__ = "media_duplicate_pair"
+    __table_args__ = (
+        UniqueConstraint("left_media_id", "right_media_id", name="uq_media_duplicate_pair"),
+        Index("ix_media_duplicate_pair_review", "version", "status", "id"),
+    )
+    id: Mapped[int] = mapped_column(ID, primary_key=True)
+    left_media_id: Mapped[int] = mapped_column(ForeignKey("media.id", ondelete="CASCADE"))
+    right_media_id: Mapped[int] = mapped_column(ForeignKey("media.id", ondelete="CASCADE"), index=True)
+    version: Mapped[int] = mapped_column(Integer)
+    kind: Mapped[str] = mapped_column(String(16))
+    status: Mapped[str] = mapped_column(String(16), default="pending")
 
 
 for table in Base.metadata.tables.values():

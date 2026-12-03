@@ -89,7 +89,9 @@ The default single API worker avoids keeping duplicate Python processes in memor
 
 The service listens only on `127.0.0.1`. `--forwarded-allow-ips=127.0.0.1` trusts proxy headers only from local Nginx. Do not expose port 8000 directly to the internet.
 
-Enable `yearly-previews.service` as well, or new videos will remain in the “preview preparing” state. Every 15 seconds it discovers completed new and historical uploads, transcodes them sequentially, and reuses copies by SHA-256. `imageio-ffmpeg` supplies a standalone FFmpeg executable. If no wheel is available for the platform, install system FFmpeg and set `IMAGEIO_FFMPEG_EXE=/absolute/path/ffmpeg`. It must support libx264, AAC, zscale, and tonemap. Transcoding uses two encoding threads; check temporary disk space and CPU quotas before deployment.
+Enable `yearly-previews.service` to generate covers and compressed videos for both new and existing media. The worker reuses previews by SHA-256. After applying migration `0033_media_duplicates`, restart the API and preview service to scan media with ready previews and save detection progress. Failed fingerprinting resumes after one hour. Use `--retry-failed` for an immediate retry of failed previews and fingerprints. Video matching samples compressed previews from temporary disk, so check temporary space and CPU quotas before deployment.
+
+`imageio-ffmpeg` supplies a standalone FFmpeg executable. If no wheel is available for the platform, install system FFmpeg and set `IMAGEIO_FFMPEG_EXE=/absolute/path/ffmpeg`. It must support libx264, AAC, zscale, and tonemap. Transcoding uses two encoding threads.
 
 ```bash
 # Process historical videos once instead of running a persistent worker.
