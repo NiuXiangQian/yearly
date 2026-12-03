@@ -31,12 +31,13 @@ struct NativeSharingView: View {
         case earliest = "从最早的回忆", year = "最近一年", halfYear = "最近半年", custom = "自定义"
     }
     private enum Route: Hashable {
-        case selection, profiles, history, cardCopy
+        case selection, profiles, history
+        case cardCopy(PendingShare)
         case link(Int, newlyCreated: Bool)
     }
-    private enum PendingShare {
+    private enum PendingShare: Hashable {
         case new(NativeShareDraft, NativeShareDuration)
-        case copy(NativeShare, NativeShareDuration)
+        case copy(Int, NativeShareDuration)
     }
     private struct Bounds: Decodable { let earliest: String?; let latest: String? }
 
@@ -63,7 +64,6 @@ struct NativeSharingView: View {
     @State private var confirming = false
     @State private var creating = false
     @State private var creationError = ""
-    @State private var pendingShare: PendingShare?
 
     init(session: NativeSession, day: String? = nil, selectedItems: [NativeTimelineItem]? = nil, batch: BatchScope? = nil) {
         self.selectedItems = selectedItems
@@ -202,21 +202,19 @@ struct NativeSharingView: View {
                     profileChoices
                 case .history:
                     history
-                case .cardCopy:
-                    if let pendingShare {
-                        NativeShareCardOptionsView(generate: { previous in
-                            switch pendingShare {
-                            case let .new(draft, _): return try await store.cardOptions(for: draft, previousRound: previous)
-                            case let .copy(share, _): return try await store.cardOptions(forCopyOf: share, previousRound: previous)
-                            }
-                        }, create: { choice in
-                            await createLink(for: pendingShare, cardCopy: choice)
-                        })
-                    }
+                case let .cardCopy(pendingShare):
+                    NativeShareCardOptionsView(generate: { previous in
+                        switch pendingShare {
+                        case let .new(draft, _): return try await store.cardOptions(for: draft, previousRound: previous)
+                        case let .copy(id, _): return try await store.cardOptions(forCopyOf: id, previousRound: previous)
+                        }
+                    }, create: { choice in
+                        await createLink(for: pendingShare, cardCopy: choice)
+                    })
                 case let .link(id, newlyCreated):
                     if let share = store.shares.first(where: { $0.id == id }) {
                         NativeShareLinkView(store: store, share: share, newlyCreated: newlyCreated, onDone: { dismiss() }) { duration, useAI in
-                            await proceed(with: .copy(share, duration), useAI: useAI)
+                            await proceed(with: .copy(share.id, duration), useAI: useAI)
                         }
                     }
                 }
@@ -227,8 +225,12 @@ struct NativeSharingView: View {
         .task { if selectedItems == nil && batch == nil { await loadBounds() } }
         .onChange(of: store.created?.id) { id in
             if let id {
-                if path.last == .cardCopy { path.removeLast() }
-                path.append(.link(id, newlyCreated: true))
+                let link = Route.link(id, newlyCreated: true)
+                if case .cardCopy? = path.last {
+                    path[path.count - 1] = link
+                } else {
+                    path.append(link)
+                }
             }
         }
     }
@@ -429,8 +431,7 @@ struct NativeSharingView: View {
 
     private func proceed(with share: PendingShare, useAI: Bool) async -> String {
         if useAI {
-            pendingShare = share
-            path.append(.cardCopy)
+            path.append(.cardCopy(share))
             return ""
         }
         return await createLink(for: share, cardCopy: nil)
@@ -449,9 +450,9 @@ struct NativeSharingView: View {
             if let created = store.created, created.id != previousID {
                 NativeInputHistory.shared.record(draft.title, for: .account(.shareTitle, scope: scope))
             }
-        case let .copy(original, duration):
+        case let .copy(id, duration):
             submittedDuration = duration
-            await store.createCopy(of: original, hours: duration.hours, cardCopy: cardCopy)
+            await store.createCopy(of: id, hours: duration.hours, cardCopy: cardCopy)
         }
         if let created = store.created, created.id != previousID {
             submittedDuration.rememberCustomHours(scope: scope)
@@ -630,7 +631,7 @@ private struct NativeShareCardOptionsView: View {
     }
 }
 
-private struct NativeShareDuration {
+private struct NativeShareDuration: Hashable {
     enum Preset: Int, CaseIterable {
         case hour = 1, day = 24, threeDays = 72, week = 168, custom = 0
 

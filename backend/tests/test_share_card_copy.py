@@ -19,7 +19,7 @@ def openai(monkeypatch):
     def respond(request):
         assert str(request.url) == "https://api.openai.com/v1/chat/completions"
         assert request.extensions["timeout"]["read"] == 14
-        assert request.extensions["timeout"]["connect"] == 12
+        assert request.extensions["timeout"]["connect"] == 18
         payload = json.loads(request.content)
         assert payload["store"] is False
         assert payload["response_format"]["type"] == "json_schema"

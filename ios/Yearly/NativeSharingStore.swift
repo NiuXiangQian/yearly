@@ -55,7 +55,7 @@ struct NativeShare: Decodable, Identifiable {
     }
 }
 
-struct NativeShareDraft {
+struct NativeShareDraft: Hashable {
     let title: String
     let start: Date
     let end: Date
@@ -127,10 +127,10 @@ struct NativeShareCardChoice {
         return try await session.post("/shares/card-copy-options", json: payload, invalidatesLists: false)
     }
 
-    func cardOptions(forCopyOf share: NativeShare, previousRound: String?) async throws -> NativeShareCardRound {
+    func cardOptions(forCopyOf shareID: Int, previousRound: String?) async throws -> NativeShareCardRound {
         var payload: [String: Any] = [:]
         payload["previous_round"] = previousRound
-        return try await session.post("/shares/\(share.id)/copy/card-copy-options", json: payload, invalidatesLists: false)
+        return try await session.post("/shares/\(shareID)/copy/card-copy-options", json: payload, invalidatesLists: false)
     }
 
     func create(_ draft: NativeShareDraft, hours: Int, cardCopy: NativeShareCardChoice? = nil) async {
@@ -173,14 +173,14 @@ struct NativeShareCardChoice {
         return share.link(site: session.site, recoveredToken: data.token)
     }
 
-    func createCopy(of share: NativeShare, hours: Int, cardCopy: NativeShareCardChoice? = nil) async {
+    func createCopy(of shareID: Int, hours: Int, cardCopy: NativeShareCardChoice? = nil) async {
         guard !busy, (1...168).contains(hours) else { return }
         busy = true; error = ""
         defer { busy = false }
         do {
             var payload: [String: Any] = ["hours": hours]
             payload["card_copy"] = cardCopy?.payload
-            let result: NativeShare = try await session.post("/shares/\(share.id)/copy", json: payload)
+            let result: NativeShare = try await session.post("/shares/\(shareID)/copy", json: payload)
             created = result
             shares.insert(result, at: 0)
         } catch { self.error = friendly(error) }
