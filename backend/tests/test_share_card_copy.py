@@ -19,6 +19,7 @@ def openai(monkeypatch):
     def respond(request):
         assert str(request.url) == "https://api.openai.com/v1/chat/completions"
         assert request.extensions["timeout"]["read"] == 10
+        assert request.extensions["timeout"]["connect"] == 12
         payload = json.loads(request.content)
         assert payload["store"] is False
         assert payload["response_format"]["type"] == "json_schema"
@@ -39,9 +40,9 @@ def openai(monkeypatch):
         yield prompts, replies
 
 
-def add_media(db, title, *, description=None, owner=1, batch="", allowed=True, profile=None):
+def add_media(db, title, *, description=None, owner=1, batch="", allowed=True, profile=None, taken_at=None):
     media = Media(owner_id=owner, media_type="photo", status="active", title=title,
-                  batch_name=batch, link_share_allowed=allowed, remark="私人备注")
+                  batch_name=batch, link_share_allowed=allowed, remark="私人备注", taken_at_local=taken_at)
     db.add(media)
     db.flush()
     if description:
@@ -138,12 +139,39 @@ def test_date_card_uses_only_the_eligible_diary_titles(context, openai):
     assert item["card_title"] == "种花这一天"
     assert prompts[0] == {
         "分享范围": "2026-05-01 至 2026-05-02 的回忆",
+        "还有未列出的内容": False,
         "影像样本": [],
         "日记标题样本": ["第一次种花"],
     }
     client.put("/api/timeline/days/2026-05-01/sharing", json={"share_allowed": False})
     link = f"/api/public/shares/{item['token']}"
     assert client.get(link).json()["share"]["card_title"] == "我们的家庭相册"
+
+
+@pytest.mark.parametrize(("media_count", "diary_count", "has_more"), [
+    (8, 4, False),
+    (9, 4, True),
+    (8, 5, True),
+])
+def test_card_reports_full_or_partial_coverage_of_visible_content(context, openai, media_count, diary_count, has_more):
+    prompts, replies = openai
+    day = datetime(2026, 5, 1)
+    with context.db() as db:
+        for n in range(media_count):
+            add_media(db, f"照片 {n}", taken_at=day)
+        add_media(db, "不允许分享的照片", taken_at=day, allowed=False)
+        db.add_all([Event(title=f"日记 {n}", content="", created_by=1, start_at=day) for n in range(diary_count)])
+        db.add(Event(title="不允许分享的日记", content="", created_by=1, start_at=day, share_allowed=False))
+        db.commit()
+    replies.append(("五月的照片和日记", "把五月的照片和日记放在一起，发给大家看看。"))
+
+    item = create_share(context.client, start_date="2026-05-01", end_date="2026-05-01")
+
+    assert item["card_copy_generated"]
+    assert prompts[0]["还有未列出的内容"] is has_more
+    assert len(prompts[0]["影像样本"]) == 8
+    assert len(prompts[0]["日记标题样本"]) == 4
+    assert "不允许分享" not in json.dumps(prompts[0], ensure_ascii=False)
 
 
 def test_opt_out_unavailable_provider_and_empty_scope_keep_normal_sharing(context, openai, monkeypatch):
