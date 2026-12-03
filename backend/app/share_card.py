@@ -56,7 +56,7 @@ def generate_card_copy(db, share, media, events):
             json.dumps(context, ensure_ascii=False),
             ShareCardCopy,
             temperature=0.75,
-            timeout=httpx.Timeout(10, connect=4),
+            timeout=httpx.Timeout(10, connect=12),
         )
     except HTTPException:
         return None
