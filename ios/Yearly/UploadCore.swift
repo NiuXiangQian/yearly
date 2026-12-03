@@ -152,6 +152,7 @@ struct UploadItem: Codable, Identifiable {
     var archiveDate: String?
     var permissions: UploadPermissions?
     var confirmed = false
+    var inUploadBatch: Bool?
     var requestStarted = false
     var mediaID: Int?
     var duplicate = false
@@ -227,13 +228,23 @@ struct UploadItem: Codable, Identifiable {
     }
 }
 
-struct ByteProgress {
+struct ByteProgress: Equatable {
     let processed: Int64
     let total: Int64?
 
     var fraction: Double? {
         guard let total, total > 0 else { return nil }
         return min(1, Double(processed) / Double(total))
+    }
+
+    var byteCountText: String {
+        let sent = ByteCountFormatter.string(fromByteCount: processed, countStyle: .file)
+        guard let total else { return "\(sent) · 总大小待确认" }
+        return "\(sent) / \(ByteCountFormatter.string(fromByteCount: total, countStyle: .file))"
+    }
+
+    var percentageText: String? {
+        fraction?.formatted(.percent.precision(.fractionLength(0...1)))
     }
 
     func remainingTime(bytesPerSecond: Double) -> Double? {

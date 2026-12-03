@@ -101,7 +101,8 @@ struct NativeUploadView: View {
     private var canAdd: Bool { account != nil && !openingPicker && addingCount == 0 }
     private var canUpload: Bool { account != nil && session.canEdit && addingCount == 0 && !selectedUploads.isEmpty && batchNameError == nil }
     private var batchResult: (title: String, detail: String, ids: [Int], success: Bool)? {
-        let group = items.filter { queue.uploadGroup.contains($0.id) }
+        let batch = queue.uploadGroup
+        let group = items.filter { batch.contains($0.id) }
         guard !group.isEmpty, group.allSatisfy({ $0.isTerminal || $0.phase == .failed }) else { return nil }
         let completed = group.filter { $0.phase == .complete }
         let administratorsOnly = completed.filter { $0.permissions?.adminsOnly == true }.count
@@ -125,11 +126,6 @@ struct NativeUploadView: View {
         ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
 
-    private func progressLabel(_ progress: ByteProgress) -> String {
-        guard let total = progress.total else { return "\(bytesLabel(progress.processed)) · 总大小待确认" }
-        return "\(bytesLabel(progress.processed)) / \(bytesLabel(total))"
-    }
-
     @ViewBuilder private var preparationSection: some View {
         let preparingItems = preparing
         let ready = readyItems
@@ -143,7 +139,7 @@ struct NativeUploadView: View {
             let total = knownSizes.count == preparingItems.count ? readyBytes + knownSizes.reduce(0, +) : nil
             let progress = ByteProgress(processed: samples.reduce(readyBytes) { $0 + $1.bytesRead }, total: total)
             let count = "\(ready.count) / \(ready.count + preparingItems.count) 项就绪"
-            let read = "已读取 \(progressLabel(progress))"
+            let read = "已读取 \(progress.byteCountText)"
             let cloudDownloads = samples.compactMap(\.iCloudFraction)
             let iCloud = cloudDownloads.count > 1 ? "\(cloudDownloads.count) 项从 iCloud 下载" : cloudDownloads.first.map {
                 "iCloud 下载 \($0.formatted(.percent.precision(.fractionLength(0))))"
@@ -207,25 +203,19 @@ struct NativeUploadView: View {
         }
     }
 
-    private func uploadSummary(active: [UploadItem], preparing: [UploadItem], waitingForSpace: Int) -> some View {
-        let completed = finished.filter { $0.phase == .complete && queue.uploadGroup.contains($0.id) }
-        let group = active + completed
-        let knownOriginalSizes = preparing.compactMap(\.sourceByteCount)
-        let total = knownOriginalSizes.count == preparing.count
-            ? group.reduce(0) { $0 + $1.size } + knownOriginalSizes.reduce(0, +)
-            : nil
-        let progress = ByteProgress(processed: group.reduce(0) { $0 + queue.bytesSent($1) }, total: total)
+    private func uploadSummary(active: [UploadItem], preparing: [UploadItem], waitingForSpace: Int,
+                               paused: Int, awaitingReview: Int, progress: ByteProgress) -> some View {
         let remainingBytes = active.reduce(0) { $0 + $1.size - queue.bytesSent($1) }
         let activeIDs = Set(active.map(\.id))
         let sending = active.filter { $0.phase == .uploading }.count
         let retrying = active.filter { $0.phase == .queued && $0.retry != nil }.count
-        let percent = progress.fraction?.formatted(.percent.precision(.fractionLength(0...1)))
         return VStack(alignment: .leading, spacing: 8) {
             Text("上传进度")
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
             let waiting = active.count - sending - retrying
-            let status = [(sending, "进行中"), (waiting, "排队"), (retrying, "等待自动重试"), (preparing.count - waitingForSpace, "准备原件")]
+            let status = [(sending, "进行中"), (waiting, "排队"), (retrying, "等待自动重试"),
+                          (preparing.count - waitingForSpace, "准备原件"), (paused, "已暂停"), (awaitingReview, "待确认原件")]
                 .filter { $0.0 > 0 }.map { "\($0.0) 项\($0.1)" }.joined(separator: "，")
             Text(status.isEmpty ? "等待原件就绪" : status)
                 .font(.subheadline)
@@ -239,8 +229,8 @@ struct NativeUploadView: View {
                     .accessibilityLabel("上传进度")
                     .accessibilityIdentifier("upload-batch-progress")
             }
-            let sent = "已发送 \(progressLabel(progress))"
-            Text(percent.map { "\(sent) · \($0)" } ?? sent).monospacedDigit()
+            let sent = "已发送 \(progress.byteCountText)"
+            Text(progress.percentageText.map { "\(sent) · \($0)" } ?? sent).monospacedDigit()
                 .font(.caption).foregroundStyle(NativeTheme.secondaryText)
             if sending > 0 {
                 let activity = queue.uploadActivity(for: active)
@@ -255,13 +245,15 @@ struct NativeUploadView: View {
                 .font(.caption)
                 .foregroundStyle(NativeTheme.secondaryText)
             }
-            Button { queue.pauseUploads() } label: {
-                Label("暂停上传", systemImage: "pause")
+            if !active.isEmpty || !preparing.isEmpty {
+                Button { queue.pauseUploads() } label: {
+                    Label("暂停上传", systemImage: "pause")
+                }
+                .buttonStyle(UploadTaskActionStyle(emphasized: true))
+                .disabled(!session.canEdit)
+                .accessibilityHint("暂停这些文件的上传和原件准备")
+                .accessibilityIdentifier("upload-pause-queue")
             }
-            .buttonStyle(UploadTaskActionStyle(emphasized: true))
-            .disabled(!session.canEdit)
-            .accessibilityHint("暂停这些文件的上传和原件准备")
-            .accessibilityIdentifier("upload-pause-queue")
         }
         .padding(.vertical, 8)
     }
@@ -737,7 +729,7 @@ struct NativeUploadView: View {
             }
             if !item.warning.isEmpty { Text(item.warning).font(.caption).foregroundStyle(.orange) }
             if let progress {
-                Text(item.phase == .preparing ? "已读取 \(progressLabel(progress))" : "已发送 \(progressLabel(progress))")
+                Text(item.phase == .preparing ? "已读取 \(progress.byteCountText)" : "已发送 \(progress.byteCountText)")
                     .font(.caption)
             }
             if !item.message.isEmpty && item.phase != .uploading {
@@ -825,9 +817,13 @@ struct NativeUploadView: View {
             case .transfers:
                 let active = activeTransfers
                 let preparing = preparingTransfers
+                let batch = queue.uploadGroup
+                let paused = queue.pausedConfirmedUploadIDs.intersection(batch).count
+                let awaitingReview = awaitingApproval.filter { batch.contains($0.id) }.count
                 let waitingCount = preparing.filter { queue.preparationsWaitingForSpace.contains($0.id) }.count
-                if !active.isEmpty || !preparing.isEmpty {
-                    uploadSummary(active: active, preparing: preparing, waitingForSpace: waitingCount)
+                if !batch.isEmpty && (!active.isEmpty || !preparing.isEmpty || paused > 0 || awaitingReview > 0) {
+                    uploadSummary(active: active, preparing: preparing, waitingForSpace: waitingCount, paused: paused,
+                                  awaitingReview: awaitingReview, progress: queue.batchProgress(for: batch).bytes)
                         .listRowBackground(NativeTheme.surface)
                         .listRowSeparator(.hidden)
                 }

@@ -142,9 +142,12 @@ final class YearlyAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificati
         let content = UNMutableNotificationContent()
         content.interruptionLevel = .passive
         switch update {
-        case .waiting(let count):
+        case .progress(let progress):
+            content.title = "后台上传进度"
+            content.body = progressText(progress)
+        case .waiting(let count, let progress):
             content.title = "上传进度已保存"
-            content.body = "\(count) 项等待续传。获得后台运行时间或返回 App 后继续。"
+            content.body = "\(progressText(progress))。\(count) 项等待续传。"
         case .finished(let completed, let interrupted):
             content.title = interrupted == 0 ? "后台上传完成" : "后台上传结果"
             let counts = [(completed, "已处理"), (interrupted, "待查看")]
@@ -157,6 +160,11 @@ final class YearlyAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificati
             guard await canPost(to: center), !Task.isCancelled else { return }
             try? await center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
         }
+    }
+
+    private static func progressText(_ progress: UploadQueue.BatchProgress) -> String {
+        ["\(progress.completed) / \(progress.total) 项已处理", "已发送 \(progress.bytes.byteCountText)", progress.bytes.percentageText]
+            .compactMap { $0 }.joined(separator: " · ")
     }
 
     private static func canPost(to center: UNUserNotificationCenter) async -> Bool {

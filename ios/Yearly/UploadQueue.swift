@@ -20,8 +20,15 @@ import Photos
         }
     }
 
+    struct BatchProgress: Equatable {
+        let bytes: ByteProgress
+        let completed: Int
+        let total: Int
+    }
+
     enum BackgroundUpdate: Equatable {
-        case waiting(Int)
+        case progress(BatchProgress)
+        case waiting(remaining: Int, progress: BatchProgress)
         case finished(completed: Int, interrupted: Int)
     }
 
@@ -51,7 +58,7 @@ import Photos
     var uploadRate: Double? { uploadTiming.bytesPerSecond() }
     @Published private(set) var preparations: [UUID: Preparation] = [:]
     @Published private(set) var preparationsWaitingForSpace: Set<UUID> = []
-    @Published private(set) var uploadGroup: Set<UUID> = []
+    var uploadGroup: Set<UUID> { confirmedUploadIDs { $0.inUploadBatch == true } }
     private var hasBackgroundRetryExecution = false
     var scheduleBackgroundWake: ((Date?) -> Void)?
     private var store: UploadStore?
@@ -75,6 +82,8 @@ import Photos
     private var preparingForBackground = false
     private var recoveredTransferCleanup: Task<Void, Never>?
     private var backgroundBatch: Set<UUID> = []
+    private var lastBackgroundProgress: (snapshot: BatchProgress, sentAt: ContinuousClock.Instant)?
+    private var pendingBackgroundProgress: Task<Void, Never>?
     private let backgroundExecution: UploadBackgroundExecution?
     private let backgroundTransport: BackgroundUploadTransport?
     private let reportBackgroundUpdate: @MainActor (BackgroundUpdate) -> Void
@@ -126,8 +135,8 @@ import Photos
         let changed = self.session !== session || configuredOwnerID != ownerID
         if changed, configuredOwnerID != nil {
             backgroundBatch = []
+            resetBackgroundProgress()
             pauseAll()
-            uploadGroup = []
         }
         configuredOwnerID = ownerID
         self.site = session.site
@@ -138,9 +147,20 @@ import Photos
                 items(for: session).filter { !$0.isTerminal && ($0.confirmed || $0.requestStarted) }
             ) ?? ""
         }
-        if changed, backgroundExecution != nil, session.canEdit,
-           items(for: session).contains(where: { $0.phase == .queued || $0.phase.isPendingPreparation }) {
-            uploadGroup.formUnion(activeConfirmedUploadIDs)
+        guard changed, backgroundExecution != nil, session.canEdit else { return }
+        if uploadGroup.isEmpty {
+            let unfinished = confirmedUploadIDs { $0.phase.canPause || $0.phase == .paused || $0.awaitsOriginalApproval }
+            if !unfinished.isEmpty {
+                // An existing named batch can retain its completed items on the first launch after upgrade.
+                let name = UploadItem.commonBatchName(in: items.filter { unfinished.contains($0.id) })
+                let restored = confirmedUploadIDs {
+                    unfinished.contains($0.id) || (name == $0.batchName && ($0.phase == .complete || $0.phase == .skipped))
+                }
+                for index in items.indices where restored.contains(items[index].id) { items[index].inUploadBatch = true }
+                do { try persist() } catch { return }
+            }
+        }
+        if items(for: session).contains(where: { $0.phase == .queued || $0.phase.isPendingPreparation }) {
             suspended = false
             start()
         }
@@ -215,6 +235,23 @@ import Photos
     func bytesSent(_ item: UploadItem) -> Int64 {
         let inFlight = item.phase == .uploading ? inFlightBytes[item.id] ?? 0 : 0
         return min(item.size, item.uploadedBytes + inFlight)
+    }
+
+    func batchProgress(for ids: Set<UUID>) -> BatchProgress {
+        var sent: Int64 = 0
+        var expected: Int64? = 0
+        var completed = 0
+        var total = 0
+        for item in items where ids.contains(item.id) && item.confirmed && item.phase != .cancelled {
+            total += 1
+            if item.phase == .complete || item.phase == .skipped { completed += 1 }
+            if item.phase == .skipped { continue }
+            sent += bytesSent(item)
+            let size = item.resources.isEmpty ? item.sourceByteCount : item.size
+            if let sum = expected, let size { expected = sum + size }
+            else { expected = nil }
+        }
+        return BatchProgress(bytes: ByteProgress(processed: sent, total: expected), completed: completed, total: total)
     }
 
     func setBackgroundRetryExecution(_ active: Bool) {
@@ -320,7 +357,7 @@ import Photos
         beginBatchIfNeeded()
         var skipped: [UUID] = []
         for index in targets {
-            uploadGroup.insert(items[index].id)
+            items[index].inUploadBatch = true
             if !items[index].requestStarted {
                 items[index].childIDs = childIDs
                 items[index].batchName = batchName
@@ -341,7 +378,7 @@ import Photos
             $0.id == id && $0.ownerID == session.account?.id && $0.site == session.site.url.absoluteString && $0.awaitsOriginalApproval
         }) else { return }
         beginBatchIfNeeded()
-        uploadGroup.insert(id)
+        items[index].inUploadBatch = true
         let skipped = enqueuePreparedUpload(at: index).map { [$0] } ?? []
         startConfirmedUploads(skipping: skipped)
     }
@@ -411,11 +448,9 @@ import Photos
         }
         guard !matches.isEmpty else { return }
         let uploads = matches.filter { items[$0].confirmed }.map { items[$0].id }
-        if !uploads.isEmpty {
-            beginBatchIfNeeded()
-            uploadGroup.formUnion(uploads)
-        }
+        if !uploads.isEmpty, uploadGroup.isDisjoint(with: uploads) { beginBatchIfNeeded() }
         for i in matches {
+            if items[i].confirmed { items[i].inUploadBatch = true }
             if workers[items[i].id] != nil {
                 pendingResumes.insert(items[i].id)
                 continue
@@ -439,8 +474,9 @@ import Photos
         items[index].duplicateRecordCleared = nil
     }
     private func beginBatchIfNeeded() {
-        if !items.contains(where: { uploadGroup.contains($0.id) && !$0.isTerminal && $0.phase != .failed }) {
-            uploadGroup = []
+        let batch = uploadGroup
+        if !items.contains(where: { batch.contains($0.id) && !$0.isTerminal && $0.phase != .failed }) {
+            for index in items.indices where batch.contains(items[index].id) { items[index].inUploadBatch = nil }
             uploadTiming = UploadTiming()
         }
     }
@@ -499,12 +535,12 @@ import Photos
             let item = items[index]
             pendingResumes.remove(item.id)
             items[index].confirmed = false
+            items[index].inUploadBatch = nil
             items[index].retainsCancelledSelection = nil
             if item.phase.needsPreparation { continue }
             workers[item.id]?.task.cancel()
             requeue(at: index)
         }
-        uploadGroup.subtract(targets)
         do {
             try persist()
             suspended = false
@@ -556,6 +592,7 @@ import Photos
         updatePreparationSpaceWait(preparationsWaitingForSpace)
         updateBackgroundWake()
         trackBackgroundBatch()
+        reportBackgroundProgress(immediate: true)
         beginBackgroundExecution()
     }
     func enteredForeground() {
@@ -577,14 +614,44 @@ import Photos
     private func trackBackgroundBatch() {
         guard inBackground, !suspended else { return }
         let active = activeConfirmedUploadIDs
-        guard !active.isDisjoint(with: workers.keys) else { return }
+        guard !active.isEmpty else { return }
+        backgroundBatch.formUnion(uploadGroup)
         backgroundBatch.formUnion(active)
+    }
+
+    private func reportBackgroundProgress(immediate: Bool = false) {
+        guard inBackground, !suspended, !backgroundBatch.isEmpty else { return }
+        let now = ContinuousClock.now
+        if !immediate, let next = lastBackgroundProgress?.sentAt.advanced(by: .seconds(4)), now < next {
+            if pendingBackgroundProgress == nil {
+                pendingBackgroundProgress = Task { [weak self] in
+                    try? await Task.sleep(until: next, clock: .continuous)
+                    guard !Task.isCancelled, let self else { return }
+                    self.pendingBackgroundProgress = nil
+                    self.reportBackgroundProgress(immediate: true)
+                }
+            }
+            return
+        }
+        pendingBackgroundProgress?.cancel()
+        pendingBackgroundProgress = nil
+        let progress = batchProgress(for: backgroundBatch)
+        guard progress.total > 0, progress != lastBackgroundProgress?.snapshot else { return }
+        lastBackgroundProgress = (progress, now)
+        reportBackgroundUpdate(.progress(progress))
+    }
+
+    private func resetBackgroundProgress() {
+        pendingBackgroundProgress?.cancel()
+        pendingBackgroundProgress = nil
+        lastBackgroundProgress = nil
     }
 
     private func reportBackgroundResult() {
         guard !backgroundBatch.isEmpty, backgroundBatch.isDisjoint(with: activeConfirmedUploadIDs) else { return }
         let observed = items.filter { backgroundBatch.contains($0.id) }
         backgroundBatch = []
+        resetBackgroundProgress()
         guard inBackground else { return }
         let completed = observed.filter { $0.phase == .complete || $0.phase == .skipped }.count
         let interrupted = observed.filter { $0.phase == .paused || $0.phase == .failed || $0.awaitsOriginalApproval }.count
@@ -620,11 +687,15 @@ import Photos
         do { try persist() } catch { deferredForBackgroundExecution = false; return }
         updateBackgroundWake()
         let count = backgroundBatch.intersection(activeConfirmedUploadIDs).count
-        if count > 0 { reportBackgroundUpdate(.waiting(count)) }
+        if count > 0 {
+            resetBackgroundProgress()
+            reportBackgroundUpdate(.waiting(remaining: count, progress: batchProgress(for: backgroundBatch)))
+        }
     }
     private func start() {
         defer {
             reportBackgroundResult()
+            reportBackgroundProgress()
             updateBackgroundWake()
         }
         guard !suspended, let session, session.canEdit, let ownerID = session.account?.id,
@@ -853,6 +924,7 @@ import Photos
         // The user can confirm or return this item while PhotoKit is preparing its bytes.
         let current = items[index]
         prepared.confirmed = current.confirmed
+        prepared.inUploadBatch = current.inUploadBatch
         prepared.childIDs = current.childIDs
         prepared.batchName = current.batchName
         prepared.archiveDate = current.archiveDate
@@ -866,7 +938,7 @@ import Photos
 
     private func uploadItem(at index: Int, session: NativeSession, store: UploadStore) async throws {
         let id = items[index].id
-        uploadGroup.insert(id)
+        items[index].inUploadBatch = true
         uploadTiming.begin()
         if recoveredTransferCleanup == nil, let backgroundTransport, !inBackground {
             // All files must wait for the same cleanup before reconciling COS state.
@@ -882,6 +954,7 @@ import Photos
             guard let self, self.activeServices[id] === service, self.items[index].phase == .uploading else { return }
             self.uploadTiming.record(sent)
             self.inFlightBytes[id] = inFlight
+            self.reportBackgroundProgress()
         }
         let reportActivity: @MainActor (Set<UploadActivity>) -> Void = { stages in
             self.setUploadActivity(stages, for: id)
@@ -951,6 +1024,7 @@ import Photos
                     self.items[index].resources[r].complete = complete
                     self.inFlightBytes[id] = nil
                     try self.persist()
+                    self.reportBackgroundProgress()
                 }
             }
             guard items[index].resources.allSatisfy(\.complete) else { throw UploadFailure(message: "仍有未通过完整性校验的资源。") }
