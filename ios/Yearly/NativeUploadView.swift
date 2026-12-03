@@ -375,8 +375,8 @@ struct NativeUploadView: View {
             if hasLimitedAccess {
                 Button { presentLimitedPicker() } label: { Label("管理允许访问的照片", systemImage: "photo.on.rectangle") }
             }
-            Button { IOSUploadNotifications.requestPermission(openSettingsOtherwise: true) } label: {
-                Label("后台上传提醒", systemImage: "bell")
+            Button { IOSUploadNotifications.openSettings() } label: {
+                Label("后台上传通知", systemImage: "bell")
             }
         } label: {
             Label("任务操作", systemImage: "ellipsis.circle")

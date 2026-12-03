@@ -15,7 +15,6 @@
     <key>UILaunchScreen</key><dict/>
     <key>UIBackgroundModes</key><array><string>processing</string></array>
     <key>BGTaskSchedulerPermittedIdentifiers</key><array>
-        <string>$(PRODUCT_BUNDLE_IDENTIFIER).upload</string>
         <string>$(PRODUCT_BUNDLE_IDENTIFIER).upload-retry</string>
     </array>
     <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>

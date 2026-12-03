@@ -258,7 +258,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         try await wait("both Live Photo resources complete in background") { !first.running }
         precondition(first.items.allSatisfy { $0.phase == .complete && $0.resources.allSatisfy(\.complete) })
         precondition(lease.begins >= 2 && lease.expiration == nil)
-        precondition(updates == [.started(2), .finished(completed: 2, interrupted: 0)],
+        precondition(updates == [.finished(completed: 2, interrupted: 0)],
                      "Background updates must summarize the confirmed batch once")
         let puts = BackgroundHTTP.captured().filter { $0.httpMethod == "PUT" }
         precondition(puts.count > 2)
@@ -278,11 +278,6 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
             parallel.items.prefix(3).allSatisfy { $0.uploadedBytes == $0.size - 4 }
         }
         precondition(parallel.items.map(\.phase) == [.uploading, .uploading, .uploading, .queued, .queued])
-        let partial = parallel.batchProgress(for: Set(ids))
-        let firstThree = parallel.items.prefix(3)
-        precondition(partial.checkedBytes == firstThree.reduce(0) { $0 + $1.size })
-        precondition(partial.uploadedBytes == firstThree.reduce(0) { $0 + parallel.bytesSent($1) })
-        precondition(partial.uploadedBytes >= partial.checkedBytes - 12 && !partial.succeeded)
         BackgroundHTTP.acknowledgeFirstPart(of: ids[1])
         try await wait("the fourth starts as soon as the middle file finishes") {
             parallel.items[1].phase == .complete && parallel.items[3].uploadedBytes == parallel.items[3].size - 4
@@ -298,8 +293,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         BackgroundHTTP.release()
         try await wait("all five files including the resumed file complete") { !parallel.running }
         precondition(parallel.items.allSatisfy { $0.phase == .complete })
-        let completedBatch = parallel.batchProgress(for: Set(ids))
-        precondition(completedBatch.succeeded && completedBatch.uploadedBytes == completedBatch.totalBytes)
+        precondition(parallel.items.allSatisfy { parallel.bytesSent($0) == $0.size })
         let parallelCreates = BackgroundHTTP.captured().compactMap { $0.value(forHTTPHeaderField: "Idempotency-Key") }
         precondition(parallelCreates.count == 5 && Set(parallelCreates).count == 5)
 
@@ -421,20 +415,17 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         try await wait("control request") { BackgroundHTTP.waiting() }
         expired.enteredBackground(); shortLease.expire(); BackgroundHTTP.release()
         try await wait("control request cancellation") { !expired.running }
-        precondition(expired.items[0].phase == .queued && deferredUpdates == [.started(1), .waiting(1)])
+        precondition(expired.items[0].phase == .queued && deferredUpdates == [.waiting(1)])
         expired.enteredForeground()
         try await wait("foreground recovery") { !expired.running }
-        precondition(expired.items[0].phase == .complete)
+        precondition(expired.items[0].phase == .complete && deferredUpdates == [.waiting(1)])
 
         BackgroundHTTP.reset(hold: "/yearly/api/uploads")
         let controlLease = ExecutionLease()
         let interrupted = try queue("saved-on-expiration", count: 4, execution: controlLease,
                                     phases: [.queued, .paused, .failed, .cancelled])
-        interrupted.setContinuedExecution(true)
         try await wait("create request before system expiration") { BackgroundHTTP.waiting() }
         interrupted.enteredBackground()
-        let savedIDs = interrupted.activeConfirmedUploadIDs
-        precondition(interrupted.expireContinuedExecution(for: savedIDs) == .saved)
         controlLease.expire()
         let savedStore = try UploadStore(directory: root.appendingPathComponent("saved-on-expiration"))
         let saved = try JSONDecoder().decode([UploadItem].self, from: Data(contentsOf: savedStore.manifest))
@@ -453,22 +444,23 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
 
         BackgroundHTTP.reset(hold: "later part signatures")
         let signingLease = ExecutionLease()
-        let signing = try queue("expire-during-sign", execution: signingLease, phases: [.queued])
+        var signingUpdates: [UploadQueue.BackgroundUpdate] = []
+        let signing = try queue("expire-during-sign", execution: signingLease, phases: [.queued],
+                               updates: { signingUpdates.append($0) })
         var backgroundWake: Date?
         signing.scheduleBackgroundWake = { backgroundWake = $0 }
-        signing.setContinuedExecution(true)
         try await wait("request for the second part signature") { BackgroundHTTP.waiting() && signing.items[0].uploadedBytes == 4 }
         signing.enteredBackground()
-        let signingIDs = signing.activeConfirmedUploadIDs
-        precondition(signing.items[0].uploadedBytes == 4 && signing.expireContinuedExecution(for: signingIDs) == .saved)
         signingLease.expire()
         precondition(signing.items[0].phase == .queued && signing.items[0].uploadedBytes == 4)
+        precondition(signingUpdates == [.waiting(1)])
         precondition(backgroundWake != nil && !transport.hasPendingTransfers,
                      "A revoked signing lease must have a background wake even with no active daemon PUT")
         signing.setBackgroundRetryExecution(true) // The system can wake us before the old worker unwinds.
         BackgroundHTTP.release()
         try await wait("background wake continues from the saved server part") { !signing.running }
         precondition(signing.items[0].phase == .complete)
+        precondition(signingUpdates == [.waiting(1), .finished(completed: 1, interrupted: 0)])
         signing.setBackgroundRetryExecution(false)
         precondition(backgroundWake == nil)
         let firstPartRequests = BackgroundHTTP.captured().filter { $0.httpMethod == "PUT" && $0.url!.lastPathComponent == "1" }
@@ -499,11 +491,12 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
 
         BackgroundHTTP.reset()
         BackgroundHTTP.rejectPUT = true
-        let failure = try queue("failure")
+        var failureUpdates: [UploadQueue.BackgroundUpdate] = []
+        let failure = try queue("failure", updates: { failureUpdates.append($0) })
         failure.retryInterrupted(); failure.enteredBackground()
         try await wait("failed PUT") { !failure.running }
         precondition(failure.items[0].phase == .failed && !failure.items[0].resources[0].complete)
-        precondition(failure.expireContinuedExecution(for: [failure.items[0].id]) == .interrupted)
+        precondition(failureUpdates == [.finished(completed: 0, interrupted: 1)])
         precondition(!BackgroundHTTP.captured().contains { $0.url!.path.hasSuffix("/complete") })
         BackgroundHTTP.rejectPUT = false
         failure.retryInterrupted()
@@ -518,67 +511,48 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         precondition(restored.items.allSatisfy { $0.phase == .complete })
 
         BackgroundHTTP.reset(hold: "/parts/")
-        let systemLease = ExecutionLease()
         var notifications: [UploadQueue.BackgroundUpdate] = []
-        let continued = try queue("continued-processing", count: 2, execution: systemLease, updates: { notifications.append($0) })
-        var requests = 0
-        continued.requestContinuedExecution = { [weak continued] in
-            requests += 1
-            continued?.setContinuedExecution(true)
-        }
-        continued.retryInterrupted()
-        try await wait("both checked files have direct PUTs while continued processing is granted") {
+        let mixed = try queue("mixed-notification", count: 2, phases: [.queued, .queued], updates: { notifications.append($0) })
+        try await wait("both files have uploads in flight before the scene changes") {
             BackgroundHTTP.captured().filter { $0.httpMethod == "PUT" }.count == 4
         }
-        let continuedIDs = continued.activeConfirmedUploadIDs
-        continued.prepareForBackground()
-        continued.enteredBackground()
-        precondition(requests == 1 && continuedIDs.count == 2)
-        precondition(transport.hasPendingTransfers && systemLease.begins == 0 && notifications.isEmpty,
-                     "Continued execution coordinates the queue while the daemon owns the background PUTs")
-        let initial = continued.batchProgress(for: continuedIDs)
-        precondition(initial.totalBytes > 0 && initial.totalItems == 2 && initial.hasActiveUploads && !initial.succeeded)
-        precondition(continued.items.allSatisfy { continued.uploadStatus(for: $0) == UploadActivity.transferring.rawValue })
-        precondition(initial.remainingBytes == initial.totalBytes)
-        precondition(initial.uploadedBytes == 0 && initial.checkedBytes == initial.totalBytes)
-        precondition(initial.completedWork > 0 && initial.completedWork < initial.totalWork)
-        try await wait("four background PUTs arrive before releasing the mock server") {
-            BackgroundHTTP.captured().filter { $0.httpMethod == "PUT" }.count == 8
-        }
+        mixed.enteredBackground()
+        try await wait("background session owns the first four PUTs") { BackgroundHTTP.captured().filter { $0.httpMethod == "PUT" }.count == 8 }
+        mixed.enteredForeground()
+        try await wait("foreground session takes back the four PUTs") { BackgroundHTTP.captured().filter { $0.httpMethod == "PUT" }.count == 12 }
+        mixed.enteredBackground()
+        try await wait("second switch returns the same PUTs to the daemon") { BackgroundHTTP.captured().filter { $0.httpMethod == "PUT" }.count == 16 }
+        precondition(notifications.isEmpty, "Switching scenes must not post upload notices")
+        BackgroundHTTP.putError = .badURL
+        BackgroundHTTP.putErrorPath = "/parts/\(mixed.items[1].id.uuidString.lowercased())-original/1"
         BackgroundHTTP.release()
-        try await wait("both uploads complete during continued processing") { !continued.running }
-        let done = continued.batchProgress(for: continuedIDs)
-        precondition(done.completedItems == 2 && done.uploadedBytes == done.totalBytes && done.succeeded && !done.hasActiveUploads)
-        precondition(continued.items.allSatisfy { continued.uploadStatus(for: $0) == UploadPhase.complete.label })
-        precondition(done.remainingBytes == 0 && continued.uploadRate == nil)
-        precondition(done.completedWork == done.totalWork && continued.expireContinuedExecution(for: continuedIDs) == .complete)
+        try await wait("the daemon finishes the mixed batch") { !mixed.running }
+        precondition(mixed.items.map(\.phase) == [.complete, .failed])
+        precondition(notifications == [.finished(completed: 1, interrupted: 1)])
 
         BackgroundHTTP.reset(hold: "/parts/")
         let handoffLease = ExecutionLease()
         var handoffUpdates: [UploadQueue.BackgroundUpdate] = []
-        let handoff = try queue("continued-expiration", live: true, count: 2, execution: handoffLease,
+        let handoff = try queue("daemon-during-expiration", live: true, count: 2, execution: handoffLease,
                                 phases: [.queued, .queued], updates: { handoffUpdates.append($0) })
         try await wait("direct PUTs for both Live Photos before expiration") {
             BackgroundHTTP.captured().filter { $0.httpMethod == "PUT" }.count == 4
         }
-        let handoffIDs = handoff.activeConfirmedUploadIDs
         handoff.prepareForBackground()
         handoff.enteredBackground()
-        try await wait("background daemon has all outstanding parts before execution is granted") {
+        try await wait("background daemon has all outstanding parts before the lease expires") {
             transport.hasPendingTransfers && BackgroundHTTP.captured().filter { $0.httpMethod == "PUT" }.count == 8
         }
-        handoff.setContinuedExecution(true)
-        precondition(transport.hasPendingTransfers && handoffLease.expiration == nil)
-        precondition(handoff.expireContinuedExecution(for: handoffIDs) == .handedOff && transport.hasPendingTransfers)
+        precondition(transport.hasPendingTransfers && handoffLease.expiration != nil)
         handoffLease.expire()
-        precondition(handoff.items.map(\.phase) == [.uploading, .uploading])
+        precondition(handoff.items.map(\.phase) == [.uploading, .uploading] && handoffUpdates.isEmpty)
         BackgroundHTTP.release()
-        try await wait("daemon completes both Live Photos after the system closes the activity") { !handoff.running }
+        try await wait("daemon completes both Live Photos after the app's lease expires") { !handoff.running }
         precondition(handoff.items.allSatisfy { $0.phase == .complete && $0.resources.count == 2 && $0.resources.allSatisfy(\.complete) })
-        precondition(handoffUpdates == [.started(2), .finished(completed: 2, interrupted: 0)])
+        precondition(handoffUpdates == [.finished(completed: 2, interrupted: 0)])
         let handedOffPartCount = handoff.items.flatMap(\.resources).reduce(0) { $0 + Int(($1.size + 3) / 4) }
         precondition(BackgroundHTTP.captured().filter { $0.httpMethod == "PUT" }.count == 4 + handedOffPartCount,
-                     "A later execution grant and its expiration must not replay handed-off PUTs")
+                     "Lease expiration must not replay handed-off PUTs")
 
         BackgroundHTTP.reset()
         BackgroundHTTP.putError = .unknown // A real background URLSession can return NSURLErrorDomain -1.
@@ -591,7 +565,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         try await wait("daemon retries finish and the queue is saved") { !unavailable.running && unavailable.items[0].retry != nil }
         precondition(unavailable.items.map(\.phase) == [.queued, .paused])
         precondition(scheduledRetry == unavailable.items[0].retry?.notBefore)
-        precondition(unavailableUpdates == [.started(1)])
+        precondition(unavailableUpdates.isEmpty)
         let attempts = Dictionary(grouping: BackgroundHTTP.captured().filter { $0.httpMethod == "PUT" }, by: { $0.url!.lastPathComponent })
         unavailable.resumeDeferredWork()
         precondition(Set(attempts.keys) == ["1", "2"] && attempts.values.map(\.count).max() == 3)
@@ -600,6 +574,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         try await wait("the saved item retries while still in the background") { unavailable.items[0].phase == .complete }
         precondition(unavailable.items.map(\.phase) == [.complete, .paused])
         precondition(unavailable.items[0].retry == nil && scheduledRetry == nil)
+        precondition(unavailableUpdates == [.finished(completed: 1, interrupted: 0)])
 
         BackgroundHTTP.reset()
         var foregroundRetry: UploadQueue? = try queue("foreground-network-retry", count: 2, phases: [.queued, .queued], retryDelay: { _ in 0.7 })
@@ -644,7 +619,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         let uploadIDs = concurrent.items.suffix(2).map { $0.id.uuidString.lowercased() }
         let firstOriginal = preparations[0].id
         let secondOriginal = preparations[1].id
-        precondition(concurrent.batchProgress(for: concurrent.uploadGroup).totalItems == 2,
+        precondition(concurrent.uploadGroup == Set(concurrent.items.suffix(2).map(\.id)),
                      "The restored progress includes all queued uploads")
         try await wait("preparation and the first PUT both start after queue recovery") {
             concurrent.preparations[firstOriginal]?.bytesRead == 4 && BackgroundHTTP.captured().filter { $0.httpMethod == "PUT" }.count == 4
@@ -792,7 +767,7 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         automatic.confirm(ids: automaticIDs, childIDs: [5, 2], batchName: "  家庭照片  ", archiveDate: "2026-12-01",
                           permissions: UploadPermissions(linkSharingAllowed: false, adminsOnly: true), includePreparing: true)
         precondition(automatic.activeConfirmedUploadIDs == automaticIDs && automatic.uploadGroup == automaticIDs)
-        precondition(automatic.batchProgress(for: automaticIDs).preparingItems == 3 && BackgroundHTTP.captured().isEmpty)
+        precondition(automatic.items.prefix(3).allSatisfy { $0.phase.needsPreparation } && BackgroundHTTP.captured().isEmpty)
         let automaticStore = try UploadStore(directory: root.appendingPathComponent("upload-as-prepared"))
         let savedAutomatic = try automaticStore.load(resumeActiveWork: true)
         precondition(savedAutomatic[0].phase == .selected && savedAutomatic[0].confirmed && !savedAutomatic[3].confirmed)
@@ -1001,6 +976,6 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         try await wait("confirmed replacement completes") { !replacementQueue.running }
         precondition(replacementQueue.items[1].phase == .complete)
 
-        print("Passed background upload checks: daemon handoff, continued processing, file bytes, Live Photo continuation, lease recovery, credential isolation, pause/resume, relaunch, notices, extension lifetime, bulk retry, local and iCloud preparation, and uploading as each original is ready.")
+        print("Passed background upload checks: daemon handoff, file bytes, Live Photo continuation, lease recovery, credential isolation, pause/resume, relaunch, combined notices, extension lifetime, bulk retry, local and iCloud preparation, and uploading as each original is ready.")
     }
 }

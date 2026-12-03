@@ -11,9 +11,8 @@ struct YearlyApp: App {
 }
 
 @MainActor
-final class YearlyAppDelegate: NSObject, UIApplicationDelegate {
+final class YearlyAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     let uploads = UploadQueue(backgroundExecution: IOSUploadBackgroundExecution(), reportBackgroundUpdate: IOSUploadNotifications.post)
-    private lazy var continuedUploads = IOSContinuedUploads(queue: uploads)
     private var currentSession: NativeSession?
     private let retryIdentifier = "\(Bundle.main.bundleIdentifier ?? "family.yearly.app").upload-retry"
     private let retryLogger = Logger(subsystem: "family.yearly.app", category: "BackgroundUpload")
@@ -28,7 +27,8 @@ final class YearlyAppDelegate: NSObject, UIApplicationDelegate {
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         _ = BackgroundUploadTransport.shared // Reconnect the stable daemon session on every launch.
-        continuedUploads.register()
+        UNUserNotificationCenter.current().delegate = self
+        IOSUploadNotifications.removeOldNotices()
         if BGTaskScheduler.shared.register(forTaskWithIdentifier: retryIdentifier, using: .main, launchHandler: { [weak self] task in
             MainActor.assumeIsolated {
                 guard let self, let processing = task as? BGProcessingTask else { task.setTaskCompleted(success: false); return }
@@ -38,6 +38,11 @@ final class YearlyAppDelegate: NSObject, UIApplicationDelegate {
             uploads.scheduleBackgroundWake = { [weak self] date in self?.scheduleUploadRetry(date) }
         }
         return true
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                              willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        notification.request.identifier == IOSUploadNotifications.identifier ? [.list] : []
     }
 
     private func scheduleUploadRetry(_ date: Date?) {
@@ -107,189 +112,60 @@ final class YearlyAppDelegate: NSObject, UIApplicationDelegate {
     }
 }
 
-@MainActor final class IOSContinuedUploads {
-    private static let title = "上传照片与视频"
-    private let queue: UploadQueue
-    private let identifier = "\(Bundle.main.bundleIdentifier ?? "family.yearly.app").upload"
-    private let logger = Logger(subsystem: "family.yearly.app", category: "BackgroundUpload")
-    private var observation: AnyCancellable?
-    private var estimateTimer: AnyCancellable?
-    private var batch: Set<UUID> = []
-    private var awaitingTask = false
-    private var task: BGTask?
-    private var lastProgress: UploadQueue.BatchProgress?
-    private var lastSubtitle: String?
-
-    init(queue: UploadQueue) { self.queue = queue }
-
-    func register() {
-        guard #available(iOS 26.0, *) else { return }
-        let registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: .main) { [weak self] task in
-            MainActor.assumeIsolated {
-                guard let self else { task.setTaskCompleted(success: false); return }
-                self.receive(task)
-            }
-        }
-        guard registered else {
-            logger.error("Could not register the continued upload task")
-            return
-        }
-        queue.requestContinuedExecution = { [weak self] in self?.request() }
-        observation = queue.objectWillChange
-            .receive(on: DispatchQueue.main)
-            .throttle(for: .milliseconds(450), scheduler: DispatchQueue.main, latest: true)
-            .sink { [weak self] _ in self?.refresh() }
-    }
-
-    private func request() {
-        guard #available(iOS 26.0, *), UIApplication.shared.applicationState == .active else { return }
-        let requested = queue.activeConfirmedUploadIDs
-        guard !requested.isEmpty else { return }
-        batch.formUnion(requested)
-        if task != nil || awaitingTask { refresh(); return }
-
-        let request = BGContinuedProcessingTaskRequest(identifier: identifier, title: Self.title,
-                                                       subtitle: subtitle(for: queue.batchProgress(for: batch)))
-        awaitingTask = true
-        do { try BGTaskScheduler.shared.submit(request) }
-        catch {
-            logger.info("Continued execution unavailable: \(error.localizedDescription, privacy: .public)")
-            awaitingTask = false
-            batch = []
-        }
-    }
-
-    private func receive(_ incoming: BGTask) {
-        guard #available(iOS 26.0, *), let continued = incoming as? BGContinuedProcessingTask, awaitingTask else {
-            incoming.setTaskCompleted(success: false)
-            return
-        }
-        awaitingTask = false
-        task = continued
-        continued.expirationHandler = { [weak self, weak continued] in
-            DispatchQueue.main.async {
-                guard let self, let continued, self.task === continued else { return }
-                if UIApplication.shared.applicationState == .background { self.queue.enteredBackground() }
-                switch self.queue.expireContinuedExecution(for: self.batch) {
-                case .handedOff:
-                    continued.updateTitle("已转入系统后台上传", subtitle: "可在上传页查看剩余进度")
-                    self.logger.notice("Continued upload expired; handed transfer to background URLSession")
-                    self.finish(success: true)
-                case .saved:
-                    continued.updateTitle("上传进度已保存", subtitle: "剩余项目将在获得运行时间后继续")
-                    self.logger.notice("Continued upload expired; saved remaining work for automatic recovery")
-                    self.finish(success: true)
-                case .complete: self.finish(success: true)
-                case .interrupted: self.finish(success: false)
-                }
-            }
-        }
-        logger.info("Continued upload execution granted")
-        queue.setContinuedExecution(true)
-        IOSUploadNotifications.cancelStartedReminder()
-        estimateTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
-            .sink { [weak self] _ in self?.refresh() }
-        refresh()
-    }
-
-    private func refresh() {
-        guard !batch.isEmpty else { return }
-        let progress = queue.batchProgress(for: batch)
-        if #available(iOS 26.0, *), let task = task as? BGContinuedProcessingTask {
-            if lastProgress != progress {
-                lastProgress = progress
-                if task.progress.totalUnitCount != progress.totalWork { task.progress.totalUnitCount = progress.totalWork }
-                if task.progress.completedUnitCount != progress.completedWork { task.progress.completedUnitCount = progress.completedWork }
-            }
-            let subtitle = subtitle(for: progress)
-            if subtitle != lastSubtitle {
-                lastSubtitle = subtitle
-                task.updateTitle(Self.title, subtitle: subtitle)
-            }
-        }
-        if !progress.hasActiveUploads { finish(success: progress.succeeded) }
-    }
-
-    private func finish(success: Bool) {
-        if awaitingTask { BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier) }
-        let completedTask = task
-        awaitingTask = false
-        task = nil
-        batch = []
-        lastProgress = nil
-        lastSubtitle = nil
-        estimateTimer?.cancel()
-        estimateTimer = nil
-        queue.setContinuedExecution(false)
-        completedTask?.expirationHandler = nil
-        completedTask?.setTaskCompleted(success: success)
-    }
-
-    private func subtitle(for progress: UploadQueue.BatchProgress) -> String {
-        if progress.succeeded { return "已完成 \(progress.totalItems) 项" }
-        let count = "\(progress.completedItems)/\(progress.totalItems) 项"
-        if !progress.hasActiveUploads { return "上传已中断 · \(count)" }
-        if progress.preparingItems > 0 { return "\(count) · \(progress.preparingItems) 项准备原件" }
-        let sent = ByteCountFormatter.string(fromByteCount: progress.uploadedBytes, countStyle: .file)
-        let total = ByteCountFormatter.string(fromByteCount: progress.totalBytes, countStyle: .file)
-        let estimate: String
-        if let seconds = queue.uploadRemainingTime(bytes: progress.remainingBytes, for: batch) {
-            estimate = "约剩 \(ByteProgress.remainingTimeLabel(seconds))"
-        } else if progress.remainingBytes == 0 {
-            return "\(count) · \(sent) / \(total)"
-        } else {
-            estimate = "估算中"
-        }
-        return "\(estimate) · \(count) · \(sent) / \(total)"
-    }
-}
-
 @MainActor enum IOSUploadNotifications {
-    private static let startedIdentifier = "yearly.upload.started"
+    nonisolated static let identifier = "yearly.upload.status"
+    private static var delivery: Task<Void, Never>?
 
-    static func requestPermission(openSettingsOtherwise: Bool = false) {
-        if #available(iOS 26.0, *), !openSettingsOtherwise { return }
+    static func requestPermission() {
+        Task { _ = await canPost(to: UNUserNotificationCenter.current()) }
+    }
+
+    static func openSettings() {
         Task {
-            let center = UNUserNotificationCenter.current()
-            if await center.notificationSettings().authorizationStatus == .notDetermined {
-                _ = try? await center.requestAuthorization(options: [.alert])
-            } else if openSettingsOtherwise, let url = URL(string: UIApplication.openNotificationSettingsURLString) {
-                await UIApplication.shared.open(url)
-            }
+            _ = await canPost(to: UNUserNotificationCenter.current())
+            guard let url = URL(string: UIApplication.openNotificationSettingsURLString) else { return }
+            await UIApplication.shared.open(url)
         }
     }
 
-    static func cancelStartedReminder() {
+    static func removeOldNotices() {
         let center = UNUserNotificationCenter.current()
-        center.removePendingNotificationRequests(withIdentifiers: [startedIdentifier])
-        center.removeDeliveredNotifications(withIdentifiers: [startedIdentifier])
+        center.removePendingNotificationRequests(withIdentifiers: ["yearly.upload.started"])
+        Task {
+            let delivered = await center.deliveredNotifications()
+            let obsolete = delivered.map(\.request.identifier).filter { $0.hasPrefix("yearly.upload.") && $0 != identifier }
+            if !obsolete.isEmpty { center.removeDeliveredNotifications(withIdentifiers: obsolete) }
+        }
     }
 
     static func post(_ update: UploadQueue.BackgroundUpdate) {
-        let center = UNUserNotificationCenter.current()
         let content = UNMutableNotificationContent()
-        let identifier: String
-        let trigger: UNNotificationTrigger?
+        content.interruptionLevel = .passive
         switch update {
-        case .started(let count):
-            content.title = "后台上传"
-            content.body = "正在处理 \(count) 项。可返回上传页查看进度。"
-            identifier = startedIdentifier
-            // Let the Home Screen transition finish before iOS presents the notification.
-            trigger = UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false)
         case .waiting(let count):
             content.title = "上传进度已保存"
-            content.body = "\(count) 项等待续传，回到 App 会自动继续。"
-            identifier = startedIdentifier
-            trigger = nil
+            content.body = "\(count) 项等待续传。获得后台运行时间或返回 App 后继续。"
         case .finished(let completed, let interrupted):
-            content.title = interrupted == 0 ? "后台上传完成" : "有上传任务中断"
-            content.body = interrupted == 0 ? "已处理 \(completed) 项。" : "\(interrupted) 项上传中断。可在上传页的「上传任务」中查看并处理。"
-            center.removePendingNotificationRequests(withIdentifiers: [startedIdentifier])
-            identifier = "yearly.upload.\(UUID().uuidString)"
-            trigger = nil
+            content.title = interrupted == 0 ? "后台上传完成" : "后台上传结果"
+            let counts = [(completed, "已处理"), (interrupted, "待查看")]
+                .filter { $0.0 > 0 }.map { "\($0.0) 项\($0.1)" }.joined(separator: "，")
+            content.body = interrupted == 0 ? counts + "。" : counts + "。可在上传任务中查看。"
         }
-        center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: trigger))
+        delivery?.cancel()
+        delivery = Task {
+            let center = UNUserNotificationCenter.current()
+            guard await canPost(to: center), !Task.isCancelled else { return }
+            try? await center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
+        }
+    }
+
+    private static func canPost(to center: UNUserNotificationCenter) async -> Bool {
+        var settings = await center.notificationSettings()
+        if settings.authorizationStatus == .notDetermined {
+            _ = try? await center.requestAuthorization(options: [.alert, .provisional])
+            settings = await center.notificationSettings()
+        }
+        return [.authorized, .provisional].contains(settings.authorizationStatus) && settings.notificationCenterSetting == .enabled
     }
 }
 
@@ -347,7 +223,6 @@ struct YearlyRootView: View {
             if phase == .inactive { uploads.prepareForBackground() }
             if phase == .background { uploads.enteredBackground() }
             if phase == .active {
-                IOSUploadNotifications.cancelStartedReminder()
                 uploads.enteredForeground()
                 Task { await appDelegate.recoverUploads(whileBackgrounded: false) }
             }
