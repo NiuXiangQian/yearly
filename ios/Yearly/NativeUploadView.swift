@@ -80,6 +80,7 @@ struct NativeUploadView: View {
     private var readyItems: [UploadItem] { selections.reversed().filter { $0.phase == .ready } }
     private var uploadCandidates: [UploadItem] { uploadWhilePreparing ? readyItems + preparing : readyItems }
     private var selectedUploads: [UploadItem] { uploadCandidates.filter { !excluded.contains($0.id) } }
+    private var selectedReadyUploads: [UploadItem] { readyItems.filter { !excluded.contains($0.id) } }
     private var activeTransfers: [UploadItem] {
         transfers.filter { $0.phase == .uploading } + transfers.filter { $0.phase == .queued }
     }
@@ -136,7 +137,6 @@ struct NativeUploadView: View {
             let waitingForSpace = preparingItems.filter { queue.preparationsWaitingForSpace.contains($0.id) }.count
             let allWaitingForSpace = waitingForSpace == preparingItems.count
             let spaceStatus = "\(waitingForSpace) 项等待存储空间"
-            let spaceHint = "已就绪的文件可先上传。腾出空间后会自动继续准备。"
             let samples = preparingItems.filter { $0.phase == .preparing }.compactMap { queue.preparations[$0.id] }
             let readyBytes = ready.reduce(Int64(0)) { $0 + $1.size }
             let knownSizes = preparingItems.compactMap(\.sourceByteCount)
@@ -155,7 +155,7 @@ struct NativeUploadView: View {
                 } label: {
                     HStack(alignment: .top, spacing: 12) {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(allWaitingForSpace ? "等待存储空间" : "正在准备原件").font(.subheadline.weight(.semibold))
+                            Text(allWaitingForSpace ? "原件等待存储空间" : "正在准备原件").font(.subheadline.weight(.semibold))
                             Text(waitingForSpace > 0 && !allWaitingForSpace ? "\(count) · \(spaceStatus)" : count)
                                 .font(.caption).foregroundStyle(NativeTheme.secondaryText).monospacedDigit()
                             if !allWaitingForSpace {
@@ -163,7 +163,15 @@ struct NativeUploadView: View {
                                 else { ProgressView() }
                             }
                             Group {
-                                if allWaitingForSpace { Text(spaceHint) }
+                                if allWaitingForSpace {
+                                    if !activeTransfers.isEmpty {
+                                        Text("已排队的文件会继续上传。腾出空间后会自动准备原件。")
+                                    } else if !ready.isEmpty {
+                                        Text("先上传已就绪的文件可释放缓存。")
+                                    } else {
+                                        Text("腾出手机空间后会自动继续准备。")
+                                    }
+                                }
                                 else if iCloud != nil { Text(summary) }
                                 else if progress.fraction == 1 { Text("原件已读取，正在校验") }
                                 else if waitingForSpace == 0, progress.total != nil, samples.count == 1, let sample = samples.first,
@@ -199,10 +207,7 @@ struct NativeUploadView: View {
         }
     }
 
-    private var uploadSummary: some View {
-        let active = activeTransfers
-        let preparing = preparingTransfers
-        let waitingForSpace = preparing.filter { queue.preparationsWaitingForSpace.contains($0.id) }.count
+    private func uploadSummary(active: [UploadItem], preparing: [UploadItem], waitingForSpace: Int) -> some View {
         let completed = finished.filter { $0.phase == .complete && queue.uploadGroup.contains($0.id) }
         let group = active + completed
         let knownOriginalSizes = preparing.compactMap(\.sourceByteCount)
@@ -220,16 +225,12 @@ struct NativeUploadView: View {
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
             let waiting = active.count - sending - retrying
-            Text([(sending, "进行中"), (waiting, "排队"), (retrying, "等待自动重试"),
-                  (preparing.count - waitingForSpace, "准备原件"), (waitingForSpace, "等待存储空间")]
-                .filter { $0.0 > 0 }.map { "\($0.0) 项\($0.1)" }.joined(separator: "，"))
+            let status = [(sending, "进行中"), (waiting, "排队"), (retrying, "等待自动重试"), (preparing.count - waitingForSpace, "准备原件")]
+                .filter { $0.0 > 0 }.map { "\($0.0) 项\($0.1)" }.joined(separator: "，")
+            Text(status.isEmpty ? "等待原件就绪" : status)
                 .font(.subheadline)
                 .foregroundStyle(NativeTheme.secondaryText)
                 .monospacedDigit()
-            if waitingForSpace > 0 {
-                Text("腾出空间后会自动继续准备。")
-                    .font(.caption).foregroundStyle(NativeTheme.secondaryText)
-            }
             if let name = UploadItem.commonBatchName(in: active) {
                 Text("批次：\(name)").font(.subheadline)
             }
@@ -808,6 +809,13 @@ struct NativeUploadView: View {
                 interruptionSection(.paused)
                 if !readyItems.isEmpty {
                     Section {
+                        let selectedCount = selectedReadyUploads.count
+                        if uploadWhilePreparing && !queue.preparationsWaitingForSpace.isEmpty && selectedCount > 0 {
+                            Button("先上传已就绪 \(selectedCount) 项") { requestUpload(readyOnly: true) }
+                                .buttonStyle(UploadTaskActionStyle(emphasized: true))
+                                .disabled(!canUpload)
+                                .accessibilityIdentifier("upload-ready-first")
+                        }
                         ForEach(readyItems) { taskRow($0) }
                     } header: {
                         Text("已就绪 \(readyItems.count) 项").monospacedDigit()
@@ -815,14 +823,39 @@ struct NativeUploadView: View {
                 }
                 duplicateButton.listRowBackground(NativeTheme.background)
             case .transfers:
-                if !activeTransfers.isEmpty || !preparingTransfers.isEmpty {
-                    uploadSummary
+                let active = activeTransfers
+                let preparing = preparingTransfers
+                let waitingCount = preparing.filter { queue.preparationsWaitingForSpace.contains($0.id) }.count
+                if !active.isEmpty || !preparing.isEmpty {
+                    uploadSummary(active: active, preparing: preparing, waitingForSpace: waitingCount)
                         .listRowBackground(NativeTheme.surface)
                         .listRowSeparator(.hidden)
                 }
+                if waitingCount > 0 {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("\(waitingCount) 项原件等待存储空间")
+                            .font(.subheadline.weight(.semibold)).monospacedDigit()
+                        if !active.isEmpty {
+                            Text("已排队的文件会继续上传。腾出空间后会自动准备原件。")
+                                .font(.caption).foregroundStyle(NativeTheme.secondaryText)
+                        } else if !readyItems.isEmpty {
+                            Button("查看 \(readyItems.count) 项已就绪文件") {
+                                showingPreparationTasks = false
+                                showStage(.selection)
+                            }
+                                .buttonStyle(UploadTaskActionStyle(emphasized: true))
+                                .accessibilityIdentifier("upload-space-show-ready")
+                        } else {
+                            Text(awaitingApproval.isEmpty ? "腾出手机空间后会自动继续准备。" : "下方的原件确认后可先上传。")
+                                .font(.caption).foregroundStyle(NativeTheme.secondaryText)
+                        }
+                    }
+                    .padding(.vertical, 8)
+                    .listRowBackground(NativeTheme.background)
+                }
                 interruptionSection(.failed)
                 interruptionSection(.paused)
-                ForEach(activeTransfers) { taskRow($0) }
+                ForEach(active) { taskRow($0) }
                 if !awaitingApproval.isEmpty {
                     Section {
                         ForEach(awaitingApproval) { taskRow($0) }
@@ -830,7 +863,7 @@ struct NativeUploadView: View {
                         Text("待确认原件 \(awaitingApproval.count) 项").monospacedDigit()
                     }
                 }
-                ForEach(preparingTransfers) { taskRow($0) }
+                ForEach(preparing) { taskRow($0) }
                 completionBanner
                     .listRowBackground(NativeTheme.background)
                     .listRowSeparator(.hidden)
@@ -934,7 +967,7 @@ struct NativeUploadView: View {
                 get: { warningConfirmation != nil },
                 set: { if !$0 { warningConfirmation = nil } }
             ), presenting: warningConfirmation) { ids in
-                Button("继续上传") { startUpload(ids) }
+                Button("继续上传") { startUpload(ids, includePreparing: false) }
                 Button("返回检查", role: .cancel) { }
             } message: { _ in
                 Text("部分文件包含编辑版本或元数据提示。可返回任务列表，展开对应文件查看。")
@@ -970,15 +1003,17 @@ struct NativeUploadView: View {
         }
     }
 
-    private func requestUpload() {
+    private func requestUpload(readyOnly: Bool = false) {
         guard canUpload else { return }
-        let selected = selectedUploads
+        let includePreparing = uploadWhilePreparing && !readyOnly
+        let selected = includePreparing ? selectedUploads : selectedReadyUploads
+        guard !selected.isEmpty else { return }
         let ids = Set(selected.map(\.id))
-        if !uploadWhilePreparing, selected.contains(where: { !$0.warning.isEmpty }) { warningConfirmation = ids }
-        else { startUpload(ids) }
+        if !includePreparing, selected.contains(where: { !$0.warning.isEmpty }) { warningConfirmation = ids }
+        else { startUpload(ids, includePreparing: includePreparing) }
     }
 
-    private func startUpload(_ ids: Set<UUID>) {
+    private func startUpload(_ ids: Set<UUID>, includePreparing: Bool) {
         guard account != nil, batchNameError == nil else { return }
         NativeInputHistory.shared.record(batchName, for: batchNameHistory)
         IOSUploadNotifications.requestPermission()
@@ -987,7 +1022,7 @@ struct NativeUploadView: View {
         formatter.dateFormat = "yyyy-MM-dd"
         queue.confirm(ids: ids, childIDs: Array(children), batchName: batchName,
                       archiveDate: useArchiveDate ? formatter.string(from: archiveDate) : nil, permissions: permissions,
-                      includePreparing: uploadWhilePreparing)
+                      includePreparing: includePreparing)
         showStage(.transfers)
     }
 
