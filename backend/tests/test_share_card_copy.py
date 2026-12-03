@@ -139,7 +139,7 @@ def test_date_card_uses_only_the_eligible_diary_titles(context, openai):
     assert item["card_title"] == "种花这一天"
     assert prompts[0] == {
         "分享范围": "2026-05-01 至 2026-05-02 的回忆",
-        "还有未列出的内容": False,
+        "文案侧重": "结合内容",
         "影像样本": [],
         "日记标题样本": ["第一次种花"],
     }
@@ -148,12 +148,12 @@ def test_date_card_uses_only_the_eligible_diary_titles(context, openai):
     assert client.get(link).json()["share"]["card_title"] == "我们的家庭相册"
 
 
-@pytest.mark.parametrize(("media_count", "diary_count", "has_more"), [
-    (8, 4, False),
-    (9, 4, True),
-    (8, 5, True),
+@pytest.mark.parametrize(("media_count", "diary_count", "focus"), [
+    (8, 4, "结合内容"),
+    (9, 4, "整组概况"),
+    (8, 5, "整组概况"),
 ])
-def test_card_reports_full_or_partial_coverage_of_visible_content(context, openai, media_count, diary_count, has_more):
+def test_card_uses_a_broad_focus_when_the_visible_content_exceeds_the_sample(context, openai, media_count, diary_count, focus):
     prompts, replies = openai
     day = datetime(2026, 5, 1)
     with context.db() as db:
@@ -168,7 +168,7 @@ def test_card_reports_full_or_partial_coverage_of_visible_content(context, opena
     item = create_share(context.client, start_date="2026-05-01", end_date="2026-05-01")
 
     assert item["card_copy_generated"]
-    assert prompts[0]["还有未列出的内容"] is has_more
+    assert prompts[0]["文案侧重"] == focus
     assert len(prompts[0]["影像样本"]) == 8
     assert len(prompts[0]["日记标题样本"]) == 4
     assert "不允许分享" not in json.dumps(prompts[0], ensure_ascii=False)
