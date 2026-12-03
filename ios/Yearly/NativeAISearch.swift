@@ -322,7 +322,19 @@ struct NativeAISearch: View {
     }
 
     private func resultTile(_ item: NativeTimelineItem) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        // The search response starts with the scene and appends context on separate lines.
+        let context = item.search_description?.split(whereSeparator: \.isNewline) ?? []
+        let scene = context.first.map { line in
+            let caption = line.hasPrefix("画面：") ? line.dropFirst("画面：".count) : line
+            return caption.trimmingCharacters(in: .whitespaces)
+        }
+        let placePrefix = "拍摄位置："
+        let mapPlace = context.first { $0.hasPrefix(placePrefix) }.map { String($0.dropFirst(placePrefix.count)) }
+        let place = [item.location_name, item.capture_location, mapPlace].compactMap { $0 }.first { !$0.isEmpty }
+        let names = (item.children ?? []).map { $0.nickname.isEmpty ? $0.name : $0.nickname }.joined(separator: "、")
+        let tags = (item.tags ?? []).joined(separator: "、")
+
+        return VStack(alignment: .leading, spacing: 0) {
             Button { selected = item } label: {
                 NativeTheme.surface.aspectRatio(1, contentMode: .fit)
                     .overlay {
@@ -351,9 +363,41 @@ struct NativeAISearch: View {
             .buttonStyle(.borderless).accessibilityLabel("查看\(Self.mediaNames[item.media_type ?? ""] ?? "影像") \(item.label)")
             .accessibilityValue(item.mediaAccessibilityValue)
             .accessibilityHint(item.day)
-            if let title = item.title, !title.isEmpty {
-                Text(title).font(.subheadline.weight(.medium)).lineLimit(1).padding(.top, 6)
+            VStack(alignment: .leading, spacing: 5) {
+                if let title = item.title, !title.isEmpty {
+                    Text(title).font(.subheadline.weight(.semibold)).lineLimit(2)
+                }
+                if let scene, !scene.isEmpty, !scene.hasPrefix("批次：") {
+                    Text(scene).font(.subheadline)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 4 : 3)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityLabel("画面描述 \(scene)")
+                }
+                if let remark = item.remark, !remark.isEmpty {
+                    Label(remark, systemImage: "text.bubble").font(.footnote).lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .foregroundStyle(NativeTheme.secondaryText)
+                        .accessibilityLabel("小记 \(remark)")
+                }
+                Group {
+                    if let place {
+                        Label(place, systemImage: "mappin.and.ellipse").accessibilityLabel("地点 \(place)")
+                    }
+                    if !names.isEmpty {
+                        Label(names, systemImage: "person.2").accessibilityLabel("人物与宠物 \(names)")
+                    }
+                    if !tags.isEmpty {
+                        Label(tags, systemImage: "tag").accessibilityLabel("标签 \(tags)")
+                    }
+                    if let batch = item.batch_name, !batch.isEmpty, batch != item.title {
+                        Label(batch, systemImage: "rectangle.stack").accessibilityLabel("批次 \(batch)")
+                    }
+                }
+                .font(.footnote)
+                .foregroundStyle(NativeTheme.secondaryText)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
             }
+            .padding(.top, 6)
             HStack(spacing: 4) {
                 Text(item.day).font(.footnote).foregroundStyle(NativeTheme.secondaryText).monospacedDigit()
                     .fixedSize(horizontal: true, vertical: false)

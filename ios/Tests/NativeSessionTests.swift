@@ -69,7 +69,7 @@ private final class SessionHTTP: URLProtocol {
             data: {"stage":"matching"}
 
             event: result
-            data: {"id":42,"media_type":"photo"}
+            data: {"id":42,"media_type":"photo","search_description":"画面：孩子在海边玩沙。\\n拍摄位置：海滨公园"}
 
             event: done
             data: {"item_ids":[42],"page":1,"page_size":20,"search_id":"sample","total":1,"indexed":1}
@@ -750,12 +750,14 @@ private final class SessionHTTP: URLProtocol {
         SessionHTTP.role = "viewer"
         try await session.login(username: "synthetic", password: "synthetic-password", captcha: captcha, position: 580)
         precondition(!session.canEdit)
-        var stages = [String](), streamed = [Int]()
+        var stages = [String](), streamed = [NativeTimelineItem]()
         let (searchCompletion, searchItems) = try await session.searchMemories(["query": "海边玩沙"],
-            onStage: { stages.append($0) }, onResult: { (item: NativeTimelineItem) in streamed.append(item.id) })
+            onStage: { stages.append($0) }, onResult: { (item: NativeTimelineItem) in streamed.append(item) })
         let aiResult = NativeSearchPage(searchCompletion, items: searchItems)
-        precondition(stages == ["matching"] && streamed == [42])
-        precondition(aiResult.items.first?.id == 42)
+        precondition(stages == ["matching"] && streamed.map(\.id) == [42])
+        let searchDescription = "画面：孩子在海边玩沙。\n拍摄位置：海滨公园"
+        precondition(streamed.first?.search_description == searchDescription)
+        precondition(aiResult.items.first?.search_description == searchDescription)
         let aiRequest = SessionHTTP.requests.last!
         precondition(aiRequest.httpMethod == "POST" && aiRequest.timeoutInterval == 150)
         precondition(aiRequest.value(forHTTPHeaderField: "Accept") == "text/event-stream")
