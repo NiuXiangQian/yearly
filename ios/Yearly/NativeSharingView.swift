@@ -42,7 +42,7 @@ struct NativeSharingView: View {
     @NativeDismiss private var dismiss
     @State private var path: [Route] = []
     @State private var title = ""
-    @State private var generateCardCopy = false
+    @State private var generateCardCopy = true
     @State private var duration = NativeShareDuration()
     @State private var profiles: [UploadProfile] = []
     @State private var profileIDs: Set<Int> = []
@@ -181,7 +181,8 @@ struct NativeSharingView: View {
                     ?? selectedItems.map { "所选 \($0.count) 项影像" }
                     ?? "\(NativeDay.string(resolvedStart ?? start)) 至 \(NativeDay.string(end)) 的回忆"
                 let people = allProfiles ? "全部内容" : "关联 \(profileNames) 中任一人物的内容"
-                Text("\(scope)\n\(people)\n链接有效期 \(duration.hours) 小时，持链接者可查看。")
+                let notice = generateCardCopy ? "\n" + NativeShareCardCopyField.disclosure : ""
+                Text("\(scope)\n\(people)\n链接有效期 \(duration.hours) 小时，持链接者可查看。\(notice)")
             }
             .navigationDestination(for: Route.self) { route in
                 switch route {
@@ -444,6 +445,7 @@ struct NativeSharingView: View {
 }
 
 private struct NativeShareCardCopyField: View {
+    static let disclosure = "将分享内容的标题和已有画面描述发送给 OpenAI。"
     @Binding var enabled: Bool
 
     var body: some View {
@@ -452,7 +454,7 @@ private struct NativeShareCardCopyField: View {
                 .font(.subheadline.weight(.medium))
                 .tint(NativeTheme.accent)
                 .frame(minHeight: 44)
-            Text("将分享内容的标题和已有画面描述发送给 OpenAI。手填标题会保留。")
+            Text("\(Self.disclosure)手填标题会保留。")
                 .font(.footnote)
                 .foregroundStyle(NativeTheme.secondaryText)
         }
@@ -535,7 +537,7 @@ private struct NativeShareLinkView: View {
     @State private var revoking = false
     @State private var copying = false
     @State private var duration = NativeShareDuration()
-    @State private var generateCardCopy = false
+    @State private var generateCardCopy = true
 
     private var url: URL? {
         guard share.usable else { return nil }
@@ -656,7 +658,8 @@ private struct NativeShareLinkView: View {
             }
             Button("取消", role: .cancel) { }
         } message: {
-            Text("新链接有效期为 \(duration.hours) 小时。")
+            let notice = generateCardCopy ? "\n" + NativeShareCardCopyField.disclosure : ""
+            Text("新链接有效期为 \(duration.hours) 小时。\(notice)")
         }
         .sheet(item: $systemShare) { item in
             NativeShareActivityView(item: item)
