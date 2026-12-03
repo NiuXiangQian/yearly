@@ -14,13 +14,8 @@ def batch_cover_profiles(shared_media):
         MediaChild.media_id.in_(shared_media.with_only_columns(Media.id)),
     )
     return select(Child).where(
-        Child.id.in_(linked_profiles), Child.status != "deleted", Child.profile_type.in_(("child", "person")),
+        Child.id.in_(linked_profiles), Child.status != "deleted",
     ).order_by(Child.sort_order, Child.id)
-
-
-def selected_cover_profiles(profiles):
-    ordered = sorted(profiles, key=lambda profile: (profile.sort_order, profile.id))
-    return [profile for profile in ordered if profile.avatar_media_id][:9]
 
 
 def public_avatar_visibility():

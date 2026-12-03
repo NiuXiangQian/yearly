@@ -43,7 +43,7 @@ The left rail appears when the share has multiple dates. Dragging follows dates 
 
 Open media fullscreen and use swipes, arrow keys, or the previous and next buttons to browse across days. The viewer shows the item’s position within its day and the share. Journals open in a separate fullscreen reader.
 
-The link card and the shared page use the same cover. Date-range and selected-media shares show the Yearly logo when no profiles are selected. When several profiles are selected, the cover uses up to nine avatars in profile-list order. Batch covers include every distinct person linked to the media the recipient can view. If a person has no available avatar, their tile uses a placeholder in their profile color. Batches with no linked people use the Yearly logo.
+The link card and the shared page use the same cover. Date-range and selected-media shares show the Yearly logo when no profiles are selected. When several profiles are selected, the cover uses up to nine avatars in profile-list order. Batch covers use the selected people and pets. With **All content**, the cover combines the avatars of people and pets linked to media the recipient can view, one tile per profile. Each profile without an available avatar gets a placeholder in its profile color. When there are no profiles for the cover, it shows the Yearly logo.
 
 The link card uses your custom title. If you leave it blank, Yearly generates a title based on the selected profiles. The card description reflects whether the link shares a date range or selected media.
 

@@ -1,5 +1,6 @@
 from io import BytesIO
 
+import pytest
 from PIL import Image
 
 from app.models import Child, Media
@@ -116,15 +117,17 @@ def test_batch_share_paginates_more_than_two_hundred_media(context):
     assert final["total"] == 205 and len(final["items"]) == 5
 
 
-def test_batch_cover_uses_every_person_on_shareable_items_only(context):
+def test_batch_cover_for_all_content_combines_profiles_from_shareable_items(context):
     client = context.client
     name = "一起去公园"
     colors = [(25 + i * 20, 51, 199 - i * 10) for i in range(10)]
     people = [avatar_profile(context, f"同行者{i}", color)[0] for i, color in enumerate(colors)]
     no_avatar = child(context, "缺少头像")["id"]
     blocked_id, blocked_avatar = avatar_profile(context, "使用占位", (11, 45, 87))
-    excluded = [(9, 8, 7), (13, 14, 15), (17, 18, 19), (21, 22, 23), (27, 28, 29)]
-    admin_only, filter_only, blocked_item, other_batch, pet = [
+    pet_color = (27, 28, 29)
+    pet = avatar_profile(context, "小狗", pet_color)[0]
+    excluded = [(9, 8, 7), (17, 18, 19), (21, 22, 23)]
+    admin_only, blocked_item, other_batch = [
         avatar_profile(context, f"非封面人物{i}", color)[0] for i, color in enumerate(excluded)
     ]
     with context.db() as db:
@@ -139,12 +142,11 @@ def test_batch_cover_uses_every_person_on_shareable_items_only(context):
     client.headers["X-CSRF-Token"] = "csrf-member"
     upload(context, [*people, no_avatar, blocked_id, pet], batch_name=name)
     upload(context, [people[0]], batch_name=name)
-    upload(context, [filter_only], batch_name=name)
     upload(context, [people[0], other_batch], batch_name=name + "补录")
     restricted = upload(context, [people[0], blocked_item], batch_name=name)["media_id"]
     assert client.put(f"/api/media/{restricted}", json={"share_allowed": False, "child_ids": [people[0], blocked_item]}).status_code == 200
 
-    response = client.post("/api/shares", json={"batch_name": name, "profile_ids": [people[0]]})
+    response = client.post("/api/shares", json={"batch_name": name})
     assert response.status_code == 200, response.text
     result = response.json()
     base = f"/api/public/shares/{result['token']}"
@@ -158,7 +160,38 @@ def test_batch_cover_uses_every_person_on_shareable_items_only(context):
     assert response.status_code == 200
     with Image.open(BytesIO(response.content)) as cover:
         pixels = {color: count for count, color in cover.getcolors(360 * 360)}
-        # The twelve tiles include ten avatars and two placeholders, with no duplicate people.
-        assert all(pixels.get(color) == 79 * 79 for color in colors)
+        # Eleven avatars and two placeholders, with one tile per profile.
+        assert all(pixels.get(color) == 79 * 79 for color in [*colors, pet_color])
         assert (198, 72, 151) in pixels and (77, 97, 148) in pixels
         assert not pixels.keys() & {*excluded, (11, 45, 87)}
+
+
+@pytest.mark.parametrize("include_family_member", [False, True])
+def test_batch_cover_uses_only_selected_profiles(context, include_family_member):
+    client = context.client
+    name = "宠物相册"
+    pet_color, family_color, companion_color = (48, 80, 112), (120, 85, 47), (150, 35, 210)
+    pet = avatar_profile(context, "小狗", pet_color)[0]
+    family = avatar_profile(context, "家人", family_color)[0]
+    companion = avatar_profile(context, "同行者", companion_color)[0]
+    with context.db() as db:
+        db.get(Child, pet).profile_type = "pet"
+        db.commit()
+    photo = upload(context, [pet, family, companion], batch_name=name)["media_id"]
+
+    profile_ids = [pet, family] if include_family_member else [pet]
+    response = client.post("/api/shares", json={"batch_name": name, "profile_ids": profile_ids})
+    assert response.status_code == 200, response.text
+    result = response.json()
+    base = f"/api/public/shares/{result['token']}"
+    client.cookies.clear()
+    assert result["has_avatar"] is True
+    assert _public_items(client, base) == {photo}
+    response = client.get(base + "/avatar")
+    assert response.status_code == 200
+    with Image.open(BytesIO(response.content)) as cover:
+        colors = {color for _, color in cover.getcolors()}
+        expected = {(232, 234, 237), pet_color}
+        if include_family_member:
+            expected.add(family_color)
+        assert colors == expected

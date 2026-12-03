@@ -34,7 +34,7 @@ from .models import (
 )
 from .security import editor, admin
 from .services import timeline_time, filter_children
-from .share_cover import batch_cover_profiles, group_cover, public_avatar_visibility, selected_cover_profiles
+from .share_cover import batch_cover_profiles, group_cover, public_avatar_visibility
 from .visibility import sharing_visibility
 from .storage import get_storage, preview_resource
 
@@ -69,10 +69,14 @@ class ShareCreate(BaseModel):
 
 
 def share_cover_profiles(db, share, limit=None):
-    if share.batch_name is None:
-        return selected_cover_profiles(share.profiles)[:limit]
-    media, _ = shared_queries(share)
-    return db.scalars(batch_cover_profiles(media).limit(limit)).all()
+    is_batch = share.batch_name is not None
+    if is_batch and not share.profiles:
+        media, _ = shared_queries(share)
+        return db.scalars(batch_cover_profiles(media).limit(limit)).all()
+    profiles = sorted(share.profiles, key=lambda profile: (profile.sort_order, profile.id))
+    if not is_batch:
+        profiles = [profile for profile in profiles if profile.avatar_media_id][:9]
+    return profiles[:limit]
 
 
 def share_info(db, share):
