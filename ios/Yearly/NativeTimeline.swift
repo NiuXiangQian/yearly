@@ -457,8 +457,13 @@ struct NativeTimelineView: View {
                         } label: {
                             VStack(alignment: .leading, spacing: 7) {
                                 if let file = item.primary {
-                                    NativeMediaImage(session: store.session, mediaID: item.id, fileID: file.id)
+                                    Color.clear
                                         .aspectRatio(4 / 3, contentMode: .fit)
+                                        .overlay {
+                                            NativeMediaImage(session: store.session, mediaID: item.id, fileID: file.id,
+                                                             showsStatus: false)
+                                                .allowsHitTesting(false)
+                                        }
                                         .clipShape(RoundedRectangle(cornerRadius: 14))
                                         .overlay(alignment: .bottom) {
                                             if !title.isEmpty || isVideo {
@@ -491,6 +496,7 @@ struct NativeTimelineView: View {
                                                     .padding(5).background(.regularMaterial, in: Capsule()).padding(7)
                                             }
                                         }
+                                        .contentShape(Rectangle())
                                 } else {
                                     VStack(alignment: .leading, spacing: 6) {
                                         Text("成长日记").font(.caption2).foregroundStyle(.tint)
