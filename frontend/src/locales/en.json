@@ -32,6 +32,7 @@
   "正在加载人物…": "Loading profiles…",
   "服务端返回的分享范围有误，分享已撤销。": "The server returned an incorrect share scope. The link was revoked.",
   "链接剩余有效时间": "Link expires in",
+  "浏览 {count} 次": "Views: {count}",
   "{p0} 天 {p1}": "{p0}d {p1}",
   "成长时间线": "Growth timeline",
   "成长日记": "Growth journal",

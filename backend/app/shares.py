@@ -482,6 +482,9 @@ def record_visit(
         .on_duplicate_key_update(visit_count=ShareVisit.visit_count + 1)
     )
     db.commit()
+    visit_count = db.scalar(
+        select(func.coalesce(func.sum(ShareVisit.visit_count), 0)).where(ShareVisit.share_id == share.id)
+    )
     response.set_cookie(
         "yearly_share_client", client,
         max_age=365 * 24 * 3600,
@@ -491,7 +494,7 @@ def record_visit(
         samesite="lax",
     )
     response.headers["Cache-Control"] = "no-store"
-    return {"ok": True}
+    return {"visit_count": int(visit_count)}
 
 
 class DaySharing(BaseModel):

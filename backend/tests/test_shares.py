@@ -46,12 +46,13 @@ def test_share_visit_counts_and_client_deduplication(context):
         assert context.client.get(base + suffix).status_code == 200
     first = context.client.post(base + "/visits", json={})
     assert first.status_code == 200
+    assert first.json() == {"visit_count": 1}
     cookie = context.client.cookies.get("yearly_share_client")
     assert "HttpOnly" in first.headers["set-cookie"]
-    assert context.client.post(base + "/visits", json={}).status_code == 200
+    assert context.client.post(base + "/visits", json={}).json() == {"visit_count": 2}
     assert context.client.cookies.get("yearly_share_client") == cookie
     context.client.cookies.clear()
-    assert context.client.post(base + "/visits", json={}).status_code == 200
+    assert context.client.post(base + "/visits", json={}).json() == {"visit_count": 3}
     with context.db() as db:
         visits = db.scalars(select(ShareVisit).where(ShareVisit.share_id == data["id"])).all()
         assert sorted(v.visit_count for v in visits) == [1, 2]
@@ -63,11 +64,11 @@ def test_share_visit_counts_and_client_deduplication(context):
     # A copied link has independent counters, while the same client can visit it.
     copied = context.client.post(f'/api/shares/{data["id"]}/copy', json={}).json()
     assert copied["visit_count"] == copied["visitor_count"] == 0
-    assert context.client.post(f'/api/public/shares/{copied["token"]}/visits', json={}).status_code == 200
+    assert context.client.post(f'/api/public/shares/{copied["token"]}/visits', json={}).json() == {"visit_count": 1}
     results = {s["id"]: s for s in context.client.get("/api/shares").json()}
     assert results[data["id"]]["visit_count"] == 3
     assert results[copied["id"]]["visitor_count"] == 1
-    # Stats belong to the management response, not the public payload.
+    # Unique client counts belong to the management response.
     assert "visitor_count" not in context.client.get(base).json()["share"]
 
 

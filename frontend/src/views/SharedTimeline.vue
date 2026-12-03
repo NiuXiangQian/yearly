@@ -61,6 +61,7 @@ watch([share, locale], () => {
 }, { immediate: true });
 const dateIndex = ref<string[]>([]);
 const total = ref(0);
+const visitCount = ref<number | null>(null);
 const mediaCounts = ref<Record<string, number>>({});
 const showingBatch = computed(() => share.value?.scope === "batch");
 const flatShare = computed(() => showingBatch.value || share.value?.scope === "selection");
@@ -274,7 +275,9 @@ async function load(direction: "replace" | "next" | "previous" = "replace", anch
     clock.value = Date.now();
     if (!visitRecorded) {
       visitRecorded = true;
-      void post(`${base}/visits`).catch(() => {});
+      void post<{ visit_count: number }>(`${base}/visits`)
+        .then(({ visit_count }) => { visitCount.value = visit_count; })
+        .catch(() => {});
     }
     if (index) {
       dateIndex.value = index.dates;
@@ -547,8 +550,11 @@ onBeforeUnmount(() => {
             class="shared-avatar" :class="{ 'group-avatar': showingBatch || !share.has_avatar || share.profile_ids.length !== 1 }" />
           <div>
             <h1>{{ share.card_title || share.title || t("一起长大的日子") }}</h1>
-            <p v-if="flatShare">{{ t(showingBatch ? "批次分享" : "指定影像分享") }}</p>
-            <p v-else><time :datetime="share.start_date">{{ share.start_date }}</time> — <time :datetime="share.end_date">{{ share.end_date }}</time></p>
+            <p class="shared-title-meta">
+              <span v-if="flatShare">{{ t(showingBatch ? "批次分享" : "指定影像分享") }}</span>
+              <span v-else><time :datetime="share.start_date">{{ share.start_date }}</time> — <time :datetime="share.end_date">{{ share.end_date }}</time></span>
+              <span v-if="visitCount !== null" class="share-visit-count">{{ t("浏览 {count} 次", { count: visitCount.toLocaleString(locale) }) }}</span>
+            </p>
           </div>
         </div>
         <div class="share-access">
@@ -753,6 +759,8 @@ onBeforeUnmount(() => {
 .shared-avatar { width: 44px; height: 44px; flex: 0 0 44px; border-radius: 50%; object-fit: cover; }
 .shared-avatar.group-avatar { border-radius: 9px; }
 .shared-intro p { color: var(--muted); font-size: 12px; }
+.shared-title-meta { display: flex; flex-wrap: wrap; gap: 2px 12px; }
+.share-visit-count { font-variant-numeric: tabular-nums; }
 .share-access { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 10px; font-size: 12px; }
 .share-access > span { display: flex; align-items: center; gap: 4px; color: var(--sage); }
 .share-countdown time {

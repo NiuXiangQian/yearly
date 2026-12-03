@@ -65,7 +65,7 @@ function button(text: string) {
     buttons.find((b) => b.textContent?.includes(text)))!;
 }
 beforeEach(() => {
-  vi.mocked(post).mockResolvedValue({ ok: true });
+  vi.mocked(post).mockResolvedValue({ visit_count: 12 });
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false }));
   vi.stubGlobal("IntersectionObserver", class {
     target?: Element;
@@ -93,10 +93,12 @@ it("keeps the share title when changing language and restores page metadata on e
   await mount();
   await vi.waitFor(() => expect(document.title).toBe("Family"));
   expect(meta.content).toBe("Family");
+  expect(host.querySelector(".share-visit-count")?.textContent).toBe("浏览 12 次");
   setLocale("en");
   await nextTick();
   expect(document.title).toBe("Family");
   expect(meta.content).toBe("Family");
+  expect(host.querySelector(".share-visit-count")?.textContent).toBe("Views: 12");
   app?.unmount();
   app = undefined;
   expect(document.title).toBe("Site title");
@@ -240,6 +242,12 @@ it("displays an unavailable share without private navigation or sign-in", async 
   expect(vi.mocked(api)).toHaveBeenCalledTimes(2);
   expect(host.textContent).not.toContain("上传");
   expect(post).not.toHaveBeenCalled();
+});
+it("keeps the timeline readable if recording a visit fails", async () => {
+  vi.mocked(post).mockRejectedValueOnce(new Error("加载失败"));
+  await mount();
+  await vi.waitFor(() => expect(host.querySelectorAll(".shared-card")).toHaveLength(9));
+  expect(host.querySelector(".share-visit-count")).toBeNull();
 });
 it("clears content once the link expires while the page remains open", async () => {
   const data = response();
