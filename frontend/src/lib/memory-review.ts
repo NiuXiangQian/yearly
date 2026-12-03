@@ -5,12 +5,16 @@ export type ReviewMedia = {
   files: { id: number; file_role: string; mime_type: string }[];
   interview_status?: string;
 };
+export type ReviewCandidate = {
+  child_id: number; name: string; similarity: number;
+  reference_media_id: number; reference_thumbnail: string;
+};
 export type ReviewFace = {
   id: number; thumbnail: string; child_id: number | null; ignored: boolean;
   frame_seconds: number | null;
   review_group_id?: number;
   auto_assigned?: boolean; auto_match_score?: number | null;
-  candidates: { child_id: number; name: string; similarity: number; reference_thumbnail: string }[];
+  candidates: (ReviewCandidate & { reference_face_id: number })[];
   media: ReviewMedia;
 };
 export type ReviewQueue = {

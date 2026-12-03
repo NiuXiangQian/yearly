@@ -5,7 +5,7 @@ import { api, post, put, localDate } from "../lib/api";
 import { t } from "../lib/i18n";
 import { useYearly } from "../stores/yearly";
 import ChildAvatar from "./ChildAvatar.vue";
-import type { ReviewFace, ReviewMedia } from "../lib/memory-review";
+import type { ReviewCandidate, ReviewMedia } from "../lib/memory-review";
 
 type Dog = {
   index: number;
@@ -14,7 +14,7 @@ type Dog = {
   thumbnail: string;
   appearance: string;
   frame_seconds: number | null;
-  candidates: ReviewFace["candidates"];
+  candidates: ReviewCandidate[];
 };
 type Group = { media: ReviewMedia; dogs: Dog[] };
 type Queue = { items: Group[]; pending_pets: number; unanalysed_media: number; next_cursor: number | null };

@@ -16,14 +16,14 @@ vi.mock("../../components/MediaViewer.vue", () => ({ default: {
 } }));
 vi.mock("../../components/MotionDialog.vue", () => ({ default: {
   props: ["modelValue"], emits: ["update:modelValue"],
-  template: '<div v-if="modelValue" role="dialog"><slot /><button @click="$emit(\'update:modelValue\', false)">关闭</button></div>',
+  template: '<div v-if="modelValue" role="dialog"><slot /><slot name="footer" /><button @click="$emit(\'update:modelValue\', false)">关闭</button></div>',
 } }));
 
 const face = (id: number, group?: number): ReviewFace => ({
   id, thumbnail: `virtual-crop-${id}`, child_id: null, ignored: false, frame_seconds: id === 21 ? 4.5 : null,
   review_group_id: group,
   media: { id: id + 100, title: "", media_type: id === 21 ? "video" : "photo", timeline_day: "2026-12-01", taken_at_local: null, tags: [], remark: "", child_ids: [], files: [] },
-  candidates: [{ child_id: 7, name: "家人甲", similarity: .9, reference_thumbnail: "virtual-reference" }],
+  candidates: [{ child_id: 7, name: "家人甲", similarity: .9, reference_media_id: 132, reference_face_id: 32, reference_thumbnail: "virtual-reference" }],
 });
 const queue = (items: ReviewFace[], next_cursor: number | null = null, pending_faces = items.length + Number(next_cursor != null)) => ({
   items, next_cursor, enabled: true, ready: true, message: "", pending_faces,
@@ -47,6 +47,53 @@ function button(host: HTMLElement, label: string) {
   return [...host.querySelectorAll<HTMLButtonElement>("button")].find(element =>
     element.getAttribute("aria-label") === label || element.textContent?.trim() === label)!;
 }
+
+it("edits the reference behind a right-clicked suggestion and keeps the current review face", async () => {
+  const current = face(21);
+  const host = await mount([current]);
+  const rightClick = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 });
+  host.querySelector<HTMLImageElement>(".candidate-choice img")!.dispatchEvent(rightClick);
+  await nextTick();
+  expect(rightClick.defaultPrevented).toBe(true);
+  const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
+  expect(dialog.querySelector("img")?.getAttribute("src")).toBe("virtual-reference");
+  expect(button(dialog, "选择 家人甲").getAttribute("aria-pressed")).toBe("true");
+  expect(put).not.toHaveBeenCalled();
+
+  button(dialog, "选择 家人乙").click();
+  await nextTick();
+  vi.mocked(put).mockResolvedValueOnce({});
+  vi.mocked(api).mockResolvedValueOnce(queue([{ ...current, candidates: [{ ...current.candidates[0], child_id: 9, name: "家人乙" }] }]));
+  button(dialog, "保存修改").click();
+  await vi.waitFor(() => expect(host.querySelector(".candidate-choice strong")?.textContent).toBe("家人乙"));
+  expect(put).toHaveBeenCalledExactlyOnceWith("/faces/media/132/confirm", { assignments: [{ face_id: 32, child_id: 9, ignored: false }] });
+  expect(host.querySelector(".current-face > img")?.getAttribute("src")).toBe("virtual-crop-21");
+  expect(host.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it("corrects the last reviewed face after it leaves the pending queue and keeps the choice on failure", async () => {
+  const host = await mount([face(21), face(20)]);
+  vi.mocked(put).mockResolvedValueOnce({});
+  button(host.querySelector<HTMLElement>(".person-choices")!, "确认为 家人甲").click();
+  await vi.waitFor(() => expect(host.querySelector(".current-face > img")?.getAttribute("src")).toBe("virtual-crop-20"));
+  button(host, "修改刚处理的人脸").click();
+  await nextTick();
+  const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
+  expect(dialog.querySelector("img")?.getAttribute("src")).toBe("virtual-crop-21");
+  button(dialog, "选择 多多").click();
+  await nextTick();
+  vi.mocked(put).mockRejectedValueOnce(new Error("模拟修改失败"));
+  button(dialog, "保存修改").click();
+  await vi.waitFor(() => expect(dialog.querySelector('[role="alert"]')?.textContent).toContain("模拟修改失败"));
+  expect(button(dialog, "选择 多多").getAttribute("aria-pressed")).toBe("true");
+
+  vi.mocked(put).mockResolvedValueOnce({});
+  vi.mocked(api).mockResolvedValueOnce(queue([face(20)]));
+  button(dialog, "保存修改").click();
+  await vi.waitFor(() => expect(host.querySelector('[role="dialog"]')).toBeNull());
+  expect(put).toHaveBeenLastCalledWith("/faces/media/121/confirm", { assignments: [{ face_id: 21, child_id: 8, ignored: false }] });
+  expect(host.querySelector(".current-face > img")?.getAttribute("src")).toBe("virtual-crop-20");
+});
 
 it("selects a suggestion with the keyboard and advances after an explicit confirmation", async () => {
   const host = await mount();

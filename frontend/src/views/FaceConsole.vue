@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
-import { ArrowLeft, ArrowRight, Check, Image, Layers, RefreshCw, ScanFace } from "lucide-vue-next";
+import { ArrowLeft, ArrowRight, Check, Image, Layers, Pencil, RefreshCw, ScanFace } from "lucide-vue-next";
 import { api, localDate, post, put } from "../lib/api";
 import { t } from "../lib/i18n";
 import { useYearly } from "../stores/yearly";
@@ -10,6 +10,10 @@ import MotionDialog from "../components/MotionDialog.vue";
 import type { ReviewFace, ReviewQueue } from "../lib/memory-review";
 
 type Scope = "pending" | "all";
+type EditableFace = {
+  id: number; mediaId: number; thumbnail: string; childId: number | null;
+  ignored: boolean; reference?: boolean;
+};
 const yearly = useYearly();
 const queue = ref<ReviewQueue>();
 const scope = ref<Scope>("pending");
@@ -21,6 +25,10 @@ const batchIds = ref<number[]>([]);
 const batchPerson = ref<number>();
 const batching = ref(false);
 const previewing = ref<ReviewFace>();
+const recentFace = ref<EditableFace>();
+const editingFace = ref<EditableFace>();
+const editPerson = ref<number | null>(null);
+const editError = ref("");
 const workspace = ref<HTMLElement>();
 const loading = ref(false);
 const refreshing = ref(false);
@@ -61,6 +69,12 @@ const similar = computed(() => {
   return scope.value === "pending" && group != null ? items.value.filter(face => face.review_group_id === group) : [];
 });
 const locked = computed(() => loading.value || saving.value || scanning.value);
+const editCurrentLabel = computed(() => {
+  const face = editingFace.value;
+  if (!face) return "";
+  if (face.childId == null) return t(face.ignored ? "已忽略" : "待确认");
+  return yearly.children.find(person => person.id === face.childId)?.name ?? t("已确认");
+});
 const canConfirm = computed(() => {
   if (locked.value || !current.value || choice.value === undefined) return false;
   if (batching.value) return !!batchIds.value.length;
@@ -69,7 +83,7 @@ const canConfirm = computed(() => {
 
 function canRefreshPending() {
   return active && scope.value === "pending" && !!queue.value &&
-    !locked.value && !batching.value && !previewing.value && !error.value && !document.hidden;
+    !locked.value && !batching.value && !previewing.value && !editingFace.value && !error.value && !document.hidden;
 }
 
 function refreshPending() {
@@ -197,6 +211,54 @@ function choosePerson(id: number) {
   if (!batching.value) void save();
 }
 
+function editTarget(face: ReviewFace): EditableFace {
+  return { id: face.id, mediaId: face.media.id, thumbnail: face.thumbnail, childId: face.child_id, ignored: face.ignored };
+}
+
+function openFaceEdit(face: EditableFace | undefined, event?: MouseEvent) {
+  if (!face || locked.value) return;
+  event?.preventDefault();
+  editingFace.value = face;
+  editPerson.value = face.childId;
+  editError.value = "";
+}
+
+function editReference(candidate: ReviewFace["candidates"][number]) {
+  openFaceEdit({
+    id: candidate.reference_face_id, mediaId: candidate.reference_media_id,
+    thumbnail: candidate.reference_thumbnail, childId: candidate.child_id, ignored: false, reference: true,
+  });
+}
+
+function updateFace(mediaId: number, id: number, childId: number | null, ignored = false) {
+  return put<{ matching_queued?: boolean }>(`/faces/media/${mediaId}/confirm`, {
+    assignments: [{ face_id: id, child_id: childId, ignored }],
+  });
+}
+
+async function saveFaceEdit(childId: number | null) {
+  const face = editingFace.value;
+  if (!face || locked.value) return;
+  saving.value = true;
+  editError.value = "";
+  try {
+    if (face.childId == null && !face.ignored && childId != null) {
+      await put("/faces/review/confirm-group", { child_id: childId, face_ids: [face.id] });
+    } else {
+      await updateFace(face.mediaId, face.id, childId);
+    }
+    recentFace.value = { ...face, childId, ignored: false };
+    delete choices.value[face.id];
+    editingFace.value = undefined;
+    notice.value = { text: childId == null ? "已恢复为待确认。" : face.reference ? "已修改参考样本。" : "已修改人脸归属。" };
+    await load();
+  } catch (e) {
+    editError.value = (e as Error).message;
+  } finally {
+    saving.value = false;
+  }
+}
+
 async function save(action: "confirm" | "ignore" | "reopen" = "confirm") {
   const face = current.value;
   if (!face || !queue.value || locked.value || (action === "confirm" && !canConfirm.value)) return;
@@ -212,11 +274,11 @@ async function save(action: "confirm" | "ignore" | "reopen" = "confirm") {
   try {
     const result = scope.value === "pending" && childId
       ? await put<{ matching_queued?: boolean }>("/faces/review/confirm-group", { child_id: childId, face_ids: ids })
-      : await put<{ matching_queued?: boolean }>(`/faces/media/${face.media.id}/confirm`, {
-          assignments: [{ face_id: face.id, child_id: childId, ignored }],
-        });
+      : await updateFace(face.media.id, face.id, childId, ignored);
     const nextFace = items.value.slice(activeIndex.value + 1).find(item => !ids.includes(item.id))
       ?? items.value.slice(0, activeIndex.value).reverse().find(item => !ids.includes(item.id));
+    const savedFace = ids.length === 1 ? items.value.find(item => item.id === ids[0]) : undefined;
+    recentFace.value = savedFace ? { ...editTarget(savedFace), childId, ignored } : undefined;
     queue.value.pending_faces += pending ? Number(!wasPending) : wasPending ? -ids.length : 0;
     if (scope.value === "pending") queue.value.items = items.value.filter(item => !ids.includes(item.id));
     else Object.assign(face, { child_id: childId, ignored, auto_assigned: false, candidates: [] });
@@ -277,7 +339,7 @@ async function scan() {
 
 function shortcut(event: KeyboardEvent) {
   const target = event.target as HTMLElement;
-  if (locked.value || previewing.value || !current.value || event.isComposing ||
+  if (locked.value || previewing.value || editingFace.value || !current.value || event.isComposing ||
       event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
       target.closest("input, select, textarea, [contenteditable]")) return;
   if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
@@ -339,7 +401,8 @@ void load();
         <div v-if="items.length" class="queue-faces">
           <button v-for="(face, index) in items" :key="face.id" type="button" class="queue-face"
             :aria-label="t('人脸 {n}', { n: index + 1 })" :aria-current="face.id === activeId ? 'true' : undefined"
-            :disabled="locked" @click="selectFace(face.id)">
+            aria-keyshortcuts="Shift+F10" :disabled="locked" @click="selectFace(face.id)"
+            @contextmenu="openFaceEdit(editTarget(face), $event)" @keydown.shift.f10.prevent.stop="openFaceEdit(editTarget(face))">
             <img :src="face.thumbnail" alt="" />
             <Check v-if="face.child_id" class="queue-mark" :size="14" aria-hidden="true" />
             <span v-else-if="face.ignored" class="queue-mark" aria-hidden="true">–</span>
@@ -368,7 +431,7 @@ void load();
           </header>
           <div class="face-comparison">
             <div class="current-face">
-              <img :src="current.thumbnail" :alt="t('当前人脸')" />
+              <img :src="current.thumbnail" :alt="t('当前人脸')" @contextmenu="openFaceEdit(editTarget(current), $event)" />
               <div class="source-details">
                 <span v-if="current.media.timeline_day || current.media.taken_at_local || current.frame_seconds != null">
                   {{ localDate(current.media.timeline_day || current.media.taken_at_local || undefined) }}
@@ -380,16 +443,22 @@ void load();
             <section class="candidate-panel" :aria-label="t('候选人物')">
               <h3>{{ t(!batching && current.candidates.length ? "点候选确认人物" : "候选人物") }}</h3>
               <div v-if="current.candidates.length" :key="current.id" class="candidate-grid">
-                <button v-for="(candidate, index) in current.candidates" :key="candidate.child_id" type="button" class="candidate-choice"
-                  :class="{ chosen: choice === candidate.child_id }"
-                  :aria-label="t(batching ? '选择 {name}' : '确认为 {name}', { name: candidate.name })"
-                  :aria-describedby="`review-similarity-${candidate.child_id}`"
-                  :aria-pressed="batching ? choice === candidate.child_id : undefined"
-                  :disabled="locked || (!batching && current.child_id === candidate.child_id && !current.auto_assigned)" @click="choosePerson(candidate.child_id)">
-                  <img :src="candidate.reference_thumbnail" :alt="t('{name} 的参考样本', { name: candidate.name })" />
-                  <span><strong>{{ candidate.name }}</strong><kbd>{{ index + 1 }}</kbd></span>
-                  <small :id="`review-similarity-${candidate.child_id}`">{{ t("相似度 {score}", { score: candidate.similarity.toFixed(2) }) }}</small>
-                </button>
+                <div v-for="(candidate, index) in current.candidates" :key="candidate.child_id" class="candidate-card"
+                  @contextmenu.prevent="editReference(candidate)">
+                  <button type="button" class="candidate-choice" :class="{ chosen: choice === candidate.child_id }"
+                    :aria-label="t(batching ? '选择 {name}' : '确认为 {name}', { name: candidate.name })"
+                    :aria-describedby="`review-similarity-${candidate.child_id}`"
+                    :aria-pressed="batching ? choice === candidate.child_id : undefined"
+                    :disabled="locked || (!batching && current.child_id === candidate.child_id && !current.auto_assigned)" @click="choosePerson(candidate.child_id)">
+                    <img :src="candidate.reference_thumbnail" :alt="t('{name} 的参考样本', { name: candidate.name })" />
+                    <span><strong>{{ candidate.name }}</strong><kbd>{{ index + 1 }}</kbd></span>
+                    <small :id="`review-similarity-${candidate.child_id}`">{{ t("相似度 {score}", { score: candidate.similarity.toFixed(2) }) }}</small>
+                  </button>
+                  <button type="button" class="reference-edit" :aria-label="t('修改 {name} 的参考样本', { name: candidate.name })"
+                    :disabled="locked" @click="editReference(candidate)">
+                    <Pencil :size="14" aria-hidden="true" /><span>{{ t("修改参考样本") }}</span>
+                  </button>
+                </div>
               </div>
               <p v-else-if="!current.child_id && !current.ignored">{{ t("没有足够相似的已确认样本，请手动选择。") }}</p>
               <p v-else>{{ t("可以重新选择人物或宠物，也可以恢复为待确认。") }}</p>
@@ -454,12 +523,48 @@ void load();
           <p>{{ t(scope === 'pending' ? "有新的待确认人脸时会自动加入。" : "可以分析下一批影像，或查看其他页。") }}</p>
         </div>
         <p v-if="error" role="alert" class="notice">{{ error }}</p>
-        <p class="review-notice" role="status">{{ notice ? t(notice.text, notice.params) : "" }}</p>
+        <div v-show="notice || recentFace" class="review-feedback">
+          <p class="review-notice" role="status" @contextmenu="openFaceEdit(recentFace, $event)">{{ notice ? t(notice.text, notice.params) : "" }}</p>
+          <button v-if="recentFace" type="button" class="button" :disabled="locked" @click="openFaceEdit(recentFace)"
+            @contextmenu="openFaceEdit(recentFace, $event)">
+            <Pencil :size="15" aria-hidden="true" />{{ t("修改刚处理的人脸") }}
+          </button>
+        </div>
       </article>
     </div>
     <MotionDialog :model-value="!!previewing" :title="t('识别来源')" width="900px" destroy-on-close
       @update:model-value="(value: boolean) => { if (!value) previewing = undefined }">
       <MediaViewer v-if="previewing" :key="previewing.id" :media="previewing.media" :initial-seconds="previewing.frame_seconds ?? undefined" />
+    </MotionDialog>
+    <MotionDialog :model-value="!!editingFace" :title="t(editingFace?.reference ? '修改参考样本' : '修改人脸归属')" width="480px" destroy-on-close
+      :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving"
+      @update:model-value="(value: boolean) => { if (!value) editingFace = undefined }">
+      <div v-if="editingFace" class="face-edit" :aria-busy="saving">
+        <div class="face-edit-preview">
+          <img :src="editingFace.thumbnail" :alt="t('待修改的人脸')" />
+          <div><p>{{ t("当前归属") }}</p><strong>{{ editCurrentLabel }}</strong></div>
+        </div>
+        <div v-if="yearly.children.length" class="child-picker person-choices" role="group" :aria-label="t('选择人物或宠物')">
+          <button v-for="person in yearly.children" :key="person.id" type="button" class="child-pill"
+            :class="{ selected: editPerson === person.id }" :aria-label="t('选择 {name}', { name: person.name })" :aria-pressed="editPerson === person.id"
+            :disabled="saving" @click="editPerson = person.id; editError = ''">
+            <ChildAvatar :child="person" aria-hidden="true" />
+            <span class="person-name">{{ person.name }}</span>
+            <Check v-if="editPerson === person.id" :size="16" aria-hidden="true" />
+          </button>
+        </div>
+        <p v-else class="muted">{{ t("还没有人物或宠物档案。") }}</p>
+        <p v-if="editError" class="notice" role="alert">{{ editError }}</p>
+      </div>
+      <template #footer>
+        <div v-if="editingFace" class="face-edit-actions">
+          <button v-if="editingFace.childId != null || editingFace.ignored" type="button" class="button" :disabled="saving"
+            @click="saveFaceEdit(null)">{{ t("恢复为待确认") }}</button>
+          <button type="button" class="button" :disabled="saving" @click="editingFace = undefined">{{ t("取消") }}</button>
+          <button type="button" class="button primary" :disabled="saving || editPerson == null || editPerson === editingFace.childId"
+            @click="saveFaceEdit(editPerson)">{{ t(saving ? "正在保存…" : "保存修改") }}</button>
+        </div>
+      </template>
     </MotionDialog>
   </section>
 </template>
@@ -467,13 +572,13 @@ void load();
 <style scoped>
 .face-workbench { display: grid; gap: 16px; }
 .face-toolbar, .toolbar-actions, .queue-counts, .queue-heading, .queue-pages, .stage-heading,
-.item-navigation, .batch-heading, .batch-heading > div, .review-buttons, .scan-progress, .shortcuts {
+.item-navigation, .batch-heading, .batch-heading > div, .review-buttons, .review-feedback, .face-edit-actions, .scan-progress, .shortcuts {
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
 }
 .face-toolbar { justify-content: space-between; gap: 12px; }
 .queue-counts { gap: 18px; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
 .queue-counts strong { color: var(--text); font-size: 24px; margin-inline-end: 3px; }
-.face-workbench .button { min-height: 44px; }
+.face-workbench .button, .face-edit-actions .button { min-height: 44px; }
 .review-layout { display: grid; grid-template-columns: clamp(215px, 25%, 300px) minmax(0, 1fr); background: var(--surface); border: 1px solid var(--line); border-radius: 16px; }
 .review-queue { padding: 16px; border-inline-end: 1px solid var(--line); }
 .queue-heading, .stage-heading, .queue-pages, .batch-heading { justify-content: space-between; }
@@ -502,12 +607,16 @@ void load();
 .candidate-panel { display: grid; gap: 8px; min-width: 0; }
 .candidate-panel p { margin: 0; color: var(--muted); line-height: 1.55; }
 .candidate-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-.candidate-choice { display: grid; min-width: 0; gap: 5px; padding: 5px; text-align: start; color: var(--text); border: 1px solid var(--line); border-radius: 10px; background: var(--surface-soft); cursor: pointer; }
-.candidate-choice.chosen { border-color: var(--sage); box-shadow: inset 0 0 0 1px var(--sage); background: var(--sage-light); }
+.candidate-card { display: grid; grid-template-rows: 1fr auto; min-width: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-soft); }
+.candidate-choice { display: grid; align-content: start; min-width: 0; gap: 5px; padding: 5px; text-align: start; color: var(--text); border: 0; border-radius: 9px 9px 0 0; background: transparent; cursor: pointer; }
+.candidate-choice.chosen { box-shadow: inset 0 0 0 1px var(--sage); background: var(--sage-light); }
 .candidate-choice img { width: 100%; min-width: 0; max-height: 158px; aspect-ratio: 1; object-fit: cover; border-radius: 6px; }
 .candidate-choice > span { display: flex; align-items: baseline; justify-content: space-between; gap: 3px; overflow-wrap: anywhere; }
 .candidate-choice strong { min-width: 0; font-size: 13px; }
 .candidate-choice small { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.reference-edit { display: flex; align-items: center; gap: 5px; min-width: 0; min-height: 44px; padding: 5px 7px; text-align: start; color: var(--muted); font-size: 12px; background: transparent; border: 0; border-top: 1px solid var(--line); border-radius: 0 0 9px 9px; }
+.reference-edit span { min-width: 0; overflow-wrap: anywhere; }
+.reference-edit:hover:not(:disabled) { background: var(--sage-light); color: var(--sage); }
 .batch-panel { border-top: 1px solid var(--line); padding-top: 12px; }
 .similar-faces { display: grid; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 8px; margin-top: 10px; }
 .similar-face { max-width: 96px; min-width: 0; }
@@ -525,6 +634,14 @@ kbd { border: 1px solid var(--line); border-radius: 4px; padding: 0 3px; font-si
 .review-notice, .review-message, .face-workbench .notice { margin: 0; }
 .review-notice, .review-message { color: var(--sage); }
 .review-notice:empty { display: none; }
+.face-edit { display: grid; gap: 14px; }
+.face-edit-preview { display: flex; align-items: center; gap: 12px; }
+.face-edit-preview img { width: 72px; height: 72px; object-fit: contain; background: var(--surface-soft); border-radius: 8px; }
+.face-edit p { margin: 0; }
+.face-edit-preview p { color: var(--muted); font-size: 12px; }
+.face-edit-preview strong { overflow-wrap: anywhere; }
+.face-edit-actions { justify-content: flex-end; }
+.face-edit-actions .button { white-space: normal; }
 .review-empty { display: grid; justify-items: center; align-content: center; gap: 10px; min-height: 230px; text-align: center; color: var(--muted); }
 .review-empty h2 { color: var(--text); font-size: 18px; }
 .review-empty p { margin: 0; }
