@@ -268,6 +268,7 @@ def test_selection_rechecks_scope_signature_and_current_share_permissions(contex
 @pytest.mark.parametrize("provider_options", [
     [("海边", "发给大家看看。")],
     [("海边", "发给大家看看。"), ("沙滩", "发给大家看看。"), ("玩沙", "看看这张照片。")],
+    [("海边", "发给大家看看。"), ("海边", "给你们发张海边的照片。"), ("玩沙", "看看这张照片。")],
 ])
 def test_incomplete_or_duplicate_options_leave_the_share_unsaved(context, openai, provider_options):
     _, replies = openai
