@@ -74,8 +74,8 @@ def test_selected_cards_use_the_current_media_and_persist_for_link_previews(cont
 
     assert first["card_copy_generated"] and second["card_copy_generated"]
     assert (first["card_title"], second["card_title"]) == ("海边的小路", "雨后的林间")
-    assert prompts[0]["影像样本"] == [{"类型": "photo", "标题": "周末照片", "画面": "海边沙滩上有一道贝壳排成的小路"}]
-    assert prompts[1]["影像样本"] == [{"类型": "photo", "标题": "雨后的森林", "画面": ""}]
+    assert prompts[0]["影像"] == [{"类型": "photo", "标题": "周末照片", "画面": "海边沙滩上有一道贝壳排成的小路"}]
+    assert prompts[1]["影像"] == [{"类型": "photo", "标题": "雨后的森林", "画面": ""}]
     assert client.get("/api/shares").json()[1]["card_description"] == first["card_description"]
     client.cookies.clear()
     link = f"/api/public/shares/{first['token']}"
@@ -103,7 +103,7 @@ def test_batch_copy_keeps_its_original_owner_scope_and_refreshes_the_sample(cont
     replies.append(("草地午餐", "晒晒我们摆在草地上的野餐垫。"))
     first = create_share(client, batch_name=batch, title="家庭野餐", profile_ids=[profile])
     assert first["card_title"] == "家庭野餐"
-    assert [item["标题"] for item in prompts[0]["影像样本"]] == ["草地上的野餐垫"]
+    assert [item["标题"] for item in prompts[0]["影像"]] == ["草地上的野餐垫"]
 
     with context.db() as db:
         db.get(Media, mid).link_share_allowed = False
@@ -117,7 +117,7 @@ def test_batch_copy_keeps_its_original_owner_scope_and_refreshes_the_sample(cont
     copied = response.json()
     assert copied["card_copy_generated"] and copied["card_title"] == "家庭野餐"
     assert copied["card_description"] == "来看看树荫下的小餐桌。"
-    assert [item["标题"] for item in prompts[1]["影像样本"]] == ["树荫下的餐桌"]
+    assert [item["标题"] for item in prompts[1]["影像"]] == ["树荫下的餐桌"]
     client.cookies.clear()
     link = f"/api/public/shares/{first['token']}"
     assert client.get(link).json()["share"]["card_description"] == "一起看看这批珍藏的回忆。"
@@ -138,22 +138,21 @@ def test_date_card_uses_only_the_eligible_diary_titles(context, openai):
     item = create_share(client, start_date="2026-05-01", end_date="2026-05-02")
     assert item["card_title"] == "种花这一天"
     assert prompts[0] == {
-        "分享范围": "2026-05-01 至 2026-05-02 的回忆",
-        "文案侧重": "结合内容",
-        "影像样本": [],
-        "日记标题样本": ["第一次种花"],
+        "日期": "2026-05-01 至 2026-05-02",
+        "影像": [],
+        "日记标题": ["第一次种花"],
     }
     client.put("/api/timeline/days/2026-05-01/sharing", json={"share_allowed": False})
     link = f"/api/public/shares/{item['token']}"
     assert client.get(link).json()["share"]["card_title"] == "我们的家庭相册"
 
 
-@pytest.mark.parametrize(("media_count", "diary_count", "focus"), [
-    (8, 4, "结合内容"),
-    (9, 4, "整组概况"),
-    (8, 5, "整组概况"),
+@pytest.mark.parametrize(("media_count", "diary_count", "broad"), [
+    (8, 4, False),
+    (9, 4, True),
+    (8, 5, True),
 ])
-def test_card_uses_a_broad_focus_when_the_visible_content_exceeds_the_sample(context, openai, media_count, diary_count, focus):
+def test_large_cards_only_send_content_types_and_dates(context, openai, media_count, diary_count, broad):
     prompts, replies = openai
     day = datetime(2026, 5, 1)
     with context.db() as db:
@@ -168,10 +167,12 @@ def test_card_uses_a_broad_focus_when_the_visible_content_exceeds_the_sample(con
     item = create_share(context.client, start_date="2026-05-01", end_date="2026-05-01")
 
     assert item["card_copy_generated"]
-    assert prompts[0]["文案侧重"] == focus
-    assert len(prompts[0]["影像样本"]) == 8
-    assert len(prompts[0]["日记标题样本"]) == 4
-    assert "不允许分享" not in json.dumps(prompts[0], ensure_ascii=False)
+    if broad:
+        assert prompts[0] == {"日期": "2026-05-01 至 2026-05-01", "类型": ["照片", "日记"]}
+    else:
+        assert len(prompts[0]["影像"]) == 8
+        assert len(prompts[0]["日记标题"]) == 4
+        assert "不允许分享" not in json.dumps(prompts[0], ensure_ascii=False)
 
 
 def test_opt_out_unavailable_provider_and_empty_scope_keep_normal_sharing(context, openai, monkeypatch):
