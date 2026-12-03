@@ -25,8 +25,8 @@ const face = (id: number, group?: number): ReviewFace => ({
   media: { id: id + 100, title: "", media_type: id === 21 ? "video" : "photo", timeline_day: "2026-12-01", taken_at_local: null, tags: [], remark: "", child_ids: [], files: [] },
   candidates: [{ child_id: 7, name: "家人甲", similarity: .9, reference_thumbnail: "virtual-reference" }],
 });
-const queue = (items: ReviewFace[], next_cursor: number | null = null) => ({
-  items, next_cursor, enabled: true, ready: true, message: "", pending_faces: items.length,
+const queue = (items: ReviewFace[], next_cursor: number | null = null, pending_faces = items.length + Number(next_cursor != null)) => ({
+  items, next_cursor, enabled: true, ready: true, message: "", pending_faces,
   pending_memories: 0, unanalysed_media: 0,
 });
 
@@ -123,17 +123,87 @@ it("keeps explicit group selection and the person on failure, then advances past
   expect(host.querySelector(".current-face > img")).toBeTruthy();
 });
 
-it("moves forward when the current page is completed and can still go back", async () => {
-  const host = await mount([face(21)], 21);
-  vi.mocked(api).mockResolvedValueOnce(queue([face(20)]));
+it("appends the next pending face on the same page after ignoring and still allows browsing pages", async () => {
+  const firstPage = Array.from({ length: 12 }, (_, index) => face(21 - index));
+  const host = await mount(firstPage, 10);
+  vi.mocked(api).mockResolvedValueOnce(queue([...firstPage.slice(1), face(9)], 9));
   vi.mocked(put).mockResolvedValueOnce({});
   button(host, "忽略这张脸").click();
-  await vi.waitFor(() => expect(host.textContent).toContain("第 2 页"));
+  await vi.waitFor(() => expect(host.querySelector(".queue-face:last-child img")?.getAttribute("src")).toBe("virtual-crop-9"));
   expect(put).toHaveBeenCalledWith("/faces/media/121/confirm", { assignments: [{ face_id: 21, child_id: null, ignored: true }] });
-  expect(api).toHaveBeenCalledWith("/faces/review?scope=pending&limit=12&before=21");
-  vi.mocked(api).mockResolvedValueOnce(queue([face(20)]));
+  expect(host.textContent).toContain("第 1 页");
+  expect(host.querySelector(".current-face > img")?.getAttribute("src")).toBe("virtual-crop-20");
+  expect(host.querySelectorAll(".queue-face")).toHaveLength(12);
+
+  vi.mocked(api).mockResolvedValueOnce(queue([face(8)], null, 13));
+  button(host, "下一页").click();
+  await vi.waitFor(() => expect(host.textContent).toContain("第 2 页"));
+  expect(api).toHaveBeenLastCalledWith("/faces/review?scope=pending&limit=12&before=9");
+  vi.mocked(api).mockResolvedValueOnce(queue([...firstPage.slice(1), face(9)], 9));
   button(host, "上一页").click();
   await vi.waitFor(() => expect(api).toHaveBeenLastCalledWith("/faces/review?scope=pending&limit=12"));
+});
+
+it("finds newly pending faces after the last face on an older page is processed", async () => {
+  const host = await mount([face(21)], 21);
+  vi.mocked(api).mockResolvedValueOnce(queue([face(20)], null, 2));
+  button(host, "下一页").click();
+  await vi.waitFor(() => expect(host.querySelector(".current-face > img")?.getAttribute("src")).toBe("virtual-crop-20"));
+
+  vi.mocked(api).mockResolvedValueOnce(queue([], null, 2)).mockResolvedValueOnce(queue([face(22), face(21)]));
+  vi.mocked(put).mockResolvedValueOnce({});
+  button(host, "忽略这张脸").click();
+  await vi.waitFor(() => expect(host.querySelector(".current-face > img")?.getAttribute("src")).toBe("virtual-crop-22"));
+  expect(host.querySelector(".queue-pages")).toBeNull();
+});
+
+it("automatically fills an empty queue and appends newcomers after the selected face and its draft", async () => {
+  const host = await mount([]);
+  expect(host.textContent).toContain("有新的待确认人脸时会自动加入。");
+  vi.mocked(api).mockResolvedValueOnce(queue([face(21)]));
+  document.dispatchEvent(new Event("visibilitychange"));
+  await vi.waitFor(() => expect(host.querySelectorAll(".queue-face")).toHaveLength(1));
+
+  const stage = host.querySelector<HTMLElement>(".review-stage")!;
+  stage.focus();
+  stage.dispatchEvent(new KeyboardEvent("keydown", { key: "1", bubbles: true }));
+  vi.mocked(api).mockResolvedValueOnce(queue([face(22), face(21)]));
+  document.dispatchEvent(new Event("visibilitychange"));
+  await vi.waitFor(() => expect(host.querySelectorAll(".queue-face")).toHaveLength(2));
+  expect(host.querySelector(".queue-face:last-child img")?.getAttribute("src")).toBe("virtual-crop-22");
+  expect(host.querySelector(".current-face > img")?.getAttribute("src")).toBe("virtual-crop-21");
+  expect(host.querySelector(".candidate-choice.chosen")).toBeTruthy();
+  expect(document.activeElement).toBe(stage);
+  expect(put).not.toHaveBeenCalled();
+});
+
+it("keeps the current face when newcomers push it past the loaded batch", async () => {
+  const firstPage = Array.from({ length: 12 }, (_, index) => face(21 - index));
+  const host = await mount(firstPage);
+  button(host, "人脸 12").click();
+  await nextTick();
+  vi.mocked(api).mockResolvedValueOnce(queue([face(22), ...firstPage.slice(0, 11)], 11))
+    .mockResolvedValueOnce(queue([face(10)], null, 13));
+  document.dispatchEvent(new Event("visibilitychange"));
+  await vi.waitFor(() => expect(host.querySelector(".queue-face:last-child img")?.getAttribute("src")).toBe("virtual-crop-22"));
+  expect(host.querySelector(".current-face > img")?.getAttribute("src")).toBe("virtual-crop-10");
+  expect(api).toHaveBeenLastCalledWith("/faces/review?scope=pending&limit=1&before=11&media_id=110");
+});
+
+it("refills after confirmation even when an earlier sync is still running", async () => {
+  const host = await mount([face(21), face(20)], 20);
+  let finishSync!: (data: ReturnType<typeof queue>) => void;
+  vi.mocked(api).mockImplementationOnce(() => new Promise(resolve => { finishSync = resolve; }));
+  document.dispatchEvent(new Event("visibilitychange"));
+  vi.mocked(put).mockResolvedValueOnce({});
+  button(host.querySelector<HTMLElement>(".person-choices")!, "确认为 家人甲").click();
+  await vi.waitFor(() => expect(host.querySelectorAll(".queue-face")).toHaveLength(1));
+
+  vi.mocked(api).mockResolvedValueOnce(queue([face(20), face(19)]));
+  finishSync(queue([face(21), face(20)], 20));
+  await vi.waitFor(() => expect(host.querySelector(".queue-face:last-child img")?.getAttribute("src")).toBe("virtual-crop-19"));
+  expect(host.querySelector(".current-face > img")?.getAttribute("src")).toBe("virtual-crop-20");
+  expect(host.querySelectorAll(".queue-face")).toHaveLength(2);
 });
 
 it("includes handled faces on request and can reopen an ignored face", async () => {

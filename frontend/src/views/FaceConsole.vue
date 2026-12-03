@@ -23,6 +23,7 @@ const batching = ref(false);
 const previewing = ref<ReviewFace>();
 const workspace = ref<HTMLElement>();
 const loading = ref(false);
+const refreshing = ref(false);
 const saving = ref(false);
 const scanning = ref(false);
 const stopScan = ref(false);
@@ -30,13 +31,15 @@ const scanned = ref(0);
 const error = ref("");
 const notice = ref<{ text: string; params?: { n: number; name?: string } }>();
 let refreshTimer: number;
-let refreshing = false;
+let refreshRequest: Promise<boolean> | undefined;
+let active = true;
 
 onMounted(() => {
   refreshTimer = window.setInterval(refreshPending, 15_000);
   document.addEventListener("visibilitychange", refreshPending);
 });
 onBeforeUnmount(() => {
+  active = false;
   stopScan.value = true;
   window.clearInterval(refreshTimer);
   document.removeEventListener("visibilitychange", refreshPending);
@@ -45,6 +48,7 @@ onBeforeUnmount(() => {
 const items = computed(() => queue.value?.items ?? []);
 const activeIndex = computed(() => items.value.findIndex(face => face.id === activeId.value));
 const current = computed(() => items.value[activeIndex.value]);
+const readingQueue = computed(() => loading.value || (refreshing.value && !!queue.value?.pending_faces && !current.value));
 const choice = computed<number | undefined>({
   get: () => current.value ? (batching.value ? batchPerson.value : choices.value[current.value.id] ?? current.value.child_id ?? undefined) : undefined,
   set: value => {
@@ -64,29 +68,64 @@ const canConfirm = computed(() => {
 });
 
 function canRefreshPending() {
-  return scope.value === "pending" && queue.value?.auto_link_enabled && queue.value.pending_faces > 0 &&
+  return active && scope.value === "pending" && !!queue.value &&
     !locked.value && !batching.value && !previewing.value && !error.value && !document.hidden;
 }
 
 function refreshPending() {
-  if (!refreshing && canRefreshPending()) void load(before.value, scope.value, true);
+  if (refreshRequest || !canRefreshPending()) return;
+  refreshing.value = true;
+  refreshRequest = load(before.value, scope.value, true).finally(() => {
+    refreshing.value = false;
+    refreshRequest = undefined;
+  });
 }
 
 async function load(targetBefore = before.value, targetScope = scope.value, background = false) {
   const previousQueue = queue.value;
   const previousItems = previousQueue?.items;
-  if (background) refreshing = true;
-  else {
+  const canApplyRefresh = () => canRefreshPending() && queue.value === previousQueue && queue.value?.items === previousItems;
+  if (!background) {
     loading.value = true;
     error.value = "";
   }
   try {
     const params = new URLSearchParams({ scope: targetScope, limit: "12" });
     if (targetBefore != null) params.set("before", String(targetBefore));
-    const data = await api<ReviewQueue>(`/faces/review?${params}`);
-    if (background && (!canRefreshPending() || queue.value !== previousQueue || queue.value?.items !== previousItems)) return false;
+    let data = await api<ReviewQueue>(`/faces/review?${params}`);
+    const returnToFirst = targetScope === "pending" && targetBefore != null && targetBefore === before.value &&
+      !data.items.length && data.pending_faces > 0;
+    if (returnToFirst) {
+      params.delete("before");
+      data = await api<ReviewQueue>(`/faces/review?${params}`);
+      targetBefore = null;
+    }
+    if (background && !canApplyRefresh()) return false;
     const samePage = targetBefore === before.value && targetScope === scope.value;
     const previousId = activeId.value;
+    const previousIndex = activeIndex.value;
+    if (samePage && targetScope === "pending") {
+      const incoming = new Map(data.items.map(face => [face.id, face]));
+      const selected = current.value;
+      if (background && selected && data.next_cursor != null && selected.id < data.next_cursor) {
+        // Newer rows can push the current face out of the window while it is still pending.
+        const selectedParams = new URLSearchParams({
+          scope: "pending", limit: "1", before: String(selected.id + 1), media_id: String(selected.media.id),
+        });
+        const { items: [updated] } = await api<ReviewQueue>(`/faces/review?${selectedParams}`);
+        if (!canApplyRefresh() || activeId.value !== selected.id) return false;
+        if (updated?.id === selected.id) incoming.set(updated.id, updated);
+      }
+      const retained: ReviewFace[] = [];
+      for (const face of items.value) {
+        const updated = incoming.get(face.id);
+        if (updated) {
+          retained.push(updated);
+          incoming.delete(face.id);
+        }
+      }
+      data.items = [...retained, ...incoming.values()];
+    }
     const restoreFocus = background && workspace.value?.contains(document.activeElement);
     const priorChoices = Object.fromEntries(items.value
       .filter(face => choices.value[face.id] !== undefined && choices.value[face.id] !== face.child_id)
@@ -95,9 +134,11 @@ async function load(targetBefore = before.value, targetScope = scope.value, back
     queue.value = data;
     scope.value = targetScope;
     before.value = targetBefore;
+    if (returnToFirst) history.value = [];
     if (!samePage) activeId.value = items.value[0]?.id;
     else if (!items.value.some(face => face.id === previousId)) {
-      activeId.value = items.value.find(face => previousId !== undefined && face.id < previousId)?.id ?? items.value[0]?.id;
+      const next = previousItems?.slice(previousIndex + 1).find(face => items.value.some(item => item.id === face.id));
+      activeId.value = next?.id ?? items.value[0]?.id;
       if (background && previousId !== undefined) {
         notice.value = { text: "待确认队列已更新。" };
         if (restoreFocus) await nextTick(() => workspace.value?.focus({ preventScroll: true }));
@@ -113,8 +154,7 @@ async function load(targetBefore = before.value, targetScope = scope.value, back
     if (!background) error.value = (e as Error).message;
     return false;
   } finally {
-    if (background) refreshing = false;
-    else loading.value = false;
+    if (!background) loading.value = false;
   }
 }
 
@@ -168,6 +208,7 @@ async function save(action: "confirm" | "ignore" | "reopen" = "confirm") {
   saving.value = true;
   error.value = "";
   notice.value = undefined;
+  let refill = false;
   try {
     const result = scope.value === "pending" && childId
       ? await put<{ matching_queued?: boolean }>("/faces/review/confirm-group", { child_id: childId, face_ids: ids })
@@ -188,10 +229,7 @@ async function save(action: "confirm" | "ignore" | "reopen" = "confirm") {
         : pet ? "已将 {n} 张裁图确认为「{name}」。" : result.matching_queued ? "已确认 {n} 张人脸，后台会继续整理相关影像。" : "已确认 {n} 张人脸。",
       params: { n: ids.length, name: pet?.name ?? "" },
     };
-    if (!items.value.length) {
-      if (queue.value.next_cursor) await page(1);
-      else if (queue.value.pending_faces > 0 && await load(null)) history.value = [];
-    }
+    refill = scope.value === "pending" && (queue.value.next_cursor != null || queue.value.pending_faces > items.value.length);
     await nextTick();
     workspace.value?.focus({ preventScroll: true });
   } catch (e) {
@@ -203,6 +241,10 @@ async function save(action: "confirm" | "ignore" | "reopen" = "confirm") {
     } else error.value = failure.message;
   } finally {
     saving.value = false;
+  }
+  if (refill) {
+    await refreshRequest;
+    refreshPending();
   }
 }
 
@@ -268,7 +310,8 @@ void load();
         <span><strong>{{ queue.unanalysed_media }}</strong> {{ t("份影像待分析") }}</span>
       </div>
       <div class="toolbar-actions">
-        <button type="button" class="button" :disabled="locked" @click="load()">
+        <button v-if="scope === 'all' || error || (!readingQueue && !current && queue?.pending_faces)"
+          type="button" class="button" :disabled="locked" @click="load()">
           <RefreshCw :size="16" aria-hidden="true" />{{ t("刷新") }}
         </button>
         <button type="button" class="button" :disabled="locked || !queue?.enabled || !queue.ready || !queue.unanalysed_media" @click="scan">
@@ -309,9 +352,9 @@ void load();
         </div>
       </aside>
 
-      <article ref="workspace" class="review-stage" tabindex="0" :aria-label="t('当前人脸')" :aria-busy="locked"
+      <article ref="workspace" class="review-stage" tabindex="0" :aria-label="t('当前人脸')" :aria-busy="locked || readingQueue"
         :aria-describedby="current ? 'face-review-shortcuts' : undefined">
-        <p v-if="loading && !current" class="review-message" role="status">{{ t("正在读取待处理内容…") }}</p>
+        <p v-if="readingQueue && !current" class="review-message" role="status">{{ t("正在读取待处理内容…") }}</p>
         <template v-if="current">
           <header class="stage-heading">
             <div>
@@ -405,10 +448,10 @@ void load();
             <span><kbd>C</kbd> {{ t("确认选择") }}</span>
           </p>
         </template>
-        <div v-else-if="!loading && !error" class="review-empty">
+        <div v-else-if="!readingQueue && !error" class="review-empty">
           <ScanFace :size="30" aria-hidden="true" />
-          <h2>{{ t(scope === 'pending' ? "本页没有待确认人脸" : "没有可查看的人脸") }}</h2>
-          <p>{{ t("可以分析下一批影像，或查看其他页。") }}</p>
+          <h2>{{ t(scope === 'all' ? "没有可查看的人脸" : queue?.pending_faces ? "待确认队列暂未加载" : "本页没有待确认人脸") }}</h2>
+          <p>{{ t(scope === 'pending' ? "有新的待确认人脸时会自动加入。" : "可以分析下一批影像，或查看其他页。") }}</p>
         </div>
         <p v-if="error" role="alert" class="notice">{{ error }}</p>
         <p class="review-notice" role="status">{{ notice ? t(notice.text, notice.params) : "" }}</p>

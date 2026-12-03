@@ -1283,6 +1283,8 @@
   "选择候选": "Select a suggestion",
   "确认选择": "Confirm selection",
   "本页没有待确认人脸": "No faces to review on this page",
+  "待确认队列暂未加载": "The review queue has not loaded yet",
+  "有新的待确认人脸时会自动加入。": "New faces will appear here when they’re ready for review.",
   "没有可查看的人脸": "No faces to show",
   "可以分析下一批影像，或查看其他页。": "Analyze the next batch or go to another page.",
   "已恢复为待确认。": "Returned to the review queue.",
