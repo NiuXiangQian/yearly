@@ -30,7 +30,7 @@ class QuotaResult:
     archive_count: int
 
 
-def archive_candidates(db, bucket, standard):
+def archive_candidates(db, standard):
     def ready_in_cos(key, size):
         return bool(key and size > 0 and standard.get(key) == size)
 
@@ -42,7 +42,6 @@ def archive_candidates(db, bucket, standard):
         .where(
             Media.purpose == "memory",
             Media.status.in_(("active", "deleted")),
-            MediaFile.oss_bucket == bucket,
             MediaFile.oss_object_key.like("originals/%"),
             MediaFile.file_role.in_(("original", "live_video")),
             MediaFile.upload_status == "complete",
@@ -81,7 +80,7 @@ def select_overage(candidates, overage):
     return selected
 
 
-def balance_standard_storage(storage, *, apply=True):
+def balance_standard_storage(storage, *, apply=True, stopping=None):
     if storage.has_version_history():
         raise RuntimeError("COS 标准容量控制要求存储桶未启用版本控制")
 
@@ -100,11 +99,13 @@ def balance_standard_storage(storage, *, apply=True):
 
     with SessionLocal() as db:
         selected = select_overage(
-            archive_candidates(db, storage.bucket_name, standard), standard_bytes - STANDARD_LIMIT + 1,
+            archive_candidates(db, standard), standard_bytes - STANDARD_LIMIT + 1,
         )
 
     archive_bytes = archive_count = 0
     for original in selected:
+        if stopping is not None and stopping.is_set():
+            break
         if apply:
             source = storage.object_headers(original.oss_object_key)
             if source.get("x-cos-storage-class", "STANDARD") != "STANDARD":
@@ -133,7 +134,7 @@ def watch_standard_quota(storage_factory, stopping, until):
                     db.scalar(select(func.max(VideoPreview.updated_at)).where(VideoPreview.status == "ready")),
                 )
             if last_check is None or activity != previous or monotonic() - last_check >= IDLE_RECHECK:
-                result = balance_standard_storage(storage)
+                result = balance_standard_storage(storage, stopping=stopping)
                 remaining = result.standard_bytes - result.archive_bytes
                 log.log(
                     logging.WARNING if remaining >= STANDARD_LIMIT else logging.INFO,

@@ -5,6 +5,7 @@ from unittest.mock import Mock
 
 from app import cos_quota
 from app.cos_storage import COSStorage
+from app.models import DisplayPreview, Media, MediaFile
 
 
 def original(identifier, size, mime_type="image/jpeg"):
@@ -41,9 +42,9 @@ def test_archive_eligibility_needs_the_actual_browsing_objects():
         photo.oss_object_key: 50, video.oss_object_key: 100, missing.oss_object_key: 25,
         display.thumbnail_key: 12, display.image_key: 30, playback.object_key: 21,
     }
-    assert list(cos_quota.archive_candidates(db, "cos-test", sizes)) == [photo]
+    assert list(cos_quota.archive_candidates(db, sizes)) == [photo]
     sizes[playback.object_key] = playback.file_size
-    assert list(cos_quota.archive_candidates(db, "cos-test", sizes)) == [photo, video]
+    assert list(cos_quota.archive_candidates(db, sizes)) == [photo, video]
 
 
 def test_quota_includes_fragments_and_restored_copies(monkeypatch):
@@ -97,3 +98,27 @@ def test_watch_rechecks_for_new_upload_and_respects_expiration(monkeypatch):
     stopping.is_set.side_effect = [False]
     cos_quota.watch_standard_quota(lambda: storage, stopping, target)
     assert balance.call_count == 2
+
+
+def test_cos_quota_includes_migrated_original_when_current_cos_has_original_and_previews(context):
+    with context.db() as db:
+        media = Media(owner_id=1, media_type="photo", status="active", purpose="memory", title="Migration fixture")
+        db.add(media)
+        db.flush()
+        file = MediaFile(
+            media_id=media.id, file_role="original", upload_status="complete",
+            oss_bucket="previous-bucket", oss_object_key="originals/migration.jpg",
+            original_filename="migration.jpg", mime_type="image/jpeg", file_size=50,
+            sha256="c" * 64, crc64="123",
+        )
+        db.add(file)
+        db.add(DisplayPreview(
+            sha256=file.sha256, status="ready", thumbnail_key="previews/thumbnail", thumbnail_size=12,
+            image_key="previews/image", image_size=30,
+        ))
+        db.commit()
+
+        current_cos = {file.oss_object_key: 50, "previews/thumbnail": 12, "previews/image": 30}
+        assert list(cos_quota.archive_candidates(db, current_cos)) == [file]
+        current_cos.pop(file.oss_object_key)
+        assert list(cos_quota.archive_candidates(db, current_cos)) == []
