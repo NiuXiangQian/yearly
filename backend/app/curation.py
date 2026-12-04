@@ -46,7 +46,7 @@ def duplicate_pair_query():
 @router.get("/duplicates")
 def duplicate_pairs(scope: Literal["pending", "reviewed"] = "pending", before: int | None = Query(None, ge=1),
                     limit: int = Query(16, ge=1, le=32), db=Depends(get_db), user=Depends(admin)):
-    statuses = ("pending",) if scope == "pending" else ("duplicate", "different")
+    statuses = ("pending",) if scope == "pending" else ("duplicate", "different", "ignored")
     query = duplicate_pair_query().where(MediaDuplicatePair.status.in_(statuses))
     if before is not None:
         query = query.where(MediaDuplicatePair.id < before)
@@ -89,7 +89,7 @@ def duplicate_pairs(scope: Literal["pending", "reviewed"] = "pending", before: i
 
 
 class DuplicateReview(BaseModel):
-    status: Literal["duplicate", "different"]
+    status: Literal["duplicate", "different", "ignored"]
 
 
 @router.post("/duplicates/{pair_id}")
@@ -100,6 +100,27 @@ def review_duplicate(pair_id: int, data: DuplicateReview, db=Depends(get_db), us
     pair.status = data.status
     db.commit()
     return dict(ok=True)
+
+
+class DuplicateKeep(BaseModel):
+    media_id: int
+
+
+@router.post("/duplicates/{pair_id}/keep")
+def keep_duplicate(pair_id: int, data: DuplicateKeep, db=Depends(get_db), user=Depends(admin)):
+    pair = db.scalar(duplicate_pair_query().where(MediaDuplicatePair.id == pair_id).with_for_update())
+    if pair is None:
+        raise HTTPException(404, "这组影像已不在重复检测列表")
+
+    left, right = pair.left_media_id, pair.right_media_id
+    if data.media_id not in (left, right):
+        raise HTTPException(422, "请选择这组影像中的一个版本")
+
+    trashed_id = right if data.media_id == left else left
+    db.get(Media, trashed_id).status = "deleted"
+    pair.status = "duplicate"
+    db.commit()
+    return dict(trashed_id=trashed_id)
 
 
 def active(db, mid, lock=False):

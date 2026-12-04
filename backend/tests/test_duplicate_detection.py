@@ -27,7 +27,7 @@ def run_detection(context):
             pass
 
 
-def test_historical_and_new_copies_are_found_across_days_and_reviewed_without_trash(context):
+def test_historical_and_new_copies_can_be_reviewed_ignored_or_kept(context):
     image_path = Path(__file__).parents[1] / "app" / "captcha_art" / "forest-bridge.jpg"
     image = Image.open(image_path).convert("RGB")
     buffer = io.BytesIO()
@@ -65,6 +65,8 @@ def test_historical_and_new_copies_are_found_across_days_and_reviewed_without_tr
     client.headers["X-CSRF-Token"] = "csrf-member"
     assert client.get(route).status_code == 403
     assert client.post(pair_path, json={"status": "duplicate"}).status_code == 403
+    keep_path = f"{pair_path}/keep"
+    assert client.post(keep_path, json={"media_id": new}).status_code == 403
     client.cookies.set("yearly_session", "admin")
     client.headers["X-CSRF-Token"] = "csrf-admin"
     assert client.post(pair_path, json={"status": "trash"}).status_code == 422
@@ -75,16 +77,28 @@ def test_historical_and_new_copies_are_found_across_days_and_reviewed_without_tr
     assert client.get(route + "?scope=reviewed").json()["items"][0]["status"] == "duplicate"
 
     assert client.post(pair_path, json={"status": "different"}).status_code == 200
+    assert client.get(route + "?scope=reviewed").json()["items"][0]["status"] == "different"
+    assert client.post(pair_path, json={"status": "ignored"}).status_code == 200
     with context.db() as db:
         db.delete(db.get(MediaDuplicateIndex, new))
         db.commit()
     run_detection(context)
     assert client.get(route).json()["items"] == []
-    assert client.get(route + "?scope=reviewed").json()["items"][0]["status"] == "different"
-    assert client.delete(f"/api/media/{new}").status_code == 200
+    assert client.get(route + "?scope=reviewed").json()["items"][0]["status"] == "ignored"
+    assert client.post(keep_path, json={"media_id": max(old, new) + 1}).status_code == 422
+    assert client.get("/api/media?status=deleted").json()["items"] == []
+
+    # Keeping the smaller version is allowed even when the original was recommended.
+    response = client.post(keep_path, json={"media_id": new})
+    assert response.status_code == 200
+    assert response.json() == {"trashed_id": old}
+    assert client.get(f"/api/media/{new}").status_code == 200
+    assert [item["id"] for item in client.get("/api/media?status=deleted").json()["items"]] == [old]
     assert client.get(route + "?scope=reviewed").json()["items"] == []
-    assert client.post(f"/api/media/{new}/restore").status_code == 200
-    assert client.get(route + "?scope=reviewed").json()["items"][0]["status"] == "different"
+    assert client.post(keep_path, json={"media_id": old}).status_code == 404
+    assert client.get(f"/api/media/{new}").status_code == 200
+    assert client.post(f"/api/media/{old}/restore").status_code == 200
+    assert client.get(route + "?scope=reviewed").json()["items"][0]["status"] == "duplicate"
 
 
 def test_corrupt_preview_retries_and_local_changes_are_not_reported(context):

@@ -1,15 +1,34 @@
 import SwiftUI
 
 private enum DuplicateReviewStatus: String, Decodable {
-    case pending, duplicate, different
+    case pending, duplicate, different, ignored
 
     var label: String {
         switch self {
         case .pending: return "待确认"
         case .duplicate: return "已确认重复"
         case .different: return "已标为不同"
+        case .ignored: return "已忽略"
         }
     }
+
+    var notice: String {
+        switch self {
+        case .pending: return "待确认"
+        case .duplicate: return "已确认重复，两份影像均已保留。"
+        case .different: return "已标为不同影像。"
+        case .ignored: return "已忽略这组，两份影像均已保留。"
+        }
+    }
+}
+
+private enum DuplicateAction {
+    case review(DuplicateReviewStatus)
+    case keep(Int)
+}
+
+private struct DuplicateKeepResult: Decodable {
+    let trashed_id: Int
 }
 
 private enum DuplicateMatchKind: String, Decodable {
@@ -55,9 +74,13 @@ struct NativeDuplicateReviewView: View {
 
     let session: NativeSession
     let onUpdated: () -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicType
     @State private var scope = Scope.pending
     @State private var page: DuplicatePage?
+    @State private var comparisonPair: DuplicatePair?
     @State private var loading = false
+    @State private var savingPairID: Int?
+    @State private var actionError: (pairID: Int, message: String)?
     @State private var error = ""
     @State private var notice = ""
     @AccessibilityFocusState private var focusNotice: Bool
@@ -67,11 +90,11 @@ struct NativeDuplicateReviewView: View {
             Section {
                 Picker("范围", selection: $scope) {
                     Text("待确认").tag(Scope.pending)
-                    Text("已确认").tag(Scope.reviewed)
+                    Text("已处理").tag(Scope.reviewed)
                 }
                 .pickerStyle(.segmented)
                 .frame(minHeight: 44)
-                .disabled(loading)
+                .disabled(loading || savingPairID != nil)
                 if let page {
                     Text("已检测 \(page.scanned) / \(page.total) 项影像")
                         .font(.subheadline).monospacedDigit().foregroundStyle(NativeTheme.secondaryText)
@@ -87,49 +110,19 @@ struct NativeDuplicateReviewView: View {
             if !error.isEmpty {
                 Section {
                     Text(error).foregroundStyle(NativeTheme.inputError)
-                    Button("重新加载") { Task { await load() } }.frame(minHeight: 44)
+                    Button("重新加载") { Task { await load() } }
+                        .frame(minHeight: 44).disabled(savingPairID != nil)
                 }
             }
             ForEach(page?.items ?? []) { pair in
-                NavigationLink {
-                    DuplicateComparisonView(session: session, pair: pair) { status in
-                        notice = status == .duplicate ? "已确认重复，两份影像均已保留。" : "已标为不同影像。"
-                        if scope == .pending {
-                            page?.items.removeAll { $0.id == pair.id }
-                        } else if let index = page?.items.firstIndex(where: { $0.id == pair.id }) {
-                            page?.items[index].status = status
-                        }
-                    } onTrashed: { id in
-                        page?.items.removeAll { $0.copies.contains { $0.id == id } }
-                        page?.scanned -= 1
-                        page?.total -= 1
-                        notice = "已移入回收站。"
-                        onUpdated()
-                    }
-                } label: {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 8) {
-                            ForEach(pair.copies) { copy in
-                                DuplicateThumbnail(session: session, media: copy.media)
-                                    .frame(height: 78)
-                            }
-                        }
-                        .accessibilityHidden(true)
-                        Text(pair.kind.label).font(.headline)
-                        if pair.status != .pending {
-                            Text(pair.status.label).font(.subheadline).foregroundStyle(NativeTheme.secondaryText)
-                        }
-                    }
-                    .padding(.vertical, 6)
-                }
-                .accessibilityIdentifier("duplicate-pair-\(pair.id)")
+                pairRow(pair)
             }
             if loading || (page == nil && error.isEmpty) {
                 Section { ProgressView("正在加载检测结果…") }
             } else if let page, page.items.isEmpty, page.next_cursor == nil, error.isEmpty {
                 Section {
                     if scope == .reviewed {
-                        Label("还没有确认过的记录", systemImage: "checkmark.circle")
+                        Label("还没有处理过的记录", systemImage: "checkmark.circle")
                     } else if page.scanned + page.failed < page.total {
                         Label("还有影像等待后台检测", systemImage: "magnifyingglass")
                     } else {
@@ -140,7 +133,7 @@ struct NativeDuplicateReviewView: View {
             if let cursor = page?.next_cursor {
                 Section {
                     Button("加载更多") { Task { await load(before: cursor) } }
-                        .frame(minHeight: 44).disabled(loading)
+                        .frame(minHeight: 44).disabled(loading || savingPairID != nil)
                 }
             }
         }
@@ -149,6 +142,19 @@ struct NativeDuplicateReviewView: View {
         .background(NativeTheme.background)
         .navigationTitle("疑似重复")
         .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(isPresented: Binding(
+            get: { comparisonPair != nil },
+            set: { if !$0 { comparisonPair = nil } }
+        )) {
+            if let pair = comparisonPair {
+                DuplicateComparisonView(session: session, pair: pair) { action in
+                    try await apply(action, to: pair)
+                } onTrashed: { id in
+                    removeTrashed(id)
+                    notice = "已移入回收站。"
+                }
+            }
+        }
         .task { if page == nil { await load() } }
         .onChange(of: scope) { _ in
             page = nil
@@ -159,10 +165,119 @@ struct NativeDuplicateReviewView: View {
         .refreshable { await load() }
     }
 
+    private func pairRow(_ pair: DuplicatePair) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                comparisonPair = pair
+            } label: {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(pair.kind.label).font(.headline).fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.forward")
+                            .font(.footnote.weight(.semibold)).foregroundStyle(NativeTheme.secondaryText)
+                            .accessibilityHidden(true)
+                    }
+                    HStack(spacing: 8) {
+                        ForEach(pair.copies) { copy in
+                            DuplicateThumbnail(session: session, media: copy.media).frame(height: 78)
+                        }
+                    }
+                    .accessibilityHidden(true)
+                    if pair.status != .pending {
+                        Text(pair.status.label).font(.subheadline).foregroundStyle(NativeTheme.secondaryText)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("打开对比影像")
+            .accessibilityIdentifier("duplicate-pair-\(pair.id)")
+
+            if pair.status == .pending {
+                HStack(spacing: 8) {
+                    ForEach(Array(pair.copies.enumerated()), id: \.element.id) { index, copy in
+                        DuplicateKeepButton(copy: copy, number: index + 1) {
+                            Task { await quickAction(.keep(copy.id), for: pair) }
+                        }
+                    }
+                }
+                let actionLayout = dynamicType.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                    : AnyLayout(HStackLayout(spacing: 8))
+                actionLayout {
+                    Group {
+                        if savingPairID == pair.id {
+                            ProgressView("正在处理…")
+                        } else {
+                            Text("保留后，另一份移入回收站。").foregroundStyle(NativeTheme.secondaryText)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .font(.footnote)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Button {
+                        Task { await quickAction(.review(.ignored), for: pair) }
+                    } label: {
+                        Text("忽略").fixedSize().frame(minWidth: 44, minHeight: 44)
+                    }
+                    .buttonStyle(.borderless)
+                    .tint(NativeTheme.secondaryText)
+                    .accessibilityHint("保留两份影像，并从待确认列表移除这组")
+                    .accessibilityIdentifier("duplicate-ignore-\(pair.id)")
+                }
+                if let actionError, actionError.pairID == pair.id {
+                    Text(actionError.message).font(.subheadline).foregroundStyle(NativeTheme.inputError)
+                }
+            }
+        }
+        .padding(.vertical, 6)
+        .disabled(loading || savingPairID != nil)
+    }
+
+    private func quickAction(_ action: DuplicateAction, for pair: DuplicatePair) async {
+        guard !loading, savingPairID == nil else { return }
+        actionError = nil
+        do {
+            try await apply(action, to: pair)
+        } catch {
+            actionError = (pair.id, error.localizedDescription)
+        }
+    }
+
+    private func apply(_ action: DuplicateAction, to pair: DuplicatePair) async throws {
+        savingPairID = pair.id
+        notice = ""
+        defer { savingPairID = nil }
+        let path = "/curation/duplicates/\(pair.id)"
+        switch action {
+        case let .review(status):
+            try await session.write(path, method: "POST", json: ["status": status.rawValue])
+            if scope == .pending {
+                page?.items.removeAll { $0.id == pair.id }
+            } else if let index = page?.items.firstIndex(where: { $0.id == pair.id }) {
+                page?.items[index].status = status
+            }
+            notice = status.notice
+        case let .keep(mediaID):
+            let result: DuplicateKeepResult = try await session.post("\(path)/keep", json: ["media_id": mediaID])
+            removeTrashed(result.trashed_id)
+            notice = "已保留所选影像，另一份已移入回收站。"
+        }
+    }
+
+    private func removeTrashed(_ id: Int) {
+        page?.items.removeAll { $0.copies.contains { $0.id == id } }
+        page?.scanned -= 1
+        page?.total -= 1
+        onUpdated()
+    }
+
     private func load(before: Int? = nil) async {
-        guard !loading else { return }
+        guard !loading, savingPairID == nil else { return }
         loading = true
         error = ""
+        actionError = nil
         defer { loading = false }
         let cursor = before.map { "&before=\($0)" } ?? ""
         do {
@@ -172,6 +287,28 @@ struct NativeDuplicateReviewView: View {
         } catch {
             if !Task.isCancelled { self.error = error.localizedDescription }
         }
+    }
+}
+
+private struct DuplicateKeepButton: View {
+    let copy: DuplicateCopy
+    let number: Int
+    let action: () -> Void
+
+    var body: some View {
+        let title = copy.media.media_type == "video" ? "保留此视频" : "保留这张"
+        Button(action: action) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, minHeight: 32)
+        }
+        .buttonStyle(.bordered)
+        .tint(NativeTheme.accent)
+        .accessibilityLabel("\(title)，版本 \(number)")
+        .accessibilityHint("将另一份移入回收站")
+        .accessibilityIdentifier("duplicate-keep-\(copy.id)")
     }
 }
 
@@ -200,13 +337,12 @@ private struct DuplicateThumbnail: View {
 private struct DuplicateComparisonView: View {
     let session: NativeSession
     let pair: DuplicatePair
-    let onReviewed: (DuplicateReviewStatus) -> Void
+    let onAction: (DuplicateAction) async throws -> Void
     let onTrashed: (Int) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicType
     @State private var previewing: NativeTimelineItem?
-    @State private var choosingTrash = false
     @State private var saving = false
     @State private var error = ""
 
@@ -223,22 +359,24 @@ private struct DuplicateComparisonView: View {
                 }
                 .padding(.vertical, 8)
             } header: {
-                Text(pair.kind.label).foregroundStyle(NativeTheme.secondaryText)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(pair.kind.label)
+                    Text("保留后，另一份移入回收站。").font(.footnote)
+                }
+                .foregroundStyle(NativeTheme.secondaryText)
             }
             Section {
                 if pair.status != .duplicate {
-                    Button("确认重复") { Task { await review(.duplicate) } }.frame(minHeight: 44)
+                    Button("确认重复") { Task { await perform(.review(.duplicate)) } }.frame(minHeight: 44)
                 }
                 if pair.status != .different {
-                    Button("标为不同影像") { Task { await review(.different) } }.frame(minHeight: 44)
+                    Button("标为不同影像") { Task { await perform(.review(.different)) } }.frame(minHeight: 44)
+                }
+                if pair.status == .pending {
+                    Button("忽略") { Task { await perform(.review(.ignored)) } }.frame(minHeight: 44)
                 }
             } footer: {
                 Text("确认结果会保留两份影像。").foregroundStyle(NativeTheme.secondaryText)
-            }
-            Section {
-                Button("选择要移入回收站的版本", role: .destructive) { choosingTrash = true }.frame(minHeight: 44)
-                if saving { ProgressView("正在保存…") }
-                if !error.isEmpty { Text(error).foregroundStyle(NativeTheme.inputError) }
             }
         }
         .tint(NativeTheme.accent)
@@ -248,13 +386,20 @@ private struct DuplicateComparisonView: View {
         .navigationTitle("对比影像")
         .navigationBarTitleDisplayMode(.inline)
         .disabled(saving)
-        .alert("选择一份影像移入回收站", isPresented: $choosingTrash) {
-            ForEach(Array(pair.copies.enumerated()), id: \.element.id) { index, copy in
-                Button("将版本 \(index + 1) 移入回收站", role: .destructive) { Task { await trash(copy) } }
+        .safeAreaInset(edge: .bottom) {
+            if saving || !error.isEmpty {
+                VStack(alignment: .leading, spacing: 0) {
+                    Divider()
+                    Group {
+                        if saving { ProgressView("正在保存…") }
+                        else { Text(error).foregroundStyle(NativeTheme.inputError) }
+                    }
+                    .font(.subheadline)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(16)
+                }
+                .background(NativeTheme.background)
             }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("选中的影像可从回收站恢复。")
         }
         .nativeSheet(item: $previewing) { media in
             NativeMediaCollection(session: session, initial: media, items: pair.copies.map(\.media),
@@ -277,6 +422,9 @@ private struct DuplicateComparisonView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("预览版本 \(number) 的\(type)")
+            DuplicateKeepButton(copy: copy, number: number) {
+                Task { await perform(.keep(copy.id)) }
+            }
             Text("版本 \(number)  \(type)").font(.headline)
             if pair.recommended_id == media.id && pair.status != .different {
                 Label("建议保留", systemImage: "checkmark.circle")
@@ -309,28 +457,13 @@ private struct DuplicateComparisonView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func review(_ status: DuplicateReviewStatus) async {
+    private func perform(_ action: DuplicateAction) async {
         guard !saving else { return }
         saving = true
         error = ""
         defer { saving = false }
         do {
-            try await session.write("/curation/duplicates/\(pair.id)", method: "POST", json: ["status": status.rawValue])
-            onReviewed(status)
-            dismiss()
-        } catch {
-            self.error = error.localizedDescription
-        }
-    }
-
-    private func trash(_ copy: DuplicateCopy) async {
-        guard !saving else { return }
-        saving = true
-        error = ""
-        defer { saving = false }
-        do {
-            try await session.write("/media/\(copy.id)", method: "DELETE", json: [:])
-            onTrashed(copy.id)
+            try await onAction(action)
             dismiss()
         } catch {
             self.error = error.localizedDescription
