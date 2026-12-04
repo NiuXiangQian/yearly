@@ -89,7 +89,7 @@ struct NativePreviewEncoder {
 
         if let style = settings?.photographicStyle {
             let metadata = CGImageMetadataCreateMutable()
-            guard CGImageMetadataRegisterNamespaceForPrefix(metadata, "https://github.com/NiuXiangQian/yearly/metadata/1.0/" as CFString, "yearly" as CFString, nil),
+            guard CGImageMetadataRegisterNamespaceForPrefix(metadata, "https://refblogs.com/yearly/metadata/1.0/" as CFString, "yearly" as CFString, nil),
                   CGImageMetadataSetValueWithPath(metadata, nil, "yearly:PhotographicStyle" as CFString, style as CFString) else { throw failure }
             CGImageDestinationAddImageAndMetadata(destination, bitmap, metadata, properties as CFDictionary)
         } else {

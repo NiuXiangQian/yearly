@@ -85,7 +85,7 @@ Yearly 是一个可自行部署的家庭影像档案。照片、视频、实况�
 
 | 客户端 | 安装方式 |
 | --- | --- |
-| **iOS 16+** | 用 Xcode 和 Apple Personal Team 安装，或使用 SideStore 独立安装版。 [iOS 构建与签名](ios/README.md) · [SideStore 安装与续签](docs/ios-sidestore.md) |
+| **iOS 16+** | 用完整 Xcode 打开 `ios/Yearly.xcodeproj`，配置自己的 Apple Team 和签名，连接已打开开发者模式的 iPhone 并运行。 [iOS 构建与签名](ios/README.md) |
 | **Android 8.0+** | 用 Android Studio 打开 `android/`，或从项目根目录运行 `./scripts/android.sh release` 生成安装包。 [Android 构建与安装](android/README.md) |
 
 在 App 中填写手机可访问、证书有效的 HTTPS 家庭站点完整地址，例如 `https://example.com/yearly/`，再用已有家庭账号登录。
