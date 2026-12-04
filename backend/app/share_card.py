@@ -23,7 +23,7 @@ MEDIA_SAMPLE_LIMIT = 8
 COLLECTION_PEOPLE_LIMIT = 4
 COLLECTION_PEOPLE_PLACEHOLDER = "{{人物}}"
 OPTION_COUNT = 3
-RELATIVE_CAPTURE_TIME = re.compile(r"最近|近期|前几天|这几天|前阵子|这阵子|新拍|刚拍|最新|今天|昨天|上周|本周|这几年|这些年")
+RELATIVE_CAPTURE_TIME = re.compile(r"最近|近期|几天|几周|前阵子|这阵子|新拍|刚拍|最新|今天|昨天|上周|本周|这几年|这些年")
 MEDIA_TYPE_LABELS = {"photo": "照片", "live_photo": "照片", "video": "小视频"}
 COLLECTION_ACTIVITIES = {
     "玩耍": re.compile(r"玩耍|玩玩具|搭积木|吹泡泡|滑滑梯|荡秋千"),

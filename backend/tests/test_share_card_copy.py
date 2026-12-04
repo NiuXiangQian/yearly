@@ -416,6 +416,7 @@ def test_undated_collection_skips_unsupported_capture_times(context, openai):
         db.commit()
     replies.append([
         ("最新拍的照片", "把这几天的照片发来给大家看看。"),
+        ("把照片发给大家", "都是过去几天的家里生活片段。"),
         ("发些照片", "挑了一些照片，发给你们看看。"),
         ("翻翻这个相册", "照片放在一起了，有空可以翻翻。"),
         ("家里的相册", "把照片收在一起了，顺手发给大家。"),
