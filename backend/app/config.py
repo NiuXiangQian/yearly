@@ -1,5 +1,6 @@
 import os
 import re
+from datetime import date
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -24,6 +25,7 @@ class Settings(BaseSettings):
     cos_secret_id: str = Field(default="", repr=False)
     cos_secret_key: str = Field(default="", repr=False)
     cos_custom_domain: str = ""
+    cos_standard_quota_until: date | None = None
     media_transfer_directory: Path = PROJECT_ROOT / ".local" / "media-transfer"
     preview_cache_max_bytes: int = Field(default=8 * 1024**3, gt=0)
     max_file_size: int = 50 * 1024**3

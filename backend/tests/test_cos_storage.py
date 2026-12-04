@@ -84,3 +84,58 @@ def test_cos_sdk_presigns_parts_and_verifies_cloud_crc(monkeypatch, cos_configur
         verify_object(file, storage.head(file))
     headers["x-cos-hash-crc64ecma"] = file.crc64
     verify_object(file, storage.head(file))
+
+
+def test_cos_deep_archive_keeps_metadata_and_conditions_on_source(monkeypatch, cos_configuration):
+    storage = COSStorage()
+    send = Mock(side_effect=[
+        SimpleNamespace(content=b'<CopyObjectResult><ETag>etag</ETag></CopyObjectResult>', headers={}),
+        SimpleNamespace(headers={"x-cos-storage-class": "DEEP_ARCHIVE"}),
+    ])
+    monkeypatch.setattr(storage.client, "send_request", send)
+    key = "originals/test.jpg"
+    archived = storage.deep_archive(key, {
+        "Content-Length": "4096", "Content-Type": "image/jpeg",
+        "ETag": '"etag"', "x-cos-meta-sha256": "abc", "x-cos-meta-client-crc64": "123",
+    })
+    headers = {k.lower(): v for k, v in send.call_args_list[0].kwargs["headers"].items()}
+    assert headers["x-cos-copy-source"].endswith(f"/{key}")
+    assert headers["x-cos-copy-source-if-match"] == '"etag"'
+    assert headers["x-cos-storage-class"] == "DEEP_ARCHIVE"
+    assert headers["x-cos-meta-sha256"] == "abc"
+    assert headers["x-cos-meta-client-crc64"] == "123"
+    assert archived["x-cos-storage-class"] == "DEEP_ARCHIVE"
+
+
+def test_large_archive_copies_each_range_conditionally(monkeypatch, cos_configuration):
+    import app.cos_storage as cos_storage
+
+    monkeypatch.setattr(cos_storage, "SIMPLE_COPY_LIMIT", 4)
+    monkeypatch.setattr(cos_storage, "UPLOAD_PART_SIZE", 3)
+    storage = COSStorage()
+    storage.client = Mock()
+    storage.client.create_multipart_upload.return_value = {"UploadId": "archive-upload"}
+    storage.client.upload_part_copy.side_effect = [{"ETag": "part-one"}, {"ETag": "part-two"}]
+    storage.client.head_object.return_value = {"x-cos-storage-class": "DEEP_ARCHIVE"}
+    key = "originals/large-video"
+    source = {
+        "Content-Length": "5", "Content-Type": "video/quicktime",
+        "ETag": '"source"', "x-cos-meta-sha256": "abc",
+    }
+    storage.deep_archive(key, source)
+    assert [
+        (call.kwargs["CopySourceRange"], call.kwargs["CopySourceIfMatch"])
+        for call in storage.client.upload_part_copy.call_args_list
+    ] == [("bytes=0-2", '"source"'), ("bytes=3-4", '"source"')]
+    assert storage.client.create_multipart_upload.call_args.kwargs["Metadata"] == {"x-cos-meta-sha256": "abc"}
+    assert storage.client.complete_multipart_upload.call_args.kwargs["MultipartUpload"] == {
+        "Part": [{"PartNumber": 1, "ETag": "part-one"}, {"PartNumber": 2, "ETag": "part-two"}],
+    }
+
+    storage.client.upload_part_copy.side_effect = CosServiceError("PUT", b"", 412)
+    with pytest.raises(CosServiceError):
+        storage.deep_archive(key, source)
+    storage.client.abort_multipart_upload.assert_called_once_with(
+        Bucket=storage.bucket_name, Key=key, UploadId="archive-upload",
+    )
+    assert storage.client.complete_multipart_upload.call_count == 1

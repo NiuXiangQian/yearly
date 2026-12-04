@@ -15,6 +15,8 @@ from sqlalchemy import select, text, or_, update
 from sqlalchemy.orm import aliased
 
 from .backup import hash_file
+from .config import settings
+from .cos_quota import watch_standard_quota
 from .db import SessionLocal, engine, now
 from .duplicates import detect_batch
 from .models import Media, MediaDuplicateIndex, MediaFile, VideoPreview, DisplayPreview
@@ -324,6 +326,7 @@ def generate_display_one(db, storage):
 
 def generate_previews(storage_factory, watch=False, retry_failed=False):
     stopping = Event()
+    quota_until = settings().cos_standard_quota_until if watch else None
 
     def run(work, preceding=None, model=None):
         storage = storage_factory()
@@ -368,12 +371,14 @@ def generate_previews(storage_factory, watch=False, retry_failed=False):
                         MediaDuplicateIndex.retry_at.is_not(None),
                     ).values(retry_at=now()))
                     db.commit()
-            with ThreadPoolExecutor(max_workers=3, thread_name_prefix="preview") as pool:
+            with ThreadPoolExecutor(max_workers=4 if quota_until else 3, thread_name_prefix="preview") as pool:
                 covers = pool.submit(run, generate_display_one, model=DisplayPreview)
                 video = pool.submit(run, generate_one, covers, model=VideoPreview)
                 duplicates = pool.submit(run, detect_batch, video)
                 try:
                     remaining = {covers, video, duplicates}
+                    if quota_until:
+                        remaining.add(pool.submit(watch_standard_quota, storage_factory, stopping, quota_until))
                     while remaining:
                         completed, remaining = wait(
                             remaining, timeout=15, return_when=FIRST_EXCEPTION
