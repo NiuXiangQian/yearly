@@ -34,7 +34,10 @@ from .models import (
 )
 from .security import editor, admin
 from .services import timeline_time, filter_children, increment_media_visit
-from .share_card import ShareCardChoice, ShareCardRound, ShareCardRoundToken, generate_card_options, selected_card_copy
+from .share_card import (
+    ShareCardChoice, ShareCardRound, ShareCardRoundToken, card_people,
+    card_people_fingerprint, generate_card_options, selected_card_copy,
+)
 from .share_cover import batch_cover_profiles, group_cover, public_avatar_visibility
 from .visibility import sharing_visibility
 from .storage import get_storage, preview_resource
@@ -98,6 +101,9 @@ def visible_card_copy(db, share):
     ):
         if ids and set(db.scalars(query.with_only_columns(column).where(column.in_(ids)))) != set(ids):
             return None
+    fingerprint = copy.get("people_fingerprint")
+    if fingerprint and fingerprint != card_people_fingerprint(card_people(db, copy["media_ids"], share.profile_ids)):
+        return None
     return copy
 
 

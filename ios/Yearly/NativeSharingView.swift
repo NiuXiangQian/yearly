@@ -486,7 +486,7 @@ struct NativeSharingView: View {
 }
 
 private struct NativeShareCardCopyField: View {
-    static let disclosure = "将分享内容的标题和已有画面描述发送给 OpenAI。"
+    static let disclosure = "将分享内容的标题、已有画面描述和关联人物的称呼发送给 OpenAI。"
     @Binding var enabled: Bool
 
     var body: some View {

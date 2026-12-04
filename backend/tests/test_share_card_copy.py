@@ -6,7 +6,7 @@ import pytest
 
 from app import ai_search
 from app.config import settings
-from app.models import Event, Media, MediaChild, MediaSearchIndex
+from app.models import Child, Event, Media, MediaChild, MediaSearchIndex
 from conftest import child
 
 
@@ -88,8 +88,10 @@ def test_selected_cards_use_the_current_media_and_persist_for_link_previews(cont
     second = create_share(client, media_ids=[woods])
 
     assert (first["card_title"], second["card_title"]) == ("海边的小路", "雨后的林间")
-    assert prompts[0]["影像"] == [{"类型": "photo", "标题": "周末照片", "画面": "海边沙滩上有一道贝壳排成的小路"}]
-    assert prompts[1]["影像"] == [{"类型": "photo", "标题": "雨后的森林", "画面": ""}]
+    assert prompts[0]["影像"] == [
+        {"类型": "photo", "标题": "周末照片", "画面": "海边沙滩上有一道贝壳排成的小路", "关联人物": []},
+    ]
+    assert prompts[1]["影像"] == [{"类型": "photo", "标题": "雨后的森林", "画面": "", "关联人物": []}]
     assert client.get("/api/shares").json()[1]["card_description"] == first["card_description"]
     client.cookies.clear()
     link = f"/api/public/shares/{first['token']}"
@@ -99,6 +101,72 @@ def test_selected_cards_use_the_current_media_and_persist_for_link_previews(cont
     assert '<meta property="og:title" content="海边的小路">' in page
     assert f'<meta property="og:description" content="{first["card_description"]}">' in page
     assert len(prompts) == 2
+
+
+def test_card_uses_each_files_people_and_respects_the_share_profile_filter(context, openai):
+    prompts, replies = openai
+    with context.db() as db:
+        baby = Child(name="登记名", nickname="果果", relationship="孩子", profile_type="child")
+        grandpa = Child(name="爷爷档案名", relationship="爷爷", profile_type="person")
+        db.add_all([baby, grandpa])
+        db.flush()
+        baby_id, grandpa_id = baby.id, grandpa.id
+        apple = add_media(db, "吃苹果", description="一名幼儿坐在椅子上咬了一口苹果", profile=baby_id)
+        drawing = add_media(db, "画小船", description="一位长辈在桌旁画小船", profile=grandpa_id)
+        hidden = add_media(db, "不允许分享的影像", allowed=False, profile=grandpa_id)
+        db.commit()
+    replies.append(("果果咬苹果", "果果咬了一口苹果，拍下来给你们看看。"))
+    client = context.client
+    created = create_share(client, media_ids=[apple, drawing])
+
+    samples = {sample["标题"]: sample for sample in prompts[0]["影像"]}
+    assert samples["吃苹果"]["画面"] == "一名幼儿坐在椅子上咬了一口苹果"
+    assert samples["吃苹果"]["关联人物"] == [{"称呼": "果果", "类型": "孩子", "关系": "孩子"}]
+    assert samples["画小船"]["关联人物"] == [{"称呼": "爷爷", "类型": "人物", "关系": "爷爷"}]
+    assert "登记名" not in json.dumps(prompts[0], ensure_ascii=False)
+    page = client.get(f"/api/public/shares/{created['token']}/page").text
+    assert '<meta property="og:title" content="果果咬苹果">' in page
+
+    with context.db() as db:
+        db.add(MediaChild(media_id=apple, child_id=grandpa_id))
+        db.commit()
+    replies.append(("果果的苹果", "给大家看看果果吃苹果的样子。"))
+    card_round(client, media_ids=[apple, drawing], profile_ids=[baby_id])
+    assert [item["标题"] for item in prompts[1]["影像"]] == ["吃苹果"]
+    assert [person["称呼"] for person in prompts[1]["影像"][0]["关联人物"]] == ["果果"]
+    assert client.post("/api/shares/card-copy-options", json={"media_ids": [hidden]}).status_code == 422
+
+
+def test_changed_person_label_invalidates_card_choices_and_public_copy(context, openai):
+    prompts, replies = openai
+    with context.db() as db:
+        profile = Child(name="测试人物", nickname="元元", profile_type="child")
+        db.add(profile)
+        db.flush()
+        profile_id = profile.id
+        media_id = add_media(db, "公园", description="在公园挥手", profile=profile_id)
+        db.commit()
+    replies.extend([
+        ("元元在公园", "元元挥了挥手，发给大家看看。"),
+        ("冬冬在公园", "看冬冬挥手。"),
+    ])
+    client = context.client
+    scope = {"media_ids": [media_id]}
+    original = card_round(client, **scope)
+    original_choice = {"card_copy": choose(original), **scope}
+    share = client.post("/api/shares", json=original_choice).json()
+    assert share["card_title"] == "元元在公园"
+
+    with context.db() as db:
+        db.get(Child, profile_id).nickname = "冬冬"
+        db.commit()
+    assert client.post("/api/shares", json=original_choice).status_code == 409
+    link = f"/api/public/shares/{share['token']}"
+    assert client.get(link).json()["share"]["card_title"] == "我们的家庭相册"
+
+    card_round(client, previous_round=original["round_token"], **scope)
+    assert "上一轮文案" not in prompts[-1]
+    assert prompts[-1]["影像"][0]["关联人物"][0]["称呼"] == "冬冬"
 
 
 def test_batch_copy_keeps_its_original_owner_scope_and_refreshes_the_sample(context, openai):
@@ -169,12 +237,12 @@ def test_date_card_uses_only_the_eligible_diary_titles(context, openai):
     (9, 4, True),
     (8, 5, True),
 ])
-def test_large_cards_only_send_content_types_and_dates(context, openai, media_count, diary_count, broad):
+def test_large_cards_keep_bounded_scene_and_diary_samples(context, openai, media_count, diary_count, broad):
     prompts, replies = openai
     day = datetime(2026, 5, 1)
     with context.db() as db:
         for n in range(media_count):
-            add_media(db, f"照片 {n}", taken_at=day)
+            add_media(db, f"照片 {n}", taken_at=day, description="在桌旁画画")
         add_media(db, "不允许分享的照片", taken_at=day, allowed=False)
         db.add_all([Event(title=f"日记 {n}", content="", created_by=1, start_at=day) for n in range(diary_count)])
         db.add(Event(title="不允许分享的日记", content="", created_by=1, start_at=day, share_allowed=False))
@@ -184,12 +252,13 @@ def test_large_cards_only_send_content_types_and_dates(context, openai, media_co
     item = create_share(context.client, start_date="2026-05-01", end_date="2026-05-01")
 
     assert item["card_title"] == "五月的照片和日记"
+    assert prompts[0]["日期"] == "2026-05-01 至 2026-05-01"
+    assert len(prompts[0]["影像"]) == 8
+    assert {item["画面"] for item in prompts[0]["影像"]} == {"在桌旁画画"}
+    assert len(prompts[0]["日记标题"]) == 4
+    assert "不允许分享" not in json.dumps(prompts[0], ensure_ascii=False)
     if broad:
-        assert prompts[0] == {"日期": "2026-05-01 至 2026-05-01", "类型": ["照片", "日记"]}
-    else:
-        assert len(prompts[0]["影像"]) == 8
-        assert len(prompts[0]["日记标题"]) == 4
-        assert "不允许分享" not in json.dumps(prompts[0], ensure_ascii=False)
+        assert prompts[0]["类型"] == ["照片", "日记"]
 
 
 def test_opt_out_unavailable_provider_and_empty_scope_keep_normal_sharing(context, openai, monkeypatch):
