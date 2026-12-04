@@ -38,5 +38,6 @@ GitHub 标准 macOS Runner 使用 Xcode 构建 Release、arm64、iPhoneOS 版，
 ## 恢复与回滚
 
 - Yearly 描述文件过期且 SideStore 仍可启动时，连 Wi‑Fi 和 LocalDevVPN，从 **My Apps** 重新签发并安装。SideStore 本身过期时，使用同一账号和配对方式在 iLoader 里覆盖安装 SideStore，恢复后刷新。系统升级后配对失效，用 [官方配对文件流程](https://docs.sidestore.io/docs/advanced/pairing-file)重新放置。
+- Apple 账号登录出现 `503`、`-22441` 或 `-45063` 时，按 [SideStore 官方排障](https://docs.sidestore.io/docs/troubleshooting/common-issues#login-errors-503--22441--45063)关闭 On-Device Anisette，选可用的官方远端服务，在 **Anisette Client Configuration** 同步并保存该服务的客户端配置。需要重置 `adi.pb` 时保留自定义请求头和现有证书。
 - 回滚优先在 `main` 撤回引入问题的提交，再发布新版本，使版本号继续递增。旧 IPA 仍可从历史 Release 下载，用于隔离复现。在已有数据的设备上直接装低版前，须核对本地数据格式和签名身份，核实备份可读。若 iOS 拒绝安装，保留现有 App，改用递增版本发布修复。
 - 已发布但手机提示校验失败时，检查软件源第一项的下载地址、版本、大小和 SHA-256 是否与 Release 一致。扩展无法进入时，核对两个描述文件和共享 Keychain entitlement，保留全部扩展。
