@@ -24,7 +24,7 @@ from .models import (
     LoginGuard,
     Child,
     Media,
-    MediaShareVisit,
+    MediaVisit,
     MediaFile,
     UploadTask,
     TimelineFolder,
@@ -68,6 +68,7 @@ from .services import (
     child_data,
     media_data,
     event_data,
+    increment_media_visit,
     set_children, pin_manual_people,
     apply_time,
     set_archive_date,
@@ -617,8 +618,22 @@ def media_list(
 
 
 @app.get("/api/media/{mid}")
-def media_detail(mid: int, db=Depends(get_db), user=Depends(current_user)):
-    return media_data(require_active_media(db, mid, user, media_visibility_option()), detail=True)
+def media_detail(mid: int, include_media_visits: bool = False, db=Depends(get_db), user=Depends(current_user)):
+    data = media_data(require_active_media(db, mid, user, media_visibility_option()), detail=True)
+    if include_media_visits:
+        data["visit_count"] = db.scalar(select(MediaVisit.visit_count).where(MediaVisit.media_id == mid)) or 0
+    return data
+
+
+@app.post("/api/media/{mid}/visits")
+def record_media_visit(mid: int, db=Depends(get_db), user=Depends(current_user)):
+    media = visible_row(db, Media, mid, user)
+    if media.status not in ("active", "deleted"):
+        raise HTTPException(404, "媒体不可用")
+    increment_media_visit(db, mid)
+    count = db.scalar(select(MediaVisit.visit_count).where(MediaVisit.media_id == mid))
+    db.commit()
+    return {"visit_count": count}
 
 
 @app.put("/api/media/{mid}")
@@ -1138,7 +1153,7 @@ def timeline(
     before: bool = False,
     order: Literal["asc", "desc"] = "desc",
     media_positions: bool = False,
-    include_share_visits: bool = False,
+    include_media_visits: bool = False,
     db=Depends(get_db),
     user=Depends(current_user),
 ):
@@ -1372,11 +1387,11 @@ def timeline(
             folder_previews[media.folder_id].append(media_data(media))
     media_rows = select(Media).where(Media.id.in_(media_ids)).options(media_visibility_option())
     media_map = {m.id: m for m in db.scalars(media_rows)}
-    share_visits = {}
-    if include_share_visits and media_ids:
-        share_visits = dict(db.execute(
-            select(MediaShareVisit.media_id, MediaShareVisit.visit_count)
-            .where(MediaShareVisit.media_id.in_(media_ids))
+    media_visits = {}
+    if include_media_visits and media_ids:
+        media_visits = dict(db.execute(
+            select(MediaVisit.media_id, MediaVisit.visit_count)
+            .where(MediaVisit.media_id.in_(media_ids))
         ).all())
     positions = timeline_media_positions(
         db, media_query, [row for row in rows if row["kind"] == "media"], order
@@ -1388,8 +1403,8 @@ def timeline(
     for row in rows:
         if row["kind"] == "media":
             item = {**media_data(media_map[row["id"]]), "kind": "media"}
-            if include_share_visits:
-                item["share_visit_count"] = share_visits.get(row["id"], 0)
+            if include_media_visits:
+                item["visit_count"] = media_visits.get(row["id"], 0)
             if row["id"] in positions:
                 item["media_position"] = positions[row["id"]]
             if upload_order:

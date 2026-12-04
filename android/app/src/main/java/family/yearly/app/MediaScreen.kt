@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -101,6 +102,14 @@ fun MediaScreen(
             dataset.size
         }
     val memory = dataset[pager.currentPage.coerceIn(dataset.indices)]
+    val settledMediaId = dataset[pager.settledPage.coerceIn(dataset.indices)].id
+    var lastVisitedMediaId by rememberSaveable(initial.key) { mutableIntStateOf(0) }
+    LaunchedEffect(settledMediaId) {
+        if (lastVisitedMediaId != settledMediaId) {
+            lastVisitedMediaId = settledMediaId
+            model.recordMediaVisit(settledMediaId)
+        }
+    }
     val detailsScroll = rememberScrollState()
     val scope = rememberCoroutineScope()
     val nearEdge = pager.settledPage >= dataset.lastIndex - 1

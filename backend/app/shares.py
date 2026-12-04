@@ -22,7 +22,6 @@ from .db import get_db, now
 from .models import (
     TimelineShare,
     ShareVisit,
-    MediaShareVisit,
     Media,
     TimelineFolder,
     Event,
@@ -34,7 +33,7 @@ from .models import (
     EventChild,
 )
 from .security import editor, admin
-from .services import timeline_time, filter_children
+from .services import timeline_time, filter_children, increment_media_visit
 from .share_card import ShareCardChoice, ShareCardRound, ShareCardRoundToken, generate_card_options, selected_card_copy
 from .share_cover import batch_cover_profiles, group_cover, public_avatar_visibility
 from .visibility import sharing_visibility
@@ -779,11 +778,7 @@ def record_media_visit(mid: int, share=Depends(public_share), db=Depends(get_db)
     media, _ = shared_queries(share)
     if db.scalar(media.with_only_columns(Media.id).where(Media.id == mid)) is None:
         raise HTTPException(404, "影像不存在")
-    db.execute(
-        insert(MediaShareVisit)
-        .values(media_id=mid, visit_count=1)
-        .on_duplicate_key_update(visit_count=MediaShareVisit.visit_count + 1)
-    )
+    increment_media_visit(db, mid)
     db.commit()
     return {"ok": True}
 

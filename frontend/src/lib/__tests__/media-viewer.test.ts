@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
-import { afterEach, expect, it, vi } from "vitest";
-import { createApp, nextTick } from "vue";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createApp, h, nextTick, ref } from "vue";
 import MediaViewer from "../../components/MediaViewer.vue";
 import ImageViewer from "../../components/ImageViewer.vue";
 import VideoPlayer from "../../components/VideoPlayer.vue";
@@ -11,6 +11,9 @@ vi.mock("../api", async (importOriginal) => ({ ...await importOriginal<typeof im
 vi.mock("../media-resource", () => ({ mediaResource: vi.fn(), releaseMediaResource: vi.fn() }));
 vi.mock("../heic", () => ({ heicPreview: vi.fn() }));
 const applications: ReturnType<typeof createApp>[] = [];
+beforeEach(() => {
+  vi.mocked(post).mockResolvedValue({ visit_count: 1 });
+});
 afterEach(() => {
   applications.forEach((app) => app.unmount());
   applications.length = 0;
@@ -39,6 +42,20 @@ const photo = {
     },
   ],
 };
+it("counts opening or changing the active file once, even when the preview display changes", async () => {
+  vi.mocked(mediaResource).mockResolvedValue({ url: "/preview.webp", status: "ready" });
+  const media = ref(photo);
+  const host = render({ setup: () => () => h(MediaViewer, { media: media.value }) }, {});
+  await vi.waitFor(() => expect(host.querySelector("img")).not.toBeNull());
+  expect(post).toHaveBeenCalledExactlyOnceWith("/media/1/visits", {}, { invalidateLists: false, keepalive: true });
+  host.querySelector<HTMLButtonElement>(".viewer-toolbar button")!.click();
+  await nextTick();
+  expect(post).toHaveBeenCalledTimes(1);
+  media.value = { ...photo, id: 2 };
+  await nextTick();
+  expect(post).toHaveBeenLastCalledWith("/media/2/visits", {}, { invalidateLists: false, keepalive: true });
+  expect(post).toHaveBeenCalledTimes(2);
+});
 it("shows archived originals and requests restoration before refreshing their status", async () => {
   let requested = false;
   vi.mocked(mediaResource).mockImplementation(async (_mid, _fid, purpose) =>
@@ -46,7 +63,10 @@ it("shows archived originals and requests restoration before refreshing their st
       ? { url: null, status: requested ? "restoring" : "archived", message: "解冻通常需要48小时" }
       : { url: "/preview.webp", status: "ready" },
   );
-  vi.mocked(post).mockImplementation(async () => { requested = true; return { status: "restoring" }; });
+  vi.mocked(post).mockImplementation(async (path) => {
+    if (path.endsWith("/restore")) requested = true;
+    return { status: "restoring" };
+  });
   const host = render(MediaViewer, { media: photo });
   await vi.waitFor(() => expect(host.querySelector("img")).not.toBeNull());
   (host.querySelector(".viewer-toolbar button") as HTMLButtonElement).click();

@@ -122,7 +122,7 @@ struct NativeTimelineItem: Decodable, Identifiable {
     var width: Int?
     var height: Int?
     var duration_ms: Int?
-    var share_visit_count: Int?
+    var visit_count: Int?
     var device_make: String?
     var device_model: String?
     var metadata: NativeMediaMetadata?
@@ -321,6 +321,7 @@ enum NativeMediaRestriction: String, CaseIterable {
     @Published private(set) var archiveExpanded = false
     @Published private(set) var hasNewer = false
     @Published private(set) var daySharing: [String: Bool] = [:]
+    @Published private var recordedMediaVisits: [Int: Int] = [:]
     var showingUploads: Bool { !uploadedMediaIDs.isEmpty }
     var usesUploadOrder: Bool { byUpload && !showingUploads && anchorMediaID == nil }
     var isFocused: Bool { showingUploads || anchorMediaID != nil }
@@ -375,8 +376,19 @@ enum NativeMediaRestriction: String, CaseIterable {
     private var generation = 0
     private var loadedQuery = ""
     private var loadedCacheRevision = -1
+    private var mediaVisitSubscription: AnyCancellable?
     let session: NativeSession
-    init(session: NativeSession) { self.session = session }
+    init(session: NativeSession) {
+        self.session = session
+        mediaVisitSubscription = session.mediaVisited.sink { [weak self] visit in
+            guard let self, visit.count > (recordedMediaVisits[visit.id] ?? 0) else { return }
+            recordedMediaVisits[visit.id] = visit.count
+        }
+    }
+    func visitCount(for item: NativeTimelineItem) -> Int? {
+        guard item.kind == "media" else { return nil }
+        return recordedMediaVisits[item.id].map { max($0, item.visit_count ?? 0) } ?? item.visit_count
+    }
     func focusOnUploads(_ ids: [Int]) {
         let ids = Set(ids.filter { $0 > 0 }).sorted()
         guard uploadedMediaIDs != ids || anchorMediaID != nil || anchorDay != nil else { return }
@@ -427,6 +439,7 @@ enum NativeMediaRestriction: String, CaseIterable {
     }
     func resetForAccountChange() {
         resetResults()
+        recordedMediaVisits = [:]
         profiles = []
         uploaders = []
         uploadersError = ""
@@ -523,7 +536,7 @@ enum NativeMediaRestriction: String, CaseIterable {
                 for id in uploadedMediaIDs {
                     try Task.checkCancellation()
                     do {
-                        var item: NativeTimelineItem = try await session.get("/media/\(id)", refresh: refresh)
+                        var item: NativeTimelineItem = try await session.get("/media/\(id)?include_media_visits=true", refresh: refresh)
                         item.kind = "media"
                         uploads.append(item)
                     } catch let error as NativeAPIError where error.status == 404 {
@@ -538,7 +551,7 @@ enum NativeMediaRestriction: String, CaseIterable {
         }
         var params = timelineFilters + [
             URLQueryItem(name: "page_size", value: "40"),
-            URLQueryItem(name: "include_share_visits", value: "true"),
+            URLQueryItem(name: "include_media_visits", value: "true"),
         ]
         if !usesUploadOrder { params.append(URLQueryItem(name: "media_positions", value: "true")) }
         if useDateRange {

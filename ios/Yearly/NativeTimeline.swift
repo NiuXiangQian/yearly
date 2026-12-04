@@ -557,7 +557,7 @@ struct NativeTimelineView: View {
                             }
                         }
                         if item.kind == "media" {
-                            if let count = item.share_visit_count {
+                            if let count = store.visitCount(for: item) {
                                 Text("浏览 \(count.formatted()) 次")
                                     .font(.caption).monospacedDigit().foregroundStyle(NativeTheme.secondaryText)
                                     .fixedSize(horizontal: false, vertical: true)
@@ -1286,6 +1286,7 @@ struct NativeMediaDetail: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var detail: NativeTimelineItem?
+    @State private var lastVisitedMediaID: Int?
     @State private var playback: Playback?
     @State private var playbackMessage = ""
     @State private var message = ""
@@ -1382,6 +1383,10 @@ struct NativeMediaDetail: View {
             }
             .nativeInteractiveDismissDisabled(restoring || viewingDetails || zoom > 1)
             .task(id: initial.id) {
+                if lastVisitedMediaID != initial.id {
+                    lastVisitedMediaID = initial.id
+                    Task { try? await session.recordMediaVisit(initial.id) }
+                }
                 stop()
                 message = ""
                 resetZoom()

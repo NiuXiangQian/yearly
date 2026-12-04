@@ -35,6 +35,7 @@ struct NativeSearchCompletion: Decodable {
 
 private struct NativeSearchStage: Decodable { let stage: String }
 private struct NativeSearchFailure: Decodable { let status: Int; let detail: String }
+private struct NativeMediaVisit: Decodable { let visit_count: Int }
 
 struct SessionCredential: Codable {
     let value: String
@@ -101,6 +102,7 @@ struct LoginCaptcha: Decodable {
 }
 
 @MainActor final class NativeSession: ObservableObject {
+    private static let mediaVisitCacheCategory = "media-visit-lists"
     let site: SiteOrigin
     @Published private(set) var account: UploadAccount?
     @Published private(set) var restoring = true
@@ -110,7 +112,9 @@ struct LoginCaptcha: Decodable {
     private var credential: SessionCredential?
     private var generation = 0
     private(set) var cacheRevision = 0
+    private var mediaVisitCacheRevision = 0
     let uploadsChanged = PassthroughSubject<Void, Never>()
+    let mediaVisited = PassthroughSubject<(id: Int, count: Int), Never>()
     let localCache: NativeLocalCache
     var cacheScope: String? { account.map { "\(site.url.absoluteString)|\($0.id)" } }
     var isAdmin: Bool { account?.role == "admin" }
@@ -240,6 +244,9 @@ struct LoginCaptcha: Decodable {
             throw NativeAPIError(status: 401, message: "请先登录家庭账号。")
         }
         let scope = cacheScope
+        let includesMediaVisits = path.contains("include_media_visits=true")
+        let cacheCategory = includesMediaVisits ? Self.mediaVisitCacheCategory : "lists"
+        let visitRevision = mediaVisitCacheRevision
         let revision = cacheRevision
         let cacheKey = "accounts-v2|" + path
         let cacheable = path.range(of: #"^/(timeline|media|events|children|folders|stats|uploaders)([/?]|$)"#, options: .regularExpression) != nil && !path.contains("/url?")
@@ -247,32 +254,46 @@ struct LoginCaptcha: Decodable {
         let cache = localCache
         if cacheable, !refresh, let scope {
             let cached = await Task.detached(priority: .userInitiated) {
-                cache.data(scope: scope, key: cacheKey, category: "lists")
+                cache.data(scope: scope, key: cacheKey, category: cacheCategory)
             }.value
             try Task.checkCancellation()
             if let cached, let value = try? await Task.detached(priority: .userInitiated, operation: {
                 try JSONDecoder().decode(T.self, from: cached)
-            }).value, scope == cacheScope, revision == cacheRevision { return value }
+            }).value, scope == cacheScope, revision == cacheRevision,
+               !includesMediaVisits || visitRevision == mediaVisitCacheRevision { return value }
         }
         let (data, _) = try await send(path)
         let value = try await Task.detached(priority: .userInitiated) {
             try JSONDecoder().decode(T.self, from: data)
         }.value
         try Task.checkCancellation()
-        if cacheable, let scope, scope == cacheScope, revision == cacheRevision {
+        if cacheable, let scope, scope == cacheScope, revision == cacheRevision,
+           !includesMediaVisits || visitRevision == mediaVisitCacheRevision {
             await Task.detached(priority: .utility) {
-                cache.insert(data, scope: scope, key: cacheKey, category: "lists", lifetime: 300)
+                cache.insert(data, scope: scope, key: cacheKey, category: cacheCategory, lifetime: 300)
             }.value
         }
         return value
     }
     func invalidateCachedLists() {
         cacheRevision += 1
-        if let cacheScope { localCache.clear(scope: cacheScope, category: "lists") }
+        if let cacheScope {
+            localCache.clear(scope: cacheScope, category: "lists")
+            localCache.clear(scope: cacheScope, category: Self.mediaVisitCacheCategory)
+        }
     }
     func uploadCompleted() {
         invalidateCachedLists()
         uploadsChanged.send()
+    }
+    func recordMediaVisit(_ id: Int) async throws {
+        let current = generation
+        let (data, _) = try await send("/media/\(id)/visits", method: "POST", body: Data("{}".utf8))
+        let visit = try JSONDecoder().decode(NativeMediaVisit.self, from: data)
+        guard current == generation, let cacheScope else { return }
+        mediaVisitCacheRevision += 1
+        localCache.clear(scope: cacheScope, category: Self.mediaVisitCacheCategory)
+        mediaVisited.send((id, visit.visit_count))
     }
     func write(_ path: String, method: String = "PUT", json: [String: Any]) async throws {
         guard canEdit else { throw NativeAPIError(status: 403, message: "此账号为只读账号。") }

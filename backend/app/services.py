@@ -1,7 +1,8 @@
 from datetime import timedelta
 from sqlalchemy import select, delete, or_, func, cast, DateTime
+from sqlalchemy.dialects.mysql import insert
 from fastapi import HTTPException
-from .models import Child, Media, MediaChild, MediaFace, MediaFaceIndex, MediaPetIndex, Event, EventMedia, EventChild, TimelineFolder
+from .models import Child, Media, MediaChild, MediaFace, MediaFaceIndex, MediaPetIndex, MediaVisit, Event, EventMedia, EventChild, TimelineFolder
 from sqlalchemy.orm import object_session
 from .visibility import visible_query
 from .age import age_at
@@ -14,6 +15,14 @@ def require_row(db, model, row_id):
     if row is None:
         raise HTTPException(404, "记录不存在")
     return row
+
+
+def increment_media_visit(db, media_id):
+    db.execute(
+        insert(MediaVisit)
+        .values(media_id=media_id, visit_count=1)
+        .on_duplicate_key_update(visit_count=MediaVisit.visit_count + 1)
+    )
 
 
 def validate_children(db, ids):

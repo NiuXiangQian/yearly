@@ -40,9 +40,10 @@ const file = computed(() => {
 });
 watch(
   () => props.media.id,
-  () => {
+  (id) => {
     original.value = false;
     live.value = !!liveFile.value;
+    void post(`/media/${id}/visits`, {}, { invalidateLists: false, keepalive: true }).catch(() => {});
   },
   { immediate: true },
 );

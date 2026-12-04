@@ -458,13 +458,13 @@ it("records each opened file without counting a retry", async () => {
   await vi.waitFor(() => expect(host.querySelectorAll(".shared-card")).toHaveLength(2));
   expect(post).toHaveBeenCalledExactlyOnceWith(base + "/visits");
   button("Memory 0").click();
-  expect(post).toHaveBeenLastCalledWith(base + "/media/1/visits", {}, { invalidateLists: false });
+  expect(post).toHaveBeenLastCalledWith(base + "/media/1/visits", {}, { invalidateLists: false, keepalive: true });
   await vi.waitFor(() => expect(document.querySelector(".shared-status button")).not.toBeNull());
   document.querySelector<HTMLButtonElement>(".shared-status button")!.click();
   expect(post).toHaveBeenCalledTimes(2);
 
   window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
-  await vi.waitFor(() => expect(post).toHaveBeenLastCalledWith(base + "/media/2/visits", {}, { invalidateLists: false }));
+  await vi.waitFor(() => expect(post).toHaveBeenLastCalledWith(base + "/media/2/visits", {}, { invalidateLists: false, keepalive: true }));
   expect(post).toHaveBeenCalledTimes(3);
 });
 

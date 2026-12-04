@@ -82,7 +82,11 @@ private final class SessionHTTP: URLProtocol {
             else { body = Self.profilesJSON }
         case "/yearly/api/children/1":
             body = #"{"id":1,"name":"家庭成员","nickname":"新昵称","profile_type":"person","birthday":"2020-01-03","avatar_media_id":42,"status":"archived"}"#
-        case "/yearly/api/media/42": body = #"{"id":42,"media_type":"live_photo","timeline_day":"2018-01-03"}"#
+        case "/yearly/api/media/42":
+            body = request.url?.query == "include_media_visits=true"
+                ? #"{"id":42,"media_type":"live_photo","timeline_day":"2018-01-03","visit_count":9}"#
+                : #"{"id":42,"media_type":"live_photo","timeline_day":"2018-01-03"}"#
+        case "/yearly/api/media/7/visits": body = #"{"visit_count":4}"#
         case "/yearly/api/media/43": body = #"{"id":43,"media_type":"video"}"#
         case "/yearly/api/media/44": status = 404
         case "/yearly/api/media/42/files/1/url":
@@ -151,7 +155,7 @@ private final class SessionHTTP: URLProtocol {
                 }
                 break
             }
-            body = more ? #"{"items":[{"id":7,"kind":"media","media_type":"live_photo","share_visit_count":3},{"id":8,"kind":"media","media_type":"video","timeline_day":"2026-11-07","share_visit_count":0}],"total":3,"next_cursor":null}"# : #"{"items":[{"id":7,"kind":"media","media_type":"live_photo","timeline_day":"2026-11-08","share_visit_count":3,"media_position":{"index":1,"total":2,"day_index":1,"day_total":1},"child_ids":[1,2],"files":[{"id":10,"file_role":"original","original_filename":"test.heic","mime_type":"image/heic","file_size":8},{"id":11,"file_role":"live_video","original_filename":"test.mov","mime_type":"video/quicktime","file_size":9}]},{"id":7,"kind":"event","content":"synthetic diary"}],"total":3,"next_cursor":"next+cursor/=="}"#
+            body = more ? #"{"items":[{"id":7,"kind":"media","media_type":"live_photo","visit_count":3},{"id":8,"kind":"media","media_type":"video","timeline_day":"2026-11-07","visit_count":0}],"total":3,"next_cursor":null}"# : #"{"items":[{"id":7,"kind":"media","media_type":"live_photo","timeline_day":"2026-11-08","visit_count":3,"media_position":{"index":1,"total":2,"day_index":1,"day_total":1},"child_ids":[1,2],"files":[{"id":10,"file_role":"original","original_filename":"test.heic","mime_type":"image/heic","file_size":8},{"id":11,"file_role":"live_video","original_filename":"test.mov","mime_type":"video/quicktime","file_size":9}]},{"id":7,"kind":"event","content":"synthetic diary"}],"total":3,"next_cursor":"next+cursor/=="}"#
             if more && !Self.olderMediaTitle.isEmpty {
                 body = body.replacingOccurrences(of: #""id":8,"#, with: #""id":8,"title":"\#(Self.olderMediaTitle)","#)
             }
@@ -374,7 +378,7 @@ private final class SessionHTTP: URLProtocol {
         precondition(timeline.items.count == 2 && !timeline.loading && timeline.total == 3)
         precondition(timeline.items[0].primary?.id == 10 && timeline.items[0].motion?.id == 11)
         precondition(timeline.items[0].media_position?.total == 2 && timeline.items[0].media_position?.day_total == 1)
-        precondition(timeline.items[0].share_visit_count == 3 && timeline.items[1].share_visit_count == nil)
+        precondition(timeline.visitCount(for: timeline.items[0]) == 3 && timeline.visitCount(for: timeline.items[1]) == nil)
         precondition(timeline.items[0].stableID != timeline.items[1].stableID)
         let firstLoadCount = SessionHTTP.requests.count
         let reopenedTimeline = NativeTimelineStore(session: session)
@@ -394,16 +398,26 @@ private final class SessionHTTP: URLProtocol {
         let filterQuery = URLComponents(url: SessionHTTP.requests.last!.url!, resolvingAgainstBaseURL: false)!.queryItems!
         precondition(filterQuery.filter { $0.name == "child_id" }.compactMap(\.value) == ["1", "2"])
         precondition(filterQuery.contains(URLQueryItem(name: "media_positions", value: "true")))
-        precondition(filterQuery.contains(URLQueryItem(name: "include_share_visits", value: "true")))
+        precondition(filterQuery.contains(URLQueryItem(name: "include_media_visits", value: "true")))
         await timeline.load(more: true)
         precondition(timeline.items.count == 3 && timeline.cursor == nil && !timeline.loading)
-        precondition(timeline.items.first { $0.kind == "media" && $0.id == 8 }?.share_visit_count == 0)
+        precondition(timeline.items.first { $0.kind == "media" && $0.id == 8 }?.visit_count == 0)
         precondition(timeline.mediaPages(timeline.items).map(\.day) == ["2026-11-08", "2026-11-07"])
         var afterDeletion = NativeMediaPosition(index: 4, total: 5, day_index: 3, day_total: 4)
         afterDeletion.remove(NativeMediaPosition(index: 3, total: 5, day_index: 2, day_total: 4), sameDay: true)
         precondition(afterDeletion.index == 3 && afterDeletion.total == 4 && afterDeletion.day_index == 2 && afterDeletion.day_total == 3)
         let cursorQuery = URLComponents(url: SessionHTTP.requests.last!.url!, resolvingAgainstBaseURL: false)!.queryItems!
         precondition(cursorQuery.first { $0.name == "cursor" }?.value == "next+cursor/==")
+        try await session.recordMediaVisit(7)
+        let visit = SessionHTTP.requests.last!
+        precondition(visit.httpMethod == "POST" && visit.url?.path == "/yearly/api/media/7/visits")
+        precondition(visit.value(forHTTPHeaderField: "X-CSRF-Token") == "test-csrf")
+        precondition(timeline.visitCount(for: timeline.items[0]) == 4 && timeline.visitCount(for: timeline.items[1]) == nil)
+        precondition(timeline.items.count == 3 && !timeline.needsLoad, "recording a visit preserves the visible timeline")
+        let beforeVisitRefresh = SessionHTTP.requests.count
+        await reopenedTimeline.load()
+        precondition(SessionHTTP.requests.count == beforeVisitRefresh + 1, "the persisted count is refreshed on the next timeline load")
+        precondition(reopenedTimeline.visitCount(for: reopenedTimeline.items[0]) == 4, "an older response cannot lower a confirmed count")
         try await session.write("/media/8", json: ["title": "edited on page two"])
         SessionHTTP.olderMediaTitle = "edited on page two"
         let idsBeforeEdit = timeline.items.map(\.stableID)
@@ -522,6 +536,7 @@ private final class SessionHTTP: URLProtocol {
                      ["/yearly/api/media/42", "/yearly/api/media/43", "/yearly/api/media/44"])
         precondition(timeline.items.map(\.stableID) == ["media-42", "media-43"] && timeline.cursor == nil)
         precondition(timeline.items.map(\.day) == ["2018-01-03", "日期未知"])
+        precondition(timeline.visitCount(for: timeline.items[0]) == 9)
         let beforeUploadRefresh = SessionHTTP.requests.count
         await timeline.load(refresh: true)
         precondition(SessionHTTP.requests.count == beforeUploadRefresh + 3, "refresh the focused upload details from the server")
@@ -767,6 +782,7 @@ private final class SessionHTTP: URLProtocol {
         SessionHTTP.role = "viewer"
         try await session.login(username: "synthetic", password: "synthetic-password", captcha: captcha, position: 580)
         precondition(!session.canEdit)
+        try await session.recordMediaVisit(7)
         var stages = [String](), streamed = [NativeTimelineItem]()
         let (searchCompletion, searchItems) = try await session.searchMemories(["query": "海边玩沙"],
             onStage: { stages.append($0) }, onResult: { (item: NativeTimelineItem) in streamed.append(item) })

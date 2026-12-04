@@ -110,6 +110,7 @@ class YearlyApi(private val context: Context, transport: OkHttpClient? = null) {
         private set
 
     private val cacheRoot = File(context.cacheDir, "api-v1")
+    private fun mediaVisitCache(scope: String) = File(File(cacheRoot, digest(scope)), "media-visit-lists")
     val currentSite: String
         get() = site?.toString().orEmpty()
 
@@ -209,7 +210,9 @@ class YearlyApi(private val context: Context, transport: OkHttpClient? = null) {
         withContext(Dispatchers.IO) {
             val requestScope = scope
             val requestRevision = revision
-            val file = File(File(cacheRoot, digest(requestScope)), digest(path))
+            val directory = if (path.contains("include_media_visits=true")) mediaVisitCache(requestScope)
+                else File(cacheRoot, digest(requestScope))
+            val file = File(directory, digest(path))
             val cacheable =
                 Regex("^/(timeline|media|events|children|folders|stats|uploaders)([/?]|$)")
                     .containsMatchIn(path) && !path.contains("/url")
@@ -241,6 +244,16 @@ class YearlyApi(private val context: Context, transport: OkHttpClient? = null) {
         val response = send(path, method, body, key).first
         invalidate()
         return if (response.isBlank()) JSONObject() else JSONObject(response)
+    }
+
+    suspend fun recordMediaVisit(id: Int): Long = withContext(Dispatchers.IO) {
+        val requestScope = scope
+        val count = JSONObject(send("/media/$id/visits", "POST", JSONObject()).first).getLong("visit_count")
+        if (requestScope == scope) {
+            revision++
+            mediaVisitCache(requestScope).deleteRecursively()
+        }
+        count
     }
 
     fun invalidate() {

@@ -525,7 +525,8 @@ fun TimelineScreen(
                                                     },
                                                 )
                                         ) {
-                                            TimelineCard(model.api, memory, memory.id in selected, filter.byUpload)
+                                            TimelineCard(model.api, memory, memory.id in selected, filter.byUpload,
+                                                model.visitCount(memory))
                                         }
                                     }
                                     repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
@@ -671,7 +672,7 @@ fun TimelineScreen(
 }
 
 @Composable
-private fun TimelineCard(api: YearlyApi, memory: Memory, selected: Boolean, byUpload: Boolean) {
+private fun TimelineCard(api: YearlyApi, memory: Memory, selected: Boolean, byUpload: Boolean, visitCount: Long?) {
     val colors = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
     val live = memory.type == "live_photo"
@@ -734,7 +735,7 @@ private fun TimelineCard(api: YearlyApi, memory: Memory, selected: Boolean, byUp
     }
     if (memory.kind == "media") {
         Column(Modifier.padding(top = 5.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            memory.shareVisitCount?.let { count ->
+            visitCount?.let { count ->
                 Text("浏览 $count 次", style = typography.bodySmall, color = colors.onSurfaceVariant)
             }
             memory.children.filter { it.type == "child" }.forEach { child ->

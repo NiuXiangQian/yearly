@@ -3,6 +3,7 @@ package family.yearly.app
 import android.app.Application
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
@@ -107,6 +108,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     var revision by mutableStateOf(0)
     private var loadJob: Job? = null
     private var loadGeneration = 0
+    private val recordedMediaVisits = mutableStateMapOf<Int, Long>()
 
     init {
         viewModelScope.launch {
@@ -129,6 +131,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                     if (api.sessionMessage.isNotBlank()) error = api.sessionMessage
                     uploads.pauseAll()
                     memories = emptyList()
+                    recordedMediaVisits.clear()
                     profiles = emptyList()
                     uploaders = emptyList()
                     total = 0
@@ -190,7 +193,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 error = ""
                 try {
                     val params = requested.parameters()
-                    params += "include_share_visits" to "true"
+                    params += "include_media_visits" to "true"
                     if (more) {
                         (if (newer) previousCursor else nextCursor)?.let {
                             params += "cursor" to it
@@ -230,6 +233,25 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                     if (ticket == loadGeneration) loading = false
                 }
             }
+    }
+
+    fun visitCount(memory: Memory): Long? =
+        recordedMediaVisits[memory.id]?.let { maxOf(it, memory.visitCount ?: 0L) } ?: memory.visitCount
+
+    fun recordMediaVisit(id: Int) {
+        val scope = api.scope
+        viewModelScope.launch {
+            try {
+                val count = api.recordMediaVisit(id)
+                if (scope == api.scope && count > (recordedMediaVisits[id] ?: 0L)) {
+                    recordedMediaVisits[id] = count
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // A failed count request should not interrupt the preview.
+            }
+        }
     }
 
     suspend fun change(path: String, method: String, body: JSONObject = JSONObject()): JSONObject {
