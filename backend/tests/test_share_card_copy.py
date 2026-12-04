@@ -255,8 +255,7 @@ def test_large_same_day_cards_use_totals_instead_of_isolated_scenes(context, ope
     assert "不允许分享" not in json.dumps(prompts[0], ensure_ascii=False)
     if broad:
         assert prompts[0] == {
-            "实际归档日期范围": ["2026-05-01", "2026-05-01"],
-            "有内容的日期数": 1,
+            "涉及不同归档日期": False,
             "内容数量": {"照片": media_count, "日记": diary_count},
             "关联人物": [],
             "跨多日反复出现的活动": [],
@@ -299,8 +298,7 @@ def test_whole_timeline_card_reflects_every_filtered_day_and_person(context, ope
     share = create_share(client, start_date="2024-01-01", end_date="2026-12-04", profile_ids=[baby_id, grandpa_id])
 
     assert prompts[0] == {
-        "实际归档日期范围": ["2025-01-03", "2026-12-03"],
-        "有内容的日期数": 4,
+        "涉及不同归档日期": True,
         "内容数量": {"照片": 22, "小视频": 1, "日记": 1},
         "关联人物": [{"称呼": "{{人物}}", "人数": 2}],
         "跨多日反复出现的活动": [],

@@ -138,10 +138,8 @@ def collection_context(db, profile_ids, visible_media_ids, media_rows, diary_row
 
     # Preserve representative sources for the facts and profiles used by the card.
     evidence = set(type_sources.values())
-    date_range = None
     if day_sources:
         first, last = min(day_sources), max(day_sources)
-        date_range = [str(first), str(last)]
         evidence.update((day_sources[first], day_sources[last]))
     activities = []
     total = sum(counts.values())
@@ -169,8 +167,7 @@ def collection_context(db, profile_ids, visible_media_ids, media_rows, diary_row
             evidence.add((True, mid))
 
     overview = {
-        "实际归档日期范围": date_range,
-        "有内容的日期数": len(day_sources),
+        "涉及不同归档日期": len(day_sources) > 1,
         "内容数量": dict(sorted(counts.items())),
         "关联人物": people,
         "跨多日反复出现的活动": activities,
@@ -261,7 +258,7 @@ def generate_card_options(db, share, media, events, previous_round):
             {key: value.replace(group_label, COLLECTION_PEOPLE_PLACEHOLDER) for key, value in option.items()}
             for option in previous_options
         ] if group_label else previous_options
-    draft_count = 5 if collection else OPTION_COUNT
+    draft_count = 7 if collection else OPTION_COUNT
     try:
         result = chat(
             db,
