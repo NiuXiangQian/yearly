@@ -21,6 +21,7 @@ from .services import timeline_time
 
 MEDIA_SAMPLE_LIMIT = 8
 COLLECTION_PEOPLE_LIMIT = 4
+COLLECTION_PEOPLE_PLACEHOLDER = "{{人物}}"
 OPTION_COUNT = 3
 RELATIVE_CAPTURE_TIME = re.compile(r"最近|近期|前几天|这几天|前阵子|这阵子|新拍|刚拍|最新|今天|昨天|上周|本周|这几年|这些年")
 MEDIA_TYPE_LABELS = {"photo": "照片", "live_photo": "照片", "video": "小视频"}
@@ -199,13 +200,16 @@ def generate_card_options(db, share, media, events, previous_round):
         raise HTTPException(422, "这个范围内暂无可用于生成文案的内容。")
     days = {item.day for item in (*samples, *diaries) if item.day is not None}
     collection = len(samples) > MEDIA_SAMPLE_LIMIT or len(diaries) > 1 or len(days) > 1
-    scoped_names = set()
+    group_label = ""
     if collection:
         context, media_ids, event_ids = collection_context(
             db, share.profile_ids, media.with_only_columns(Media.id), media_rows, diary_rows,
         )
         if share.profile_ids:
-            scoped_names = {person["称呼"] for person in context["关联人物"]}
+            names = list(dict.fromkeys(person["称呼"] for person in context["关联人物"]))
+            if len(names) > 1:
+                group_label = "、".join(names[:-1]) + "和" + names[-1]
+                context["关联人物"] = [{"称呼": COLLECTION_PEOPLE_PLACEHOLDER, "人数": len(names)}]
         guidance = (
             "输入是按当前分享范围统计的整份相册。标题写整份相册或里面的人物，说明也要让家人知道是整组内容。"
             "可以从人物的日常、翻翻相册、发给家人的照片和视频等角度切入。"
@@ -215,10 +219,11 @@ def generate_card_options(db, share, media, events, previous_round):
             "不要猜具体动作、地点、衣着或同一事件。归档日期只用于理解跨度，省略具体日期、先后顺序和相对现在的时间。"
             "语气像「把照片整理了一下，有空翻翻」。少用「精彩瞬间」「温馨点滴」等套话。"
         )
-        if len(scoped_names) > 1:
+        if group_label:
             guidance += (
-                "用户筛选了多个人物。每个标题和每句说明，要么用这些人物的称呼写他们各自的记录，"
-                "要么用不点名的说法概括整组。不要把相册说成只属于其中一人。"
+                f"称呼「{COLLECTION_PEOPLE_PLACEHOLDER}」代表整组筛选出的人物。"
+                f"至少一个选项原样写出{COLLECTION_PEOPLE_PLACEHOLDER}，例如「{COLLECTION_PEOPLE_PLACEHOLDER}的相册」。"
+                "其它选项也可以不点名。说的是他们各自的记录，不推测他们在一起。"
             )
     else:
         media_ids = [item[0] for item in samples]
@@ -245,12 +250,17 @@ def generate_card_options(db, share, media, events, previous_round):
             "日记标题": [title[:120] for _, _, title, _, _ in diaries],
         }
     # Earlier copy may describe an individual scene or use material that has left the share.
+    previous_options = []
     if (
         previous and previous.get("collection", False) == collection
         and set(previous["media_ids"]) <= set(media_ids) and set(previous["event_ids"]) <= set(event_ids)
         and previous.get("people_fingerprint") in (None, people_fingerprint)
     ):
-        context["上一轮文案"] = previous["options"]
+        previous_options = previous["options"]
+        context["上一轮文案"] = [
+            {key: value.replace(group_label, COLLECTION_PEOPLE_PLACEHOLDER) for key, value in option.items()}
+            for option in previous_options
+        ] if group_label else previous_options
     draft_count = 5 if collection else OPTION_COUNT
     try:
         result = chat(
@@ -272,10 +282,10 @@ def generate_card_options(db, share, media, events, previous_round):
         raise
     options = []
     titles = set()
-    descriptions = {option["description"] for option in context.get("上一轮文案", [])}
+    descriptions = {option["description"] for option in previous_options}
     for copy in result.options:
-        title = " ".join(copy.title.split())
-        description = " ".join(copy.description.split())
+        title = " ".join(copy.title.replace(COLLECTION_PEOPLE_PLACEHOLDER, group_label).split())
+        description = " ".join(copy.description.replace(COLLECTION_PEOPLE_PLACEHOLDER, group_label).split())
         if not (1 <= len(title) <= 60 and 1 <= len(description) <= 120):
             continue
         if description in descriptions or (not share.title and title in titles):
@@ -285,11 +295,6 @@ def generate_card_options(db, share, media, events, previous_round):
             if any(RELATIVE_CAPTURE_TIME.search(part) for part in candidate_text):
                 continue
             if not share.title and any(pattern.search(title) for pattern in COLLECTION_ACTIVITIES.values()):
-                continue
-            if len(scoped_names) > 1 and any(
-                0 < sum(name in part for name in scoped_names) < len(scoped_names)
-                for part in candidate_text
-            ):
                 continue
         options.append({"title": share.title or title, "description": description})
         titles.add(title)
