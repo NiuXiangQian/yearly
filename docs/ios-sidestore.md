@@ -14,7 +14,7 @@ GitHub 标准 macOS Runner 使用 Xcode 构建 Release、arm64、iPhoneOS 版，
 
 ## 首次安装
 
-1. 根据 [SideStore 官方准备说明](https://docs.sidestore.io/docs/installation/prerequisites.html)下载 iLoader，在 iPhone 上安装 LocalDevVPN。
+1. 根据 [SideStore 官方准备说明](https://docs.sidestore.io/docs/installation/prerequisites.html)下载 iLoader，在 iPhone 上安装 [LocalDevVPN](https://apps.apple.com/app/localdevvpn/id6755608044)。中国大陆区当前查不到该应用。若已有能下载它的 App Store 账号，可仅在「媒体与购买项目」登录该账号，SideStore 仍使用原来的签名账号。
 2. USB 连接并解锁 iPhone，按系统提示信任电脑。在 iLoader 登录免费 Apple 账号并完成双重认证，选该设备，再选 **Install SideStore (Stable)**。若设备端仍缺配对文件，用 iLoader 的 **Manage Pairing File → Place** 放入 SideStore。配对文件只保存在受信任的本机及目标手机。
 3. 按 [官方安装说明](https://docs.sidestore.io/docs/installation/install.html)在手机上信任开发者、启用开发者模式，并完成所需的重启。连接 Wi‑Fi，打开 LocalDevVPN 并允许创建 VPN 配置。
 4. 打开 SideStore，用同一个账号登录，使用设置中提供的官方 Anisette v3 服务。在 **My Apps** 点 SideStore 的到期计数完成第一次刷新。如果 iLoader 或 SideStore 提示吊销证书，取消并核对当前证书。错误时可查看 [官方 Anisette 指南](https://docs.sidestore.io/docs/advanced/anisette)。
