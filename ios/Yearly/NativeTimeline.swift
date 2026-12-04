@@ -141,6 +141,68 @@ struct NativeMediaImage: View {
     }
 }
 
+struct NativeTimelineThumbnail: View {
+    static let aspectRatio: CGFloat = 4 / 3
+    static let cornerRadius: CGFloat = 14
+
+    let session: NativeSession
+    let item: NativeTimelineItem
+    let file: NativeMediaFile?
+    var showsStatus = false
+
+    var body: some View {
+        let title = item.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let isVideo = item.media_type == "video"
+        let isLive = item.media_type == "live_photo"
+
+        Color.clear
+            .aspectRatio(Self.aspectRatio, contentMode: .fit)
+            .overlay {
+                if let file {
+                    NativeMediaImage(session: session, mediaID: item.id, fileID: file.id, showsStatus: showsStatus)
+                        .allowsHitTesting(showsStatus)
+                } else {
+                    NativeTheme.surface.overlay {
+                        Image(systemName: "photo").font(.title2).foregroundStyle(.tertiary)
+                    }
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius))
+            .overlay(alignment: .bottom) {
+                if !title.isEmpty || isVideo {
+                    HStack(spacing: 6) {
+                        if !title.isEmpty {
+                            Text(title).font(.caption).foregroundStyle(.white).lineLimit(1)
+                                .padding(.leading, isLive ? 58 : 0)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        } else {
+                            Spacer(minLength: 0)
+                        }
+                        if isVideo {
+                            NativeVideoBadge(duration: item.videoDuration).layoutPriority(1)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, isVideo ? 7 : 10)
+                    .padding(.top, title.isEmpty ? 0 : 24)
+                    .background {
+                        if !title.isEmpty {
+                            LinearGradient(colors: [.clear, .black.opacity(0.7)], startPoint: .top, endPoint: .bottom)
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius))
+                }
+            }
+            .overlay(alignment: .bottomLeading) {
+                if isLive {
+                    Label("LIVE", systemImage: "livephoto").font(.caption2.bold())
+                        .padding(5).background(.regularMaterial, in: Capsule()).padding(7)
+                }
+            }
+            .contentShape(Rectangle())
+    }
+}
+
 struct NativeTimelineView: View {
     private enum TimelineRow: Identifiable {
         case month(String)
@@ -447,9 +509,6 @@ struct NativeTimelineView: View {
                 ForEach(visibleItems, id: \.stableID) { item in
                     let canSelect = selecting && isSelectableMedia(item)
                     let selected = canSelect && chosen.contains { $0.id == item.id }
-                    let title = item.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    let isVideo = item.media_type == "video"
-                    let duration = item.videoDuration
                     VStack(alignment: .leading, spacing: 5) {
                         Button {
                             if canSelect { toggleSelection(item) }
@@ -457,46 +516,7 @@ struct NativeTimelineView: View {
                         } label: {
                             VStack(alignment: .leading, spacing: 7) {
                                 if let file = item.primary {
-                                    Color.clear
-                                        .aspectRatio(4 / 3, contentMode: .fit)
-                                        .overlay {
-                                            NativeMediaImage(session: store.session, mediaID: item.id, fileID: file.id,
-                                                             showsStatus: false)
-                                                .allowsHitTesting(false)
-                                        }
-                                        .clipShape(RoundedRectangle(cornerRadius: 14))
-                                        .overlay(alignment: .bottom) {
-                                            if !title.isEmpty || isVideo {
-                                                HStack(spacing: 6) {
-                                                    if !title.isEmpty {
-                                                        Text(title).font(.caption).foregroundStyle(.white).lineLimit(1)
-                                                            .padding(.leading, item.media_type == "live_photo" ? 58 : 0)
-                                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                                    } else {
-                                                        Spacer(minLength: 0)
-                                                    }
-                                                    if isVideo {
-                                                        NativeVideoBadge(duration: duration).layoutPriority(1)
-                                                    }
-                                                }
-                                                .padding(.horizontal, 10)
-                                                .padding(.bottom, isVideo ? 7 : 10)
-                                                .padding(.top, title.isEmpty ? 0 : 24)
-                                                .background {
-                                                    if !title.isEmpty {
-                                                        LinearGradient(colors: [.clear, .black.opacity(0.7)], startPoint: .top, endPoint: .bottom)
-                                                    }
-                                                }
-                                                .clipShape(RoundedRectangle(cornerRadius: 14))
-                                            }
-                                        }
-                                        .overlay(alignment: .bottomLeading) {
-                                            if item.media_type == "live_photo" {
-                                                Label("LIVE", systemImage: "livephoto").font(.caption2.bold())
-                                                    .padding(5).background(.regularMaterial, in: Capsule()).padding(7)
-                                            }
-                                        }
-                                        .contentShape(Rectangle())
+                                    NativeTimelineThumbnail(session: store.session, item: item, file: file)
                                 } else {
                                     VStack(alignment: .leading, spacing: 6) {
                                         Text("成长日记").font(.caption2).foregroundStyle(.tint)

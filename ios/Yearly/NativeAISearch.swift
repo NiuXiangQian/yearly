@@ -280,9 +280,9 @@ struct NativeAISearch: View {
                 if receiving {
                     ForEach(items.count..<max(items.count, 2), id: \.self) { _ in
                         VStack(alignment: .leading, spacing: 0) {
-                            RoundedRectangle(cornerRadius: 12)
+                            RoundedRectangle(cornerRadius: NativeTimelineThumbnail.cornerRadius)
                                 .fill(NativeTheme.secondaryText.opacity(0.10))
-                                .aspectRatio(1, contentMode: .fit)
+                                .aspectRatio(NativeTimelineThumbnail.aspectRatio, contentMode: .fit)
                             Capsule().fill(NativeTheme.secondaryText.opacity(0.15))
                                 .frame(width: 66, height: 7).frame(height: 44)
                         }
@@ -322,85 +322,28 @@ struct NativeAISearch: View {
     }
 
     private func resultTile(_ item: NativeTimelineItem) -> some View {
-        // The search response starts with the scene and appends context on separate lines.
-        let context = item.search_description?.split(whereSeparator: \.isNewline) ?? []
-        let scene = context.first.map { line in
-            let caption = line.hasPrefix("画面：") ? line.dropFirst("画面：".count) : line
-            return caption.trimmingCharacters(in: .whitespaces)
-        }
-        let placePrefix = "拍摄位置："
-        let mapPlace = context.first { $0.hasPrefix(placePrefix) }.map { String($0.dropFirst(placePrefix.count)) }
-        let place = [item.location_name, item.capture_location, mapPlace].compactMap { $0 }.first { !$0.isEmpty }
-        let names = (item.children ?? []).map { $0.nickname.isEmpty ? $0.name : $0.nickname }.joined(separator: "、")
-        let tags = (item.tags ?? []).joined(separator: "、")
-
-        return VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 0) {
             Button { selected = item } label: {
-                NativeTheme.surface.aspectRatio(1, contentMode: .fit)
-                    .overlay {
-                        if let file = item.primary {
-                            NativeMediaImage(session: store.session, mediaID: item.id, fileID: file.id)
-                        } else {
-                            Image(systemName: "photo").font(.title2).foregroundStyle(.tertiary)
-                        }
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                NativeTimelineThumbnail(session: store.session, item: item, file: item.primary, showsStatus: true)
                     .overlay(alignment: .topTrailing) {
                         if let restriction = item.privacyRestriction {
-                            NativeMediaPrivacyBadge(restriction: restriction).padding(6).accessibilityHidden(true)
-                        }
-                    }
-                    .overlay(alignment: .bottomTrailing) {
-                        if item.media_type == "video" {
-                            NativeVideoBadge(duration: item.videoDuration).padding(6)
-                        } else if item.media_type == "live_photo" {
-                            Image(systemName: "livephoto")
-                                .font(.caption).foregroundStyle(.white).padding(7)
-                                .background(.black.opacity(0.55), in: Circle()).padding(6).accessibilityHidden(true)
+                            NativeMediaPrivacyBadge(restriction: restriction).padding(7).accessibilityHidden(true)
                         }
                     }
             }
             .buttonStyle(.borderless).accessibilityLabel("查看\(Self.mediaNames[item.media_type ?? ""] ?? "影像") \(item.label)")
             .accessibilityValue(item.mediaAccessibilityValue)
             .accessibilityHint(item.day)
-            VStack(alignment: .leading, spacing: 5) {
-                if let title = item.title, !title.isEmpty {
-                    Text(title).font(.subheadline.weight(.semibold)).lineLimit(2)
-                }
-                if let scene, !scene.isEmpty, !scene.hasPrefix("批次：") {
-                    Text(scene).font(.subheadline)
-                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 4 : 3)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityLabel("画面描述 \(scene)")
-                }
-                if let remark = item.remark, !remark.isEmpty {
-                    Label(remark, systemImage: "text.bubble").font(.footnote).lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .foregroundStyle(NativeTheme.secondaryText)
-                        .accessibilityLabel("小记 \(remark)")
-                }
-                Group {
-                    if let place {
-                        Label(place, systemImage: "mappin.and.ellipse").accessibilityLabel("地点 \(place)")
-                    }
-                    if !names.isEmpty {
-                        Label(names, systemImage: "person.2").accessibilityLabel("人物与宠物 \(names)")
-                    }
-                    if !tags.isEmpty {
-                        Label(tags, systemImage: "tag").accessibilityLabel("标签 \(tags)")
-                    }
-                    if let batch = item.batch_name, !batch.isEmpty, batch != item.title {
-                        Label(batch, systemImage: "rectangle.stack").accessibilityLabel("批次 \(batch)")
-                    }
-                }
-                .font(.footnote)
-                .foregroundStyle(NativeTheme.secondaryText)
-                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-            }
-            .padding(.top, 6)
             HStack(spacing: 4) {
-                Text(item.day).font(.footnote).foregroundStyle(NativeTheme.secondaryText).monospacedDigit()
-                    .fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.day).font(.footnote).monospacedDigit()
+                        .fixedSize(horizontal: true, vertical: false)
+                    if let uploader = item.owner_name, !uploader.isEmpty {
+                        Label(uploader, systemImage: "person.crop.circle").font(.caption2.weight(.medium))
+                            .lineLimit(1).accessibilityLabel("上传人，\(uploader)")
+                    }
+                }
+                .foregroundStyle(NativeTheme.secondaryText)
                 Spacer(minLength: 0)
                 Button { onLocate(item) } label: {
                     ViewThatFits(in: .horizontal) {

@@ -132,7 +132,6 @@ struct NativeTimelineItem: Decodable, Identifiable {
     var cover_media_id: Int?
     var media_ids: [Int]?
     var remark: String?
-    var search_description: String?
     var location_name: String?
     var capture_location: String?
     var latitude: Double?
