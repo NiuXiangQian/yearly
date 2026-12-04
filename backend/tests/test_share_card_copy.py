@@ -290,7 +290,7 @@ def test_whole_timeline_card_reflects_every_filtered_day_and_person(context, ope
         db.add(Event(title="无关日记", content="", created_by=1, start_at=datetime(2026, 12, 4)))
         db.commit()
     replies.append([
-        ("{{人物}}的相册", "把{{人物}}的照片、小视频和日记放在一起，给家里人翻翻。"),
+        ("家里人的日常", "把照片、小视频和日记放在一起，给家里人翻翻。"),
         ("发给大家看看", "把这一组放一起了，给你们翻翻。"),
         ("相册里的这些", "选了一组照片和视频，顺手发给大家。"),
     ])

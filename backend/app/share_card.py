@@ -303,6 +303,12 @@ def generate_card_options(db, share, media, events, previous_round):
             break
     if len(options) != OPTION_COUNT:
         raise HTTPException(502, "这轮没有生成三条不同的文案，可以重新生成。")
+    if group_label and not share.title and not any(
+        group_label in option["title"] or group_label in option["description"] for option in options
+    ):
+        group_title = f"{group_label}的相册"
+        if len(group_title) <= 60:
+            options[0]["title"] = group_title
     round_data = {
         "options": options, "media_ids": media_ids, "event_ids": event_ids,
         "people_fingerprint": people_fingerprint, "collection": collection,
