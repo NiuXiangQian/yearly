@@ -22,7 +22,7 @@ from .services import timeline_time
 MEDIA_SAMPLE_LIMIT = 8
 COLLECTION_PEOPLE_LIMIT = 4
 OPTION_COUNT = 3
-RELATIVE_CAPTURE_TIME = re.compile(r"最近|近期|前几天|这几天|前阵子|这阵子|新拍|刚拍|最新|今天|昨天|上周|本周")
+RELATIVE_CAPTURE_TIME = re.compile(r"最近|近期|前几天|这几天|前阵子|这阵子|新拍|刚拍|最新|今天|昨天|上周|本周|这几年|这些年")
 MEDIA_TYPE_LABELS = {"photo": "照片", "live_photo": "照片", "video": "小视频"}
 COLLECTION_ACTIVITIES = {
     "玩耍": re.compile(r"玩耍|玩玩具|搭积木|吹泡泡|滑滑梯|荡秋千"),
@@ -118,6 +118,7 @@ def collection_context(db, profile_ids, visible_media_ids, media_rows, diary_row
     day_sources = {}
     type_sources = {}
     activity_sources = defaultdict(dict)
+    activity_counts = Counter()
     rows = union_all(media_rows, diary_rows).execution_options(yield_per=512)
     for item_id, kind, title, description, day in db.execute(rows):
         label = "日记" if kind is None else MEDIA_TYPE_LABELS.get(kind, "影像")
@@ -132,6 +133,7 @@ def collection_context(db, profile_ids, visible_media_ids, media_rows, diary_row
             if pattern.search(text):
                 sources = activity_sources[activity]
                 sources[day] = min(source, sources.get(day, source))
+                activity_counts[activity] += 1
 
     # Preserve representative sources for the facts and profiles used by the card.
     evidence = set(type_sources.values())
@@ -141,11 +143,14 @@ def collection_context(db, profile_ids, visible_media_ids, media_rows, diary_row
         date_range = [str(first), str(last)]
         evidence.update((day_sources[first], day_sources[last]))
     activities = []
+    total = sum(counts.values())
     for activity, sources in sorted(activity_sources.items(), key=lambda entry: (-len(entry[1]), entry[0])):
-        if len(sources) < 2 or len(sources) * 3 < len(day_sources):
+        if len(sources) < 2 or len(sources) * 2 < len(day_sources):
             break
+        if activity_counts[activity] * 3 < total:
+            continue
         evidence.update((sources[min(sources)], sources[max(sources)]))
-        activities.append(activity)
+        activities.append({"活动": activity, "涉及日期数": len(sources), "涉及内容数": activity_counts[activity]})
         if len(activities) == 3:
             break
 
@@ -169,7 +174,9 @@ def collection_context(db, profile_ids, visible_media_ids, media_rows, diary_row
         "关联人物": people,
         "跨多日反复出现的活动": activities,
     }
-    return overview, sorted(mid for is_media, mid in evidence if is_media), sorted(eid for is_media, eid in evidence if not is_media)
+    media_ids = sorted(item_id for is_media, item_id in evidence if is_media)
+    event_ids = sorted(item_id for is_media, item_id in evidence if not is_media)
+    return overview, media_ids, event_ids
 
 
 def generate_card_options(db, share, media, events, previous_round):
@@ -197,12 +204,12 @@ def generate_card_options(db, share, media, events, previous_round):
             db, share.profile_ids, media.with_only_columns(Media.id), media_rows, diary_rows,
         )
         guidance = (
-            "输入是按当前分享范围统计的整份相册。每条的标题和说明都写整组，"
-            "可以从人物的日常、一起翻相册、发给家人的照片和视频等角度切入。"
-            "已提供人物称呼时，至少一条用这些称呼概括这组内容。反复出现的活动可作为整体的一部分，"
-            "别围绕某一次活动写，别猜具体动作、地点、衣着或哪几个人同框。"
-            "归档日期只是跨度参考，避免具体日期、先后顺序和相对现在的时间。"
-            "不要把不同日期的内容说成同一件事或同一天拍的。"
+            "输入是按当前分享范围统计的整份相册。标题写整份相册或里面的人物，说明也要让家人知道是整组内容。"
+            "可以从人物的日常、翻翻相册、发给家人的照片和视频等角度切入。"
+            "已提供多个人物称呼时，至少一条提到这些人各自的记录。每个人分别按关联影像统计，"
+            "不要声称大家同框、一起活动，或每张都有这些人。"
+            "反复出现的活动只能作为说明里提到的部分内容。标题省略活动，避免把相册写成某项活动的专辑。"
+            "不要猜具体动作、地点、衣着或同一事件。归档日期只用于理解跨度，省略具体日期、先后顺序和相对现在的时间。"
         )
     else:
         media_ids = [item[0] for item in samples]
@@ -264,8 +271,11 @@ def generate_card_options(db, share, media, events, previous_round):
             continue
         if description in descriptions or (not share.title and title in titles):
             continue
-        if collection and RELATIVE_CAPTURE_TIME.search(title + " " + description):
-            continue
+        if collection:
+            if RELATIVE_CAPTURE_TIME.search(title + " " + description):
+                continue
+            if not share.title and any(pattern.search(title) for pattern in COLLECTION_ACTIVITIES.values()):
+                continue
         options.append({"title": share.title or title, "description": description})
         titles.add(title)
         descriptions.add(description)

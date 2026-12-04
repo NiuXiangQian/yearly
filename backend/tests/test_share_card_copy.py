@@ -302,7 +302,7 @@ def test_whole_timeline_card_reflects_every_filtered_day_and_person(context, ope
             {"称呼": "果果", "类型": "孩子", "关系": "孩子", "关联影像数": 21},
             {"称呼": "爷爷", "类型": "人物", "关系": "爷爷", "关联影像数": 2},
         ],
-        "跨多日反复出现的活动": ["散步"],
+        "跨多日反复出现的活动": [],
     }
     link = f"/api/public/shares/{share['token']}"
     assert client.get(link).json()["share"]["card_title"] == share["card_title"] == "果果和爷爷的相册"
@@ -310,6 +310,28 @@ def test_whole_timeline_card_reflects_every_filtered_day_and_person(context, ope
         db.get(Media, first).link_share_allowed = False
         db.commit()
     assert client.get(link).json()["share"]["card_description"] == "一起翻翻这些日子里的回忆。"
+
+
+def test_common_activity_can_support_copy_but_cannot_be_the_collection_title(context, openai):
+    prompts, replies = openai
+    with context.db() as db:
+        media_ids = [
+            add_media(db, "", description="在树荫下散步", taken_at=datetime(2026, 4, day))
+            for day in (1, 5, 19)
+        ]
+        media_ids.append(add_media(db, "画画", taken_at=datetime(2026, 4, 1)))
+        db.commit()
+    replies.append([
+        ("全家散步合集", "拍了不少散步的画面，发来给大家。"),
+        ("这组照片", "找了些照片放在一块儿，给家里人翻翻。"),
+        ("平时拍的照片", "有散步时随手拍的，也有别的日常。"),
+        ("发些照片给大家", "有空看看这组照片。"),
+    ])
+
+    options = card_round(context.client, media_ids=media_ids)["options"]
+
+    assert prompts[0]["跨多日反复出现的活动"] == [{"活动": "散步", "涉及日期数": 3, "涉及内容数": 3}]
+    assert [option["title"] for option in options] == ["这组照片", "平时拍的照片", "发些照片给大家"]
 
 
 def test_retry_after_the_timeline_grows_does_not_reuse_the_single_scene(context, openai):
