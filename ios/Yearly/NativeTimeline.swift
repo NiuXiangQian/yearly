@@ -563,7 +563,8 @@ struct NativeTimelineView: View {
                         }
                         .overlay(alignment: .topLeading) {
                             if !item.editable(by: store.session.account) {
-                                Label("已锁定", systemImage: "lock.fill").font(.caption2)
+                                Label("已锁定", systemImage: "lock.fill")
+                                    .labelStyle(.iconOnly).font(.caption2)
                                     .padding(6).background(.regularMaterial, in: Capsule()).padding(7).allowsHitTesting(false)
                             }
                         }
