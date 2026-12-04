@@ -6,7 +6,7 @@ import pytest
 
 from app import ai_search
 from app.config import settings
-from app.models import Child, Event, Media, MediaChild, MediaSearchIndex
+from app.models import Child, Event, EventChild, Media, MediaChild, MediaSearchIndex
 from conftest import child
 
 
@@ -43,8 +43,8 @@ def openai(monkeypatch):
         yield prompts, replies
 
 
-def add_media(db, title, *, description=None, owner=1, batch="", allowed=True, profile=None, taken_at=None):
-    media = Media(owner_id=owner, media_type="photo", status="active", title=title,
+def add_media(db, title, *, description=None, owner=1, batch="", allowed=True, profile=None, taken_at=None, kind="photo"):
+    media = Media(owner_id=owner, media_type=kind, status="active", title=title,
                   batch_name=batch, link_share_allowed=allowed, remark="私人备注", taken_at_local=taken_at)
     db.add(media)
     db.flush()
@@ -223,7 +223,7 @@ def test_date_card_uses_only_the_eligible_diary_titles(context, openai):
     item = create_share(client, start_date="2026-05-01", end_date="2026-05-02")
     assert item["card_title"] == "种花这一天"
     assert prompts[0] == {
-        "日期": "2026-05-01 至 2026-05-02",
+        "日期": "2026-05-01",
         "影像": [],
         "日记标题": ["第一次种花"],
     }
@@ -233,11 +233,11 @@ def test_date_card_uses_only_the_eligible_diary_titles(context, openai):
 
 
 @pytest.mark.parametrize(("media_count", "diary_count", "broad"), [
-    (8, 4, False),
-    (9, 4, True),
-    (8, 5, True),
+    (8, 1, False),
+    (9, 1, True),
+    (8, 2, True),
 ])
-def test_large_cards_keep_bounded_scene_and_diary_samples(context, openai, media_count, diary_count, broad):
+def test_large_same_day_cards_use_totals_instead_of_isolated_scenes(context, openai, media_count, diary_count, broad):
     prompts, replies = openai
     day = datetime(2026, 5, 1)
     with context.db() as db:
@@ -247,18 +247,90 @@ def test_large_cards_keep_bounded_scene_and_diary_samples(context, openai, media
         db.add_all([Event(title=f"日记 {n}", content="", created_by=1, start_at=day) for n in range(diary_count)])
         db.add(Event(title="不允许分享的日记", content="", created_by=1, start_at=day, share_allowed=False))
         db.commit()
-    replies.append(("五月的照片和日记", "把五月的照片和日记放在一起，发给大家看看。"))
+    replies.append(("照片和日记", "把照片和日记放在一起，发给大家看看。"))
 
     item = create_share(context.client, start_date="2026-05-01", end_date="2026-05-01")
 
-    assert item["card_title"] == "五月的照片和日记"
-    assert prompts[0]["日期"] == "2026-05-01 至 2026-05-01"
-    assert len(prompts[0]["影像"]) == 8
-    assert {item["画面"] for item in prompts[0]["影像"]} == {"在桌旁画画"}
-    assert len(prompts[0]["日记标题"]) == 4
+    assert item["card_title"] == "照片和日记"
     assert "不允许分享" not in json.dumps(prompts[0], ensure_ascii=False)
     if broad:
-        assert prompts[0]["类型"] == ["照片", "日记"]
+        assert prompts[0] == {
+            "实际归档日期范围": ["2026-05-01", "2026-05-01"],
+            "有内容的日期数": 1,
+            "内容数量": {"照片": media_count, "日记": diary_count},
+            "关联人物": [],
+            "跨多日反复出现的活动": [],
+        }
+    else:
+        assert len(prompts[0]["影像"]) == media_count
+        assert {row["画面"] for row in prompts[0]["影像"]} == {"在桌旁画画"}
+        assert len(prompts[0]["日记标题"]) == diary_count
+
+
+def test_whole_timeline_card_reflects_every_filtered_day_and_person(context, openai):
+    prompts, replies = openai
+    with context.db() as db:
+        baby = Child(name="登记名", nickname="果果", relationship="孩子", profile_type="child")
+        grandpa = Child(name="长辈登记名", relationship="爷爷", profile_type="person")
+        db.add_all([baby, grandpa])
+        db.flush()
+        baby_id, grandpa_id = baby.id, grandpa.id
+        first = add_media(db, "读绘本", taken_at=datetime(2025, 1, 3), profile=grandpa_id)
+        add_media(db, "", description="从凉亭旁散步经过", kind="video", taken_at=datetime(2025, 8, 1), profile=grandpa_id)
+        add_media(db, "", description="牵着手在树荫下散步", kind="live_photo", taken_at=datetime(2026, 6, 1), profile=baby_id)
+        for index in range(20):
+            add_media(db, f"咬苹果连拍 {index}", description="一名幼儿正在咬苹果",
+                      taken_at=datetime(2026, 12, 3, 16), profile=baby_id)
+        add_media(db, "不属于所选人物", taken_at=datetime(2024, 1, 1))
+        add_media(db, "禁止分享的影像", taken_at=datetime(2024, 1, 2), profile=grandpa_id, allowed=False)
+        diary = Event(title="第一次见海", content="", created_by=1, start_at=datetime(2026, 6, 1))
+        db.add(diary)
+        db.flush()
+        db.add(EventChild(event_id=diary.id, child_id=baby_id))
+        db.add(Event(title="无关日记", content="", created_by=1, start_at=datetime(2026, 12, 4)))
+        db.commit()
+    replies.append(("果果和爷爷的相册", "把果果和爷爷的照片、小视频和日记放在一起，给家里人翻翻。"))
+
+    client = context.client
+    share = create_share(client, start_date="2024-01-01", end_date="2026-12-04", profile_ids=[baby_id, grandpa_id])
+
+    assert prompts[0] == {
+        "实际归档日期范围": ["2025-01-03", "2026-12-03"],
+        "有内容的日期数": 4,
+        "内容数量": {"照片": 22, "小视频": 1, "日记": 1},
+        "关联人物": [
+            {"称呼": "果果", "类型": "孩子", "关系": "孩子", "关联影像数": 21},
+            {"称呼": "爷爷", "类型": "人物", "关系": "爷爷", "关联影像数": 2},
+        ],
+        "跨多日反复出现的活动": ["散步"],
+    }
+    link = f"/api/public/shares/{share['token']}"
+    assert client.get(link).json()["share"]["card_title"] == share["card_title"] == "果果和爷爷的相册"
+    with context.db() as db:
+        db.get(Media, first).link_share_allowed = False
+        db.commit()
+    assert client.get(link).json()["share"]["card_description"] == "一起翻翻这些日子里的回忆。"
+
+
+def test_retry_after_the_timeline_grows_does_not_reuse_the_single_scene(context, openai):
+    prompts, replies = openai
+    scope = {"start_date": "2025-01-01", "end_date": "2026-12-04"}
+    with context.db() as db:
+        add_media(db, "咬苹果", description="孩子咬了一口苹果", taken_at=datetime(2026, 12, 3))
+        db.commit()
+    replies.append(("咬苹果的宝宝", "宝宝咬了一口苹果，发给大家看看。"))
+    narrow = card_round(context.client, **scope)
+    assert prompts[0]["影像"][0]["画面"] == "孩子咬了一口苹果"
+
+    with context.db() as db:
+        add_media(db, "搭积木", taken_at=datetime(2025, 5, 1))
+        db.commit()
+    replies.append(("这些日子的照片", "把不同时候拍的照片放在一起，给大家翻翻。"))
+    card_round(context.client, **scope, previous_round=narrow["round_token"])
+
+    assert prompts[1]["内容数量"] == {"照片": 2}
+    assert "上一轮文案" not in prompts[1]
+    assert "咬苹果" not in json.dumps(prompts[1], ensure_ascii=False)
 
 
 def test_opt_out_unavailable_provider_and_empty_scope_keep_normal_sharing(context, openai, monkeypatch):
