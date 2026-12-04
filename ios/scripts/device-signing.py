@@ -260,6 +260,9 @@ def build_device(destination, settings, profiles, fingerprint, work):
         # Sign the extensions before the enclosing app seals them.
         for target in ('YearlyShare', 'YearlyAction', 'Yearly'):
             bundle = app if target == 'Yearly' else app / 'PlugIns' / f'{target}.appex'
+            # Xcode's Debug executables load a separate library from this directory.
+            for library in sorted(bundle.glob('*.dylib')):
+                subprocess.run([CODESIGN, '--force', '--sign', fingerprint, '--timestamp=none', str(library)], check=True)
             (bundle / 'embedded.mobileprovision').write_bytes(profiles[target].data)
             path = work / f'{target}.entitlements'
             path.write_bytes(plistlib.dumps(entitlements[target]))
