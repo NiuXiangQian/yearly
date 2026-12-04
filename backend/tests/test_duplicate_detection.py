@@ -5,10 +5,11 @@ from pathlib import Path
 
 import imageio_ffmpeg
 from PIL import Image, ImageDraw
+from sqlalchemy import select
 
 from app.db import now
 from app.duplicates import detect_batch, relation, video_fingerprint, visual_fingerprint
-from app.models import Media, MediaDuplicateIndex
+from app.models import Media, MediaDuplicateIndex, MediaDuplicatePair
 from app.previews import generate_display_one
 from conftest import add_display_preview, file_payload, upload
 
@@ -99,6 +100,51 @@ def test_historical_and_new_copies_can_be_reviewed_ignored_or_kept(context):
     assert client.get(f"/api/media/{new}").status_code == 200
     assert client.post(f"/api/media/{old}/restore").status_code == 200
     assert client.get(route + "?scope=reviewed").json()["items"][0]["status"] == "duplicate"
+
+
+def test_distinct_nearby_capture_times_exclude_burst_frames_from_review(context):
+    image_path = Path(__file__).parents[1] / "app" / "captcha_art" / "forest-bridge.jpg"
+    with Image.open(image_path) as image:
+        first = upload(context, content=jpeg(image, 92, "frame 1"), taken="2025-12-05T08:45:00.100",
+                       original_offset_minutes=480)["media_id"]
+        second = upload(context, content=jpeg(image, 92, "frame 2"), taken="2025-12-05T08:45:00.125",
+                        original_offset_minutes=480)["media_id"]
+    run_detection(context)
+
+    client = context.client
+    route = "/api/curation/duplicates"
+    assert client.get(route).json() == dict(items=[], next_cursor=None, scanned=2, total=2, failed=0)
+    with context.db() as db:
+        pair_id = db.scalars(select(MediaDuplicatePair.id)).one()
+    assert client.post(f"{route}/{pair_id}", json={"status": "duplicate"}).status_code == 404
+    assert client.post(f"{route}/{pair_id}/keep", json={"media_id": first}).status_code == 404
+    assert client.get("/api/media?status=deleted").json()["items"] == []
+
+    # A saved candidate is re-evaluated against corrected times without rescanning previews.
+    for taken, offset, visible in (
+        ("2025-12-05T09:45:00.100", 540, True),
+        ("2025-12-05T09:45:02.100", 540, False),
+        ("2025-12-05T09:45:02.101", 540, True),
+        ("2025-12-05T08:44:59.099", None, False),
+    ):
+        assert client.put(f"/api/media/{second}", json={
+            "corrected_taken_at_local": taken, "corrected_offset_minutes": offset,
+        }).status_code == 200
+        assert [item["id"] for item in client.get(route).json()["items"]] == ([pair_id] if visible else [])
+
+    assert client.put(f"/api/media/{second}", json={"time_unknown": True}).status_code == 200
+    assert client.get(route).json()["items"][0]["id"] == pair_id
+    with context.db() as db:
+        media = db.get(Media, second)
+        media.original_time_source = "file_modified"
+        media.time_confidence = "low"
+        db.commit()
+    assert client.put(f"/api/media/{second}", json={}).status_code == 200
+    assert client.get(route).json()["items"][0]["id"] == pair_id
+    assert client.put(f"/api/media/{second}", json={
+        "corrected_taken_at_local": "2025-12-05T08:45:00.125",
+    }).status_code == 200
+    assert client.get(route).json()["items"] == []
 
 
 def test_corrupt_preview_retries_and_local_changes_are_not_reported(context):

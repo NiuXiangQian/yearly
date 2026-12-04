@@ -12,7 +12,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import and_, case, select, func
+from sqlalchemy import and_, case, func, literal_column, or_, select
 from sqlalchemy.orm import aliased
 
 from .accounts import record_change
@@ -31,15 +31,30 @@ from .storage import get_storage
 
 router = APIRouter(prefix="/api/curation", tags=["影像整理"])
 QUALITY_VERSION = "visual-quality-v1"
+CAPTURE_RUN_SECONDS = 2
 
 
 def duplicate_pair_query():
     left, right = aliased(Media), aliased(Media)
+    both_utc = and_(left.taken_at_utc.is_not(None), right.taken_at_utc.is_not(None))
+    difference_us = func.abs(func.timestampdiff(
+        literal_column("MICROSECOND"),
+        case((both_utc, left.taken_at_utc), else_=left.taken_at_local),
+        case((both_utc, right.taken_at_utc), else_=right.taken_at_local),
+    ))
+    # Keep visual candidates so capture-time edits can change which pairs are reviewable.
+    burst = and_(
+        MediaDuplicatePair.kind != "video",
+        left.taken_at_local.is_not(None), right.taken_at_local.is_not(None),
+        or_(left.time_confidence == "high", left.time_source == "user"),
+        or_(right.time_confidence == "high", right.time_source == "user"),
+        difference_us.between(1, CAPTURE_RUN_SECONDS * 1_000_000),
+    )
     return (
         select(MediaDuplicatePair)
         .join(left, left.id == MediaDuplicatePair.left_media_id)
         .join(right, right.id == MediaDuplicatePair.right_media_id)
-        .where(MediaDuplicatePair.version == DUPLICATE_VERSION, left.status == "active", right.status == "active")
+        .where(MediaDuplicatePair.version == DUPLICATE_VERSION, left.status == "active", right.status == "active", ~burst)
     )
 
 
@@ -158,7 +173,7 @@ def group_media(rows):
                 and previous.media_type != "video" and previous.taken_at_local
                 and current.owner_id == previous.owner_id and current.folder_id == previous.folder_id
                 and (current.device_make, current.device_model) == (previous.device_make, previous.device_model)
-                and 0 <= (current.taken_at_local - previous.taken_at_local).total_seconds() <= 2
+                and 0 <= (current.taken_at_local - previous.taken_at_local).total_seconds() <= CAPTURE_RUN_SECONDS
                 and len(result[-1]["media"]) < 24):
             result[-1]["kind"] = "capture"
             result[-1]["media"].append(current)
