@@ -199,18 +199,27 @@ def generate_card_options(db, share, media, events, previous_round):
         raise HTTPException(422, "这个范围内暂无可用于生成文案的内容。")
     days = {item.day for item in (*samples, *diaries) if item.day is not None}
     collection = len(samples) > MEDIA_SAMPLE_LIMIT or len(diaries) > 1 or len(days) > 1
+    scoped_names = set()
     if collection:
         context, media_ids, event_ids = collection_context(
             db, share.profile_ids, media.with_only_columns(Media.id), media_rows, diary_rows,
         )
+        if share.profile_ids:
+            scoped_names = {person["称呼"] for person in context["关联人物"]}
         guidance = (
             "输入是按当前分享范围统计的整份相册。标题写整份相册或里面的人物，说明也要让家人知道是整组内容。"
             "可以从人物的日常、翻翻相册、发给家人的照片和视频等角度切入。"
-            "已提供多个人物称呼时，至少一条提到这些人各自的记录。每个人分别按关联影像统计，"
-            "不要声称大家同框、一起活动，或每张都有这些人。"
+            "已提供人物称呼时，至少一条用称呼概括这组记录。每个人分别按关联影像统计。"
+            "不要猜同框、性别，或每个人出现在哪种影像里。"
             "反复出现的活动只能作为说明里提到的部分内容。标题省略活动，避免把相册写成某项活动的专辑。"
             "不要猜具体动作、地点、衣着或同一事件。归档日期只用于理解跨度，省略具体日期、先后顺序和相对现在的时间。"
+            "语气像「把照片整理了一下，有空翻翻」。少用「精彩瞬间」「温馨点滴」等套话。"
         )
+        if len(scoped_names) > 1:
+            guidance += (
+                "用户筛选了多个人物。每个标题和每句说明，要么用这些人物的称呼写他们各自的记录，"
+                "要么用不点名的说法概括整组。不要把相册说成只属于其中一人。"
+            )
     else:
         media_ids = [item[0] for item in samples]
         event_ids = [item[0] for item in diaries]
@@ -272,9 +281,15 @@ def generate_card_options(db, share, media, events, previous_round):
         if description in descriptions or (not share.title and title in titles):
             continue
         if collection:
-            if RELATIVE_CAPTURE_TIME.search(title + " " + description):
+            candidate_text = (description,) if share.title else (title, description)
+            if any(RELATIVE_CAPTURE_TIME.search(part) for part in candidate_text):
                 continue
             if not share.title and any(pattern.search(title) for pattern in COLLECTION_ACTIVITIES.values()):
+                continue
+            if len(scoped_names) > 1 and any(
+                0 < sum(name in part for name in scoped_names) < len(scoped_names)
+                for part in candidate_text
+            ):
                 continue
         options.append({"title": share.title or title, "description": description})
         titles.add(title)

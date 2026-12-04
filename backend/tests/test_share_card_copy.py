@@ -289,7 +289,13 @@ def test_whole_timeline_card_reflects_every_filtered_day_and_person(context, ope
         db.add(EventChild(event_id=diary.id, child_id=baby_id))
         db.add(Event(title="无关日记", content="", created_by=1, start_at=datetime(2026, 12, 4)))
         db.commit()
-    replies.append(("果果和爷爷的相册", "把果果和爷爷的照片、小视频和日记放在一起，给家里人翻翻。"))
+    replies.append([
+        ("果果的相册", "把果果和爷爷的照片整理出来了。"),
+        ("家里的相册", "这些都是爷爷的照片。"),
+        ("果果和爷爷的相册", "把果果和爷爷的照片、小视频和日记放在一起，给家里人翻翻。"),
+        ("发给大家看看", "把这一组放一起了，给你们翻翻。"),
+        ("相册里的这些", "选了一组照片和视频，顺手发给大家。"),
+    ])
 
     client = context.client
     share = create_share(client, start_date="2024-01-01", end_date="2026-12-04", profile_ids=[baby_id, grandpa_id])
