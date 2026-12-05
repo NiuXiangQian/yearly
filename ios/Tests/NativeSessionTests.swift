@@ -26,6 +26,7 @@ private final class SessionHTTP: URLProtocol {
     static var nickname = ""
     static var profilesJSON = "[]"
     static var profilesFail = false
+    static var familyProfileID: Int?
     static func bodyData(_ request: URLRequest) -> Data {
         if let body = request.httpBody { return body }
         guard let stream = request.httpBodyStream else { return Data() }
@@ -56,7 +57,7 @@ private final class SessionHTTP: URLProtocol {
             headers["Set-Cookie"] = "yearly_session=test-native-session; Max-Age=2592000; Path=/yearly/; HttpOnly; SameSite=Strict" + (Self.secureCookie ? "; Secure" : "")
         case "/yearly/api/auth/me":
             status = Self.authorized ? 200 : 401
-            body = "{\"id\":1,\"role\":\"\(Self.role)\",\"username\":\"synthetic\",\"nickname\":\"\(Self.nickname)\",\"csrf_token\":\"test-csrf\"}"
+            body = "{\"id\":1,\"role\":\"\(Self.role)\",\"username\":\"synthetic\",\"nickname\":\"\(Self.nickname)\",\"family_profile_id\":\(Self.familyProfileID.map(String.init) ?? "null"),\"csrf_token\":\"test-csrf\"}"
         case "/yearly/api/uploaders": body = Self.uploadersEmpty ? "[]" : "[{\"id\":1,\"username\":\"synthetic\",\"nickname\":\"\(Self.nickname)\"},{\"id\":2,\"username\":\"other\",\"nickname\":\"明月\"}]"
         case "/yearly/api/users":
             if Self.usersFail { status = 503; body = #"{"detail":"Synthetic failure"}"# }
@@ -130,6 +131,14 @@ private final class SessionHTTP: URLProtocol {
             if Self.timelineFails { status = 503; body = "{}"; break }
             let params = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
             let more = params.contains { $0.name == "cursor" }
+            if params.contains(URLQueryItem(name: "contains_me", value: "true")) {
+                let expected = params.first { $0.name == "expected_family_profile_id" }?.value
+                guard let id = Self.familyProfileID, expected == String(id) else {
+                    status = 409; body = #"{"detail":"家人档案已更新"}"#; break
+                }
+                body = "{\"items\":[{\"id\":\(id),\"kind\":\"media\"}],\"total\":1,\"next_cursor\":\"contains-me-next\"}"
+                break
+            }
             if more && Self.olderTimelineFails { status = 503; break }
             if params.contains(URLQueryItem(name: "anchor_day", value: "2020-01-03")) {
                 if params.contains(URLQueryItem(name: "before", value: "true")) {
@@ -162,8 +171,11 @@ private final class SessionHTTP: URLProtocol {
         default: break
         }
         if request.url?.path == "/yearly/api/users/1", request.httpMethod == "PUT",
-           let payload = try? JSONSerialization.jsonObject(with: Self.bodyData(request)) as? [String: Any],
-           let nickname = payload["nickname"] as? String { Self.nickname = nickname }
+           let payload = try? JSONSerialization.jsonObject(with: Self.bodyData(request)) as? [String: Any] {
+            if let nickname = payload["nickname"] as? String { Self.nickname = nickname }
+            if let profile = payload["family_profile_id"] { Self.familyProfileID = profile as? Int }
+            body = "{\"ok\":true,\"family_profile_id\":\(Self.familyProfileID.map(String.init) ?? "null")}"
+        }
         if request.httpMethod != "GET", let failure = Self.writeFailure { status = 422; body = failure }
         if request.url!.path == "/yearly/api/timeline", status == 200,
            request.url!.query?.contains("include_dates=true") == true {
@@ -712,7 +724,7 @@ private final class SessionHTTP: URLProtocol {
         precondition(SessionHTTP.requests.last?.timeoutInterval == 180, "face video analysis can outlast the normal metadata timeout")
         let accounts = NativeAccountsStore(session: session)
         let beforeAccounts = SessionHTTP.requests.count
-        do { try await accounts.save(existing: nil, username: "new", password: "synthetic-password", role: "admin", active: true); fatalError("member created account") }
+        do { try await accounts.save(existing: nil, username: "new", password: "synthetic-password", role: "admin", active: true, familyProfileID: nil); fatalError("member created account") }
         catch { precondition(SessionHTTP.requests.count == beforeAccounts) }
         SessionHTTP.role = "admin"
         await session.restore()
@@ -721,21 +733,33 @@ private final class SessionHTTP: URLProtocol {
         precondition(accounts.users.count == 2)
         let displayUser = try JSONDecoder().decode(NativeManagedUser.self, from: Data(#"{"id":4,"username":"family-login","nickname":"小禾爸爸","role":"member","active":true}"#.utf8))
         precondition(displayUser.displayName == "小禾爸爸" && accounts.users[0].displayName == "synthetic")
-        try await accounts.save(existing: accounts.users[0], username: "synthetic", nickname: "  青禾  ", password: "", role: "admin", active: true)
+        try await accounts.save(existing: accounts.users[0], username: "synthetic", nickname: "  青禾  ", password: "", role: "admin", active: true, familyProfileID: 21)
         precondition(session.account?.id == 1 && session.account?.displayName == "青禾" && !store.values.isEmpty, "nickname updates the current session without signing out")
+        precondition(timeline.familyProfileID == 21 && session.account?.family_profile_id == 21)
+        timeline.setContainsMe(true)
+        await timeline.load()
+        precondition(timeline.items.map(\.id) == [21])
+        SessionHTTP.familyProfileID = 22
+        await timeline.load(more: true)
+        precondition(timeline.items.isEmpty && timeline.familyProfileID == 22 && timeline.containsMe,
+                     "a reassigned profile clears the old result window before showing the new profile")
+        await timeline.load()
+        precondition(timeline.items.map(\.id) == [22])
+        timeline.resetFilters()
+        precondition(!timeline.containsMe && !timeline.hasFilters)
         await timeline.loadUploaders()
         precondition(timeline.uploaders[0].displayName == "青禾" && timeline.uploaders[1].displayName == "明月", "nickname write invalidates cached uploader names")
-        try await accounts.save(existing: accounts.users[0], username: "synthetic", nickname: "", password: "", role: "admin", active: true)
+        try await accounts.save(existing: accounts.users[0], username: "synthetic", nickname: "", password: "", role: "admin", active: true, familyProfileID: nil)
         precondition(session.account?.displayName == "synthetic", "clearing nickname falls back to the login username")
         let cleared = SessionHTTP.requests.last { $0.url?.path == "/yearly/api/users/1" }!
         let clearedBody = try JSONSerialization.jsonObject(with: SessionHTTP.bodyData(cleared)) as? [String: Any]
         precondition(clearedBody?["nickname"] as? String == "")
         let other = accounts.users[1]
-        try await accounts.save(existing: other, username: "renamed", password: "", role: "member", active: true)
+        try await accounts.save(existing: other, username: "renamed", password: "", role: "member", active: true, familyProfileID: nil)
         let accountEdit = SessionHTTP.requests.last { $0.url?.path == "/yearly/api/users/2" }!
         let accountEditBody = try JSONSerialization.jsonObject(with: SessionHTTP.bodyData(accountEdit)) as! [String: Any]
         precondition(accountEditBody["password"] is NSNull && accountEditBody["active"] as? Bool == true)
-        try await accounts.save(existing: nil, username: "new", password: "synthetic-password", role: "member", active: true)
+        try await accounts.save(existing: nil, username: "new", password: "synthetic-password", role: "member", active: true, familyProfileID: nil)
         precondition(SessionHTTP.requests.contains { $0.url?.path == "/yearly/api/users" && $0.httpMethod == "POST" })
         SessionHTTP.usersFail = true
         await accounts.load()
@@ -752,7 +776,7 @@ private final class SessionHTTP: URLProtocol {
         precondition(session.account == nil && store.values.isEmpty, "changing password removes local and persisted session")
         try await session.login(username: "synthetic", password: "synthetic-new-password", captcha: captcha, position: 580)
         let selfAccount = accounts.users[0]
-        try await accounts.save(existing: selfAccount, username: "renamed-admin", password: "", role: "admin", active: true)
+        try await accounts.save(existing: selfAccount, username: "renamed-admin", password: "", role: "admin", active: true, familyProfileID: nil)
         precondition(session.account == nil && store.values.isEmpty, "editing current credentials requires login")
         SessionHTTP.role = "member"
         try await session.login(username: "synthetic", password: "synthetic-new-password", captcha: captcha, position: 580)

@@ -306,6 +306,8 @@ enum NativeMediaRestriction: String, CaseIterable {
     @Published private(set) var uploadersError = ""
     @Published private(set) var uploadersLoading = false
     @Published var selected: Set<Int> = []
+    @Published private(set) var containsMe = false
+    @Published private(set) var familyProfileID: Int?
     @Published var mediaType = ""
     @Published var restriction: NativeMediaRestriction?
     @Published var ascending = false
@@ -352,10 +354,10 @@ enum NativeMediaRestriction: String, CaseIterable {
     }
     private var filterKey: String {
         if showingUploads { return "uploads|\(uploadedMediaIDs)" }
-        return "\(uploaderID ?? 0)|\(selected.sorted())|\(mediaType)|\(restriction?.rawValue ?? "")|\(ascending)|\(byUpload)|\(anchorMediaID ?? 0)|\(useDateRange)|\(NativeDay.string(startDate))|\(NativeDay.string(endDate))|\(batchName)"
+        return "\(uploaderID ?? 0)|\(selected.sorted())|\(containsMe)|\(containsMe ? familyProfileID ?? 0 : 0)|\(mediaType)|\(restriction?.rawValue ?? "")|\(ascending)|\(byUpload)|\(anchorMediaID ?? 0)|\(useDateRange)|\(NativeDay.string(startDate))|\(NativeDay.string(endDate))|\(batchName)"
     }
     var queryKey: String { filterKey + "|" + (anchorDay ?? "") }
-    var hasFilters: Bool { uploaderID != nil || !batchName.isEmpty || !selected.isEmpty || !mediaType.isEmpty || restriction != nil || useDateRange }
+    var hasFilters: Bool { containsMe || uploaderID != nil || !batchName.isEmpty || !selected.isEmpty || !mediaType.isEmpty || restriction != nil || useDateRange }
     func resetFilters() {
         uploaderID = nil
         batchName = ""
@@ -363,6 +365,15 @@ enum NativeMediaRestriction: String, CaseIterable {
         mediaType = ""
         restriction = nil
         useDateRange = false
+        setContainsMe(false)
+    }
+
+    func setContainsMe(_ enabled: Bool) {
+        guard enabled != containsMe else { return }
+        containsMe = enabled
+        dateAnchor = nil
+        resetResults()
+        loading = true
     }
 
     @Published var loading = false
@@ -376,9 +387,19 @@ enum NativeMediaRestriction: String, CaseIterable {
     private var loadedQuery = ""
     private var loadedCacheRevision = -1
     private var mediaVisitSubscription: AnyCancellable?
+    private var accountSubscription: AnyCancellable?
     let session: NativeSession
     init(session: NativeSession) {
         self.session = session
+        accountSubscription = session.$account.map { $0?.family_profile_id }.removeDuplicates().sink { [weak self] id in
+            guard let self else { return }
+            familyProfileID = id
+            if containsMe {
+                dateAnchor = nil
+                resetResults()
+                loading = true
+            }
+        }
         mediaVisitSubscription = session.mediaVisited.sink { [weak self] visit in
             guard let self, visit.count > (recordedMediaVisits[visit.id] ?? 0) else { return }
             recordedMediaVisits[visit.id] = visit.count
@@ -431,7 +452,7 @@ enum NativeMediaRestriction: String, CaseIterable {
     }
     func showDay(_ day: String) {
         guard let date = NativeDay.date(day) else { return }
-        resetFilters()
+        if !containsMe { resetFilters() }
         byUpload = false
         startDate = date; endDate = date; useDateRange = true
         focusOnUploads([])
@@ -494,6 +515,10 @@ enum NativeMediaRestriction: String, CaseIterable {
         if let uploaderID { params.append(URLQueryItem(name: "owner_id", value: String(uploaderID))) }
         if !batchName.isEmpty { params.append(URLQueryItem(name: "batch_name", value: batchName)) }
         if let restriction { params.append(URLQueryItem(name: "restriction", value: restriction.rawValue)) }
+        if containsMe, let familyProfileID {
+            params.append(URLQueryItem(name: "contains_me", value: "true"))
+            params.append(URLQueryItem(name: "expected_family_profile_id", value: String(familyProfileID)))
+        }
         params += selected.sorted().map { URLQueryItem(name: "child_id", value: String($0)) }
         return params
     }
@@ -509,7 +534,7 @@ enum NativeMediaRestriction: String, CaseIterable {
     }
 
     func uploadDayTotal(_ day: String) async throws -> Int? {
-        guard usesUploadOrder, let date = NativeDay.date(day) else { return nil }
+        guard usesUploadOrder, !containsMe || familyProfileID != nil, let date = NativeDay.date(day) else { return nil }
         let request = queryKey
         let params = timelineFilters + uploadRange(date, date) + [URLQueryItem(name: "page_size", value: "1")]
         let result: NativeTimelinePage = try await session.get(nativeQueryPath("/timeline", params))
@@ -520,6 +545,11 @@ enum NativeMediaRestriction: String, CaseIterable {
                           onPrepend: (() -> Void)? = nil) async {
         if direction != .first && (loading || loadedQuery != queryKey) { return }
         if direction == .older && cursor == nil { return }
+        if !showingUploads && containsMe && familyProfileID == nil {
+            loading = false
+            error = "请联系管理员关联你的家人档案。"
+            return
+        }
         if !showingUploads && useDateRange && NativeDay.string(startDate) > NativeDay.string(endDate) {
             error = "结束日期不能早于开始日期。"; return
         }
@@ -612,7 +642,16 @@ enum NativeMediaRestriction: String, CaseIterable {
                 }
                 total = page.total
             }
-        } catch { if ticket == generation && !Task.isCancelled { self.error = friendly(error) } }
+        } catch {
+            guard ticket == generation, !Task.isCancelled else { return }
+            if containsMe && (error as? NativeAPIError)?.status == 409 {
+                resetResults()
+                self.error = friendly(error)
+                try? await session.refreshAccount()
+            } else {
+                self.error = friendly(error)
+            }
+        }
     }
 
     private func fetchPages(_ params: [URLQueryItem], count: Int, refresh: Bool, includeDates: Bool = false,

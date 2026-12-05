@@ -357,6 +357,7 @@ struct NativeAppShell: View {
                                         }
                                         Spacer(minLength: 0)
                                     }.padding(.vertical, 10)
+                                    LabeledContent("关联家人档案", value: accountFamilyProfileLabel)
                                 }
                                 Section("管理与记录") {
                                     NavigationLink { NativeBatchesView(timeline: timeline) } label: {
@@ -411,6 +412,11 @@ struct NativeAppShell: View {
                                 }
                         }.tabItem { Label("账号", systemImage: "person.crop.circle") }.tag(3)
                             .toolbar(.hidden, for: .tabBar)
+                            .task(id: tab == 3) {
+                                guard tab == 3 else { return }
+                                try? await session.refreshAccount()
+                                await timeline.loadProfiles(refresh: true)
+                            }
                         if session.isAdmin {
                             NavigationStack {
                                 NativeOrganizationHomeView(session: session, onUpdated: { Task { await timeline.load(refresh: true) } })
@@ -435,6 +441,11 @@ struct NativeAppShell: View {
             showingShares = false
             timeline.resetForAccountChange(); tab = 0
         }
+    }
+
+    private var accountFamilyProfileLabel: String {
+        guard let profileID = session.account?.family_profile_id else { return "未关联" }
+        return timeline.profiles.first { $0.id == profileID }?.displayName ?? "已关联"
     }
 }
 

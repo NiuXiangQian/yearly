@@ -4,16 +4,19 @@ struct NativeTimelineFilterSelection: Equatable {
     var uploaderID: Int?
     var batchName: String
     var selected: Set<Int>
+    var containsMe: Bool
     var mediaType: String
     var restriction: NativeMediaRestriction?
     var useDateRange: Bool
     var start: Date
     var end: Date
 
-    @MainActor init(store: NativeTimelineStore, restriction: NativeMediaRestriction? = nil, batchName: String = "") {
+    @MainActor init(store: NativeTimelineStore, restriction: NativeMediaRestriction? = nil,
+                    batchName: String = "", containsMe: Bool = false) {
         uploaderID = store.uploaderID
         self.batchName = batchName
         selected = store.selected
+        self.containsMe = containsMe
         mediaType = store.mediaType
         self.restriction = restriction
         useDateRange = store.useDateRange
@@ -25,6 +28,7 @@ struct NativeTimelineFilterSelection: Equatable {
         uploaderID = nil
         batchName = ""
         selected = []
+        containsMe = false
         mediaType = ""
         restriction = nil
         useDateRange = false
@@ -39,17 +43,19 @@ struct NativeTimelineFilters: View {
     private let dateTitle: String
     private let showsRestriction: Bool
     private let showsBatch: Bool
+    private let showsContainsMe: Bool
     private let onApply: (NativeTimelineFilterSelection) -> Void
     @State private var uploaderSearch = ""
     @FocusState private var uploaderSearchFocused: Bool
     private var uploaderTerm: String { uploaderSearch.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var historyKey: NativeInputHistory.Key { .account(.uploaderSearch, scope: store.session.cacheScope) }
 
-    init(store: NativeTimelineStore, showsBatch: Bool = false) {
+    init(store: NativeTimelineStore, showsBatch: Bool = false, showsContainsMe: Bool = false) {
         let selection = NativeTimelineFilterSelection(store: store, restriction: store.restriction,
-                                                      batchName: showsBatch ? store.batchName : "")
+                                                      batchName: showsBatch ? store.batchName : "",
+                                                      containsMe: showsContainsMe && store.containsMe)
         self.init(store: store, filters: selection, dateTitle: store.usesUploadOrder ? "上传日期" : "归档日期",
-                  showsRestriction: true, showsBatch: showsBatch) { filters in
+                  showsRestriction: true, showsBatch: showsBatch, showsContainsMe: showsContainsMe) { filters in
             store.uploaderID = filters.uploaderID
             if showsBatch { store.batchName = filters.batchName }
             store.selected = filters.selected
@@ -58,15 +64,18 @@ struct NativeTimelineFilters: View {
             store.useDateRange = filters.useDateRange
             store.startDate = filters.start
             store.endDate = filters.end
+            if showsContainsMe { store.setContainsMe(filters.containsMe) }
         }
     }
 
     init(store: NativeTimelineStore, filters: NativeTimelineFilterSelection, dateTitle: String, showsRestriction: Bool = false,
-         showsBatch: Bool = false, onApply: @escaping (NativeTimelineFilterSelection) -> Void) {
+         showsBatch: Bool = false, showsContainsMe: Bool = false,
+         onApply: @escaping (NativeTimelineFilterSelection) -> Void) {
         self.store = store
         self.dateTitle = dateTitle
         self.showsRestriction = showsRestriction
         self.showsBatch = showsBatch
+        self.showsContainsMe = showsContainsMe
         self.onApply = onApply
         _filters = State(initialValue: filters)
     }
@@ -149,6 +158,9 @@ struct NativeTimelineFilters: View {
                     }
                 }
                 Section("人物与宠物") {
+                    if showsContainsMe && (store.familyProfileID != nil || filters.containsMe) {
+                        Toggle("包含我的", isOn: $filters.containsMe)
+                    }
                     if store.profiles.isEmpty {
                         if store.profilesLoading { ProgressView("正在读取档案…") }
                         else if store.profilesError.isEmpty { Text("暂无档案").foregroundStyle(NativeTheme.secondaryText) }

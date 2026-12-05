@@ -2,7 +2,7 @@
 
 from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy import event, inspect
+from sqlalchemy import event, inspect, select
 from sqlalchemy.orm import Session, object_session
 
 from .db import now
@@ -36,6 +36,28 @@ def require_editable(user, row):
     if not can_edit(user, row):
         raise HTTPException(403, "此内容已锁定，只能修改自己添加的内容")
     return row
+
+
+def lock_family_profile(db, profile_id):
+    return db.get(Child, profile_id, with_for_update=True, populate_existing=True)
+
+
+def family_profile_account(db, profile_id):
+    return db.scalar(
+        select(User).where(User.family_profile_id == profile_id).with_for_update()
+        .execution_options(populate_existing=True)
+    )
+
+
+def validate_account_profile(db, profile_id, user_id=None):
+    if profile_id is None:
+        return
+    profile = lock_family_profile(db, profile_id)
+    if profile is None or profile.status == "deleted" or profile.profile_type == "pet":
+        raise HTTPException(422, "请选择有效的人物档案")
+    linked = family_profile_account(db, profile_id)
+    if linked is not None and linked.id != user_id:
+        raise HTTPException(409, "该家人档案已关联其他账号")
 
 
 def modification_data(row):

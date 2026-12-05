@@ -35,12 +35,13 @@ func nativeResponseDetail(_ data: Data) -> String? {
     return String(messages.joined(separator: "\n").prefix(300))
 }
 
-struct UploadAccount: Decodable {
+struct UploadAccount: Decodable, Equatable {
     let id: Int
     let role: String
     let csrf_token: String
     var username: String? = nil
     var nickname: String? = nil
+    var family_profile_id: Int? = nil
     var displayName: String { if let nickname, !nickname.isEmpty { return nickname }; return username ?? "家庭成员" }
     var roleLabel: String { role == "admin" ? "管理员" : role == "member" ? "普通账户" : "只读访客" }
     func canEdit(ownerID: Int?, allowed: Bool?) -> Bool {

@@ -1,6 +1,6 @@
-from datetime import date
+from datetime import date, datetime
 
-from app.models import AuditLog, Media, TimelineFolder, User, UserSession
+from app.models import AuditLog, Child, Event, EventChild, Media, MediaChild, TimelineFolder, User, UserSession
 from conftest import child, file_payload, upload
 from sqlalchemy import select
 
@@ -8,6 +8,81 @@ from sqlalchemy import select
 def act(context, role):
     context.client.cookies.set("yearly_session", role)
     context.client.headers["X-CSRF-Token"] = "csrf-" + role
+
+
+def test_admin_links_one_person_per_account_without_invalidating_session(context):
+    client = context.client
+    first = client.post("/api/children", json={"name": "爸爸", "profile_type": "person"}).json()["id"]
+    second = client.post("/api/children", json={
+        "name": "宝宝", "birthday": "2022-05-01", "status": "archived",
+    }).json()["id"]
+    pet = client.post("/api/children", json={"name": "狗狗", "profile_type": "pet"}).json()["id"]
+    member = {"username": "member", "role": "member", "active": True}
+    assert client.put("/api/users/2", json={**member, "family_profile_id": pet}).status_code == 422
+    assert client.put("/api/users/2", json={**member, "family_profile_id": first}).status_code == 200
+    account = {"username": "second-account", "password": "a-strong-password", "family_profile_id": first}
+    assert client.post("/api/users", json=account).status_code == 409
+    created = client.post("/api/users", json={**account, "family_profile_id": second})
+    assert created.status_code == 200, created.text
+    assert client.put("/api/children/" + str(first), json={"name": "爸爸", "profile_type": "pet"}).status_code == 409
+
+    # A regular nickname edit and profile reassignment leave the existing session usable.
+    edit = client.put("/api/users/2", json={**member, "nickname": "爸爸"})
+    assert edit.json()["family_profile_id"] == first
+    act(context, "member")
+    assert client.get("/api/auth/me").json()["family_profile_id"] == first
+    assert client.put("/api/users/2", json={**member, "family_profile_id": None}).status_code == 403
+
+    act(context, "admin")
+    assert client.delete(f"/api/children/{first}", params={"confirm_name": "爸爸"}).status_code == 200
+    assert next(user for user in client.get("/api/users").json() if user["id"] == 2)["family_profile_id"] is None
+    assert client.put("/api/users/2", json={**member, "family_profile_id": first}).status_code == 422
+    assert client.put(f"/api/users/{created.json()['id']}", json={
+        "username": account["username"], "role": "member", "active": True, "family_profile_id": None,
+    }).status_code == 200
+    assert client.put("/api/users/2", json={**member, "family_profile_id": second}).status_code == 200
+    act(context, "member")
+    assert client.get("/api/auth/me").json()["family_profile_id"] == second
+
+
+def test_contains_me_uses_saved_person_links_and_visible_timeline_for_all_pages(context):
+    client = context.client
+    with context.db() as db:
+        me, other = Child(name="我", profile_type="person"), Child(name="家人", profile_type="person")
+        db.add_all([me, other])
+        db.flush()
+        db.get(User, 2).family_profile_id = me.id
+        day = datetime(2024, 5, 2, 10)
+        photo = Media(owner_id=1, media_type="photo", status="active", taken_at_local=day)
+        unrelated = Media(owner_id=2, media_type="photo", status="active", taken_at_local=day)
+        private = Media(owner_id=1, media_type="photo", status="active", share_allowed=False,
+                        taken_at_local=datetime(2024, 5, 3, 10))
+        diary = Event(title="合照小记", start_at=datetime(2024, 5, 1, 10), created_by=1, status="active")
+        db.add_all([photo, unrelated, private, diary])
+        db.flush()
+        db.add_all([MediaChild(media_id=photo.id, child_id=me.id), MediaChild(media_id=photo.id, child_id=other.id),
+                    MediaChild(media_id=unrelated.id, child_id=other.id), MediaChild(media_id=private.id, child_id=me.id),
+                    EventChild(event_id=diary.id, child_id=me.id)])
+        db.commit()
+        own_id, other_id, photo_id, diary_id = me.id, other.id, photo.id, diary.id
+
+    act(context, "member")
+    params = {"contains_me": "true", "include_dates": "true", "page_size": 1, "media_positions": "true"}
+    response = client.get("/api/timeline", params=params)
+    assert response.status_code == 200, response.text
+    first = response.json()
+    assert first["total"] == 2
+    assert first["dates"] == ["2024-05-01", "2024-05-02"]
+    assert [(item["kind"], item["id"]) for item in first["items"]] == [("media", photo_id)]
+    assert first["items"][0]["media_position"]["total"] == 1
+    second = client.get("/api/timeline", params={**params, "cursor": first["next_cursor"]}).json()
+    assert [(item["kind"], item["id"]) for item in second["items"]] == [("event", diary_id)]
+    together = client.get("/api/timeline", params=[*params.items(), ("child_id", own_id), ("child_id", other_id)]).json()
+    assert together["total"] == 1 and together["items"][0]["id"] == photo_id
+    assert client.get("/api/timeline", params={**params, "owner_id": 2}).json()["total"] == 0
+    assert client.get("/api/timeline", params={**params, "expected_family_profile_id": other_id}).status_code == 409
+    act(context, "viewer")
+    assert client.get("/api/timeline", params=params).status_code == 409
 
 
 def test_member_locks_foreign_content_and_batch_rolls_back(context):

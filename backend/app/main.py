@@ -81,7 +81,7 @@ from .age import milestones
 from .media_map import router as media_map_router
 from .media_batches import router as media_batches_router
 from .visibility import MediaRestriction, media_visibility_option, visible_media_query, visible_query, visible_row
-from .accounts import require_editable
+from .accounts import family_profile_account, lock_family_profile, require_editable, validate_account_profile
 from .storage import get_storage, preview_resource
 from .media_transfer import (
     CACHED_PREVIEW_PATH, ORIGINAL_FILE_PATH, original_response, transfer_url, verify_transfer,
@@ -256,6 +256,7 @@ def login(payload: LoginIn, request: Request, response: Response, db=Depends(get
         "username": user.username,
         "nickname": user.nickname,
         "role": user.role,
+        "family_profile_id": user.family_profile_id,
         "csrf_token": csrf,
         "environment": settings().app_env,
     }
@@ -268,6 +269,7 @@ def me(request: Request, user=Depends(current_user)):
         "username": user.username,
         "nickname": user.nickname,
         "role": user.role,
+        "family_profile_id": user.family_profile_id,
         "csrf_token": request.state.session.csrf_token,
         "environment": settings().app_env,
     }
@@ -328,6 +330,7 @@ def users(db=Depends(get_db), user=Depends(admin)):
             "nickname": u.nickname,
             "role": u.role,
             "active": u.active,
+            "family_profile_id": u.family_profile_id,
             "created_at": u.created_at,
             "updated_at": u.updated_at,
             "updated_by": u.updated_by,
@@ -338,11 +341,13 @@ def users(db=Depends(get_db), user=Depends(admin)):
 
 @app.post("/api/users")
 def create_user(data: UserIn, db=Depends(get_db), user=Depends(admin)):
+    validate_account_profile(db, data.family_profile_id)
     row = User(
         username=data.username,
         nickname=data.nickname,
         password_hash=passwords.hash(data.password),
         role=data.role,
+        family_profile_id=data.family_profile_id,
     )
     db.add(row)
     db.commit()
@@ -351,7 +356,12 @@ def create_user(data: UserIn, db=Depends(get_db), user=Depends(admin)):
 
 @app.put("/api/users/{uid}")
 def update_user(uid: int, data: UserEdit, db=Depends(get_db), user=Depends(admin)):
-    row = require_row(db, User, uid)
+    change_profile = "family_profile_id" in data.model_fields_set
+    if change_profile:
+        validate_account_profile(db, data.family_profile_id, uid)
+    row = db.get(User, uid, with_for_update=True, populate_existing=True)
+    if row is None:
+        raise HTTPException(404, "记录不存在")
     if uid == user.id and (not data.active or data.role != "admin"):
         raise HTTPException(422, "当前管理员不能停用自己或降低自己的权限")
     credentials_changed = (
@@ -371,12 +381,15 @@ def update_user(uid: int, data: UserEdit, db=Depends(get_db), user=Depends(admin
     row.nickname = data.nickname
     row.role = data.role
     row.active = data.active
+    if change_profile:
+        row.family_profile_id = data.family_profile_id
     if data.password is not None:
         row.password_hash = passwords.hash(data.password)
     if credentials_changed:
         db.execute(delete(UserSession).where(UserSession.user_id == uid))
     db.commit()
-    return {"ok": True, "reauthenticate": credentials_changed and uid == user.id}
+    return {"ok": True, "reauthenticate": credentials_changed and uid == user.id,
+            "family_profile_id": row.family_profile_id}
 
 
 @app.get("/api/audit-logs")
@@ -500,9 +513,12 @@ def create_child(data: ChildIn, db=Depends(get_db), user=Depends(editor)):
 
 @app.put("/api/children/{cid}")
 def update_child(cid: int, data: ChildIn, db=Depends(get_db), user=Depends(editor)):
-    child = require_editable(user, require_row(db, Child, cid))
-    if child.status == "deleted":
+    child = lock_family_profile(db, cid)
+    if child is None or child.status == "deleted":
         raise HTTPException(404, "档案已删除")
+    require_editable(user, child)
+    if data.profile_type == "pet" and child.profile_type != "pet" and family_profile_account(db, cid) is not None:
+        raise HTTPException(409, "请先解除此人物档案关联的账号")
     if data.avatar_media_id and data.avatar_media_id != child.avatar_media_id:
         require_avatar_image(db, data.avatar_media_id, user)
     if (data.profile_type == "pet") != (child.profile_type == "pet"):
@@ -517,9 +533,14 @@ def update_child(cid: int, data: ChildIn, db=Depends(get_db), user=Depends(edito
 
 @app.delete("/api/children/{cid}")
 def delete_child(cid: int, confirm_name: str, db=Depends(get_db), user=Depends(admin)):
-    child = require_row(db, Child, cid)
+    child = lock_family_profile(db, cid)
+    if child is None:
+        raise HTTPException(404, "记录不存在")
     if confirm_name != child.name:
         raise HTTPException(422, "请输入名字确认删除")
+    linked = family_profile_account(db, cid)
+    if linked is not None:
+        linked.family_profile_id = None
     child.status = "deleted"
     db.execute(update(MediaFace).where(MediaFace.child_id == cid).values(child_id=None, confirmed_by=None, auto_match_score=None, auto_reference_face_id=None))
     detach_pet_profile(db, cid)
@@ -1135,6 +1156,8 @@ def timeline(
     owner_id: int | None = Query(default=None, ge=1),
     child_id: list[int] = Query(default=[]),
     match: Literal["any", "all"] = "any",
+    contains_me: bool = False,
+    expected_family_profile_id: int | None = Query(default=None, ge=1),
     start: datetime | None = None,
     end: datetime | None = None,
     q: str = Query(default="", max_length=200),
@@ -1159,10 +1182,18 @@ def timeline(
 ):
     from sqlalchemy import literal, union_all
 
+    own_profile = user.family_profile_id if contains_me else None
+    if contains_me:
+        if own_profile is None:
+            raise HTTPException(409, "请联系管理员关联你的家人档案")
+        if expected_family_profile_id is not None and expected_family_profile_id != own_profile:
+            raise HTTPException(409, "关联的家人档案已更新，请重新加载时间线")
+        child_id = [cid for cid in child_id if cid != own_profile]
+
     upload_order = date_basis == "upload"
     # Batch and permission filters list individual media, including matches inside folders.
     media_only = batch_name is not None or restriction is not None
-    group_folders = group_folders and not media_only
+    group_folders = group_folders and not media_only and not contains_me
     if anchor_media_id is not None and (date_basis != "timeline" or group_folders):
         raise HTTPException(422, "只能在归档时间线定位影像")
     if anchor_day is not None and anchor_media_id is not None:
@@ -1212,6 +1243,9 @@ def timeline(
         child_id,
         match,
     )
+    if own_profile is not None:
+        media_query = filter_children(media_query, MediaChild, Media, [own_profile], "all")
+        event_query = filter_children(event_query, EventChild, Event, [own_profile], "all")
     media_query = visible_media_query(media_query, user, restriction)
     event_query = visible_query(event_query, Event, user)
     if batch_name is not None:
@@ -1399,6 +1433,7 @@ def timeline(
     event_map = {
         e.id: e for e in db.scalars(select(Event).where(Event.id.in_(event_ids)))
     }
+    event_child_ids = [*child_id, own_profile] if own_profile is not None and child_id else child_id
     items = []
     for row in rows:
         if row["kind"] == "media":
@@ -1423,7 +1458,7 @@ def timeline(
             event = event_map[row["id"]]
             items.append(
                 {
-                    **event_data(event, child_id),
+                    **event_data(event, event_child_ids),
                     "kind": "event",
                     "taken_at_local": event.start_at,
                     "timeline_day": event.start_at.date() if event.start_at else None,

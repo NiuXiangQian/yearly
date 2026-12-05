@@ -31,6 +31,9 @@ struct NativeAccountsView: View {
                                 if user.displayName != user.username { Text(user.username).font(.caption).foregroundStyle(.secondary) }
                                 Text(user.roleLabel + " · " + (user.active ? "启用" : "已停用") + (user.id == store.session.account?.id ? " · 当前账户" : ""))
                                     .font(.caption).foregroundStyle(.secondary)
+                                    if let profile = store.profiles.first(where: { $0.id == user.family_profile_id }) {
+                                        Text("关联家人 · \(profile.displayName)").font(.caption).foregroundStyle(.secondary)
+                                    }
                             }
                             Spacer()
                             Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
@@ -59,10 +62,16 @@ struct NativeAccountsView: View {
                 }
             }
         }
-        .task { await store.load() }
-        .refreshable { await store.load() }
+        .task { await reload() }
+        .refreshable { await reload() }
         .sheet(item: $editing) { user in NativeAccountEditor(store: store, existing: user).tint(NativeTheme.accent) }
         .sheet(isPresented: $creating) { NativeAccountEditor(store: store, existing: nil).tint(NativeTheme.accent) }
+    }
+
+    private func reload() async {
+        async let users: Void = store.load()
+        async let profiles: Void = store.loadProfiles()
+        _ = await (users, profiles)
     }
 }
 
@@ -75,6 +84,7 @@ private struct NativeAccountEditor: View {
     @State private var password = ""
     @State private var role: String
     @State private var active: Bool
+    @State private var familyProfileID: Int?
     @State private var busy = false
     @State private var error = ""
 
@@ -84,12 +94,35 @@ private struct NativeAccountEditor: View {
         _nickname = State(initialValue: existing?.nickname ?? "")
         _role = State(initialValue: existing?.role ?? "member")
         _active = State(initialValue: existing?.active ?? true)
+        _familyProfileID = State(initialValue: existing?.family_profile_id)
     }
     private var currentAccount: Bool { existing?.id == store.session.account?.id }
     private var valid: Bool {
         NativeAccountValidation.username(username) == nil &&
         nickname.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.count <= 80 &&
         NativeAccountValidation.password(password, optional: existing != nil) == nil
+    }
+    private var availableProfiles: [UploadProfile] {
+        let linked = Set(store.users.filter { $0.id != existing?.id }.compactMap(\.family_profile_id))
+        return store.profiles.filter { !linked.contains($0.id) }
+    }
+    private var familyProfilePicker: some View {
+        NavigationLink {
+            NativeProfilePicker(
+                title: "关联家人档案", session: store.session, profiles: availableProfiles,
+                selection: Binding(get: { familyProfileID.map { [$0] } ?? [] }, set: { familyProfileID = $0.first }),
+                shortcuts: [.init(title: "不关联", symbol: "person.crop.circle.badge.minus",
+                                  selected: { familyProfileID == nil }, action: { familyProfileID = nil })],
+                singleSelection: true, showsDone: false,
+                hint: "每个家人档案可以关联一个账号。", loading: store.profilesLoading,
+                error: store.profilesError, retry: { Task { await store.loadProfiles() } }
+            )
+        } label: {
+            NativeSettingsLabel(title: "关联家人档案", symbol: "person.2",
+                                detail: store.profiles.first { $0.id == familyProfileID }?.displayName
+                                    ?? (familyProfileID == nil ? "未关联" : "已关联"))
+        }
+        .accessibilityIdentifier("account-family-profile")
     }
     var body: some View {
         NavigationStack {
@@ -123,6 +156,11 @@ private struct NativeAccountEditor: View {
                     if existing != nil { Toggle("启用账户", isOn: $active).disabled(currentAccount) }
                 }
                 Section {
+                    familyProfilePicker
+                } footer: {
+                    Text("关联后，这个账号可以在时间线一键查看包含自己的回忆。")
+                }
+                Section {
                     Text("修改用户名、角色或密码，以及停用账户后，该账户需要重新登录。角色变更会撤销已有分享。当前管理员保留自身管理权限。")
                         .font(.footnote).foregroundStyle(.secondary)
                     if let existing {
@@ -145,7 +183,8 @@ private struct NativeAccountEditor: View {
                         busy = true; error = ""
                         Task {
                             do {
-                                try await store.save(existing: existing, username: username, nickname: nickname, password: password, role: role, active: active)
+                                try await store.save(existing: existing, username: username, nickname: nickname,
+                                                     password: password, role: role, active: active, familyProfileID: familyProfileID)
                                 password = ""
                                 dismiss()
                             } catch { self.error = friendly(error) }

@@ -33,12 +33,16 @@ class Timestamp:
 
 class User(Base, Timestamp, ModifiedBy):
     __tablename__ = "sys_user"
+    __table_args__ = (UniqueConstraint("family_profile_id", name="uq_user_family_profile"),)
     id: Mapped[int] = mapped_column(ID, primary_key=True)
     username: Mapped[str] = mapped_column(String(80), unique=True)
     nickname: Mapped[str] = mapped_column(String(80), default="", server_default="")
     password_hash: Mapped[str] = mapped_column(String(255))
     role: Mapped[str] = mapped_column(String(16), default="member")
     active: Mapped[bool] = mapped_column(Boolean, default=True)
+    family_profile_id: Mapped[int | None] = mapped_column(
+        ForeignKey("child.id", use_alter=True, name="fk_user_family_profile", ondelete="SET NULL")
+    )
 
     @property
     def display_name(self):

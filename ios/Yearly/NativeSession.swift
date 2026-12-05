@@ -111,6 +111,7 @@ struct LoginCaptcha: Decodable {
     private let transport: URLSession
     private var credential: SessionCredential?
     private var generation = 0
+    private var accountRevision = 0
     private(set) var cacheRevision = 0
     private var mediaVisitCacheRevision = 0
     let uploadsChanged = PassthroughSubject<Void, Never>()
@@ -199,6 +200,15 @@ struct LoginCaptcha: Decodable {
             error = ""
         } catch { if current == generation { self.error = friendly(error) } }
     }
+    func refreshAccount() async throws {
+        guard account != nil else { return }
+        let current = generation
+        let revision = accountRevision
+        let updated: UploadAccount = try await get("/auth/me")
+        guard current == generation, revision == accountRevision, updated != account else { return }
+        accountRevision += 1
+        account = updated
+    }
     func captcha() async throws -> LoginCaptcha {
         let (data, _) = try await send("/auth/captcha", authenticated: false)
         let challenge = try JSONDecoder().decode(LoginCaptcha.self, from: data)
@@ -250,7 +260,7 @@ struct LoginCaptcha: Decodable {
         let revision = cacheRevision
         let cacheKey = "accounts-v2|" + path
         let cacheable = path.range(of: #"^/(timeline|media|events|children|folders|stats|uploaders)([/?]|$)"#, options: .regularExpression) != nil && !path.contains("/url?")
-            && !path.hasPrefix("/media/map")
+            && !path.hasPrefix("/media/map") && !path.contains("contains_me=true")
         let cache = localCache
         if cacheable, !refresh, let scope {
             let cached = await Task.detached(priority: .userInitiated) {
@@ -395,7 +405,13 @@ struct LoginCaptcha: Decodable {
         expire()
         error = message
     }
-    func updateNickname(_ nickname: String) { account?.nickname = nickname }
+    func updateAccountDetails(nickname: String, familyProfileID: Int?) {
+        guard var updated = account else { return }
+        updated.nickname = nickname
+        updated.family_profile_id = familyProfileID
+        accountRevision += 1
+        account = updated
+    }
     private func expire() {
         if let cacheScope { localCache.clear(scope: cacheScope) }
         cacheRevision += 1

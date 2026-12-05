@@ -195,6 +195,7 @@ class UserIn(BaseModel):
     nickname: Annotated[str, StringConstraints(strip_whitespace=True, max_length=80)] = ""
     password: str = Field(min_length=12, max_length=256)
     role: Literal["admin", "member"] = "member"
+    family_profile_id: int | None = Field(default=None, strict=True, ge=1)
 
 
 class TimelineCursor(BaseModel):
@@ -220,3 +221,4 @@ class UserEdit(BaseModel):
     role: Literal["admin", "member", "viewer"]
     active: bool
     password: str | None = Field(default=None, min_length=12, max_length=256)
+    family_profile_id: int | None = Field(default=None, strict=True, ge=1)
