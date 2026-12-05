@@ -548,6 +548,44 @@ private final class SessionHTTP: URLProtocol {
         let beforeUploadRefresh = SessionHTTP.requests.count
         await timeline.load(refresh: true)
         precondition(SessionHTTP.requests.count == beforeUploadRefresh + 3, "refresh the focused upload details from the server")
+
+        let yearTimeline = NativeTimelineStore(session: session)
+        precondition(yearTimeline.year == nil)
+        await yearTimeline.load(refresh: true)
+        precondition(yearTimeline.availableYears == [2026, 2020], "the unfiltered date index lists every available year")
+        yearTimeline.mediaType = "photo"
+        yearTimeline.selected = [2]
+        yearTimeline.uploaderID = 1
+        yearTimeline.batchName = "旅行"
+        yearTimeline.useDateRange = true
+        yearTimeline.startDate = NativeDay.date("2025-11-01")!
+        yearTimeline.endDate = NativeDay.date("2026-02-28")!
+        yearTimeline.setYear(2026)
+        await yearTimeline.load(refresh: true)
+        let yearParams = URLComponents(url: SessionHTTP.requests.last!.url!, resolvingAgainstBaseURL: false)!.queryItems!
+        precondition(yearParams.contains(URLQueryItem(name: "start", value: "2026-01-01T00:00:00")))
+        precondition(yearParams.contains(URLQueryItem(name: "end", value: "2026-03-01T00:00:00")))
+        precondition(yearParams.contains(URLQueryItem(name: "child_id", value: "2")))
+        precondition(yearParams.contains(URLQueryItem(name: "owner_id", value: "1")))
+        precondition(yearParams.contains(URLQueryItem(name: "media_type", value: "photo")))
+        precondition(yearParams.contains(URLQueryItem(name: "batch_name", value: "旅行")))
+        yearTimeline.setYear(2020)
+        await yearTimeline.loadIfNeeded()
+        let emptyWindow = URLComponents(url: SessionHTTP.requests.last!.url!, resolvingAgainstBaseURL: false)!.queryItems!
+        precondition(emptyWindow.first { $0.name == "start" }?.value == emptyWindow.first { $0.name == "end" }?.value)
+        precondition(yearTimeline.availableYears == [2026, 2020], "filtering does not narrow the year picker")
+        yearTimeline.setYear(nil)
+        await yearTimeline.load(refresh: true)
+        let clearedYear = URLComponents(url: SessionHTTP.requests.last!.url!, resolvingAgainstBaseURL: false)!.queryItems!
+        precondition(clearedYear.contains(URLQueryItem(name: "start", value: "2025-11-01T00:00:00")) && yearTimeline.selected == [2])
+        yearTimeline.setUploadOrder(true)
+        yearTimeline.setYear(2026)
+        await yearTimeline.loadAvailableYears(refresh: true)
+        let index = URLComponents(url: SessionHTTP.requests.last!.url!, resolvingAgainstBaseURL: false)!.queryItems!
+        precondition(index.contains(URLQueryItem(name: "date_basis", value: "upload")))
+        precondition(index.contains(URLQueryItem(name: "include_dates", value: "true")))
+        precondition(!index.contains { ["start", "end", "child_id", "media_type", "owner_id", "batch_name"].contains($0.name) })
+
         timeline.focusOnUploads([])
         precondition(!timeline.showingUploads && timeline.mediaType == "video")
         timeline.showDay("2018-01-03")

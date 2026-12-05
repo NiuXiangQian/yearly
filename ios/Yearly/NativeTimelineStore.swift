@@ -296,6 +296,17 @@ enum NativeMediaRestriction: String, CaseIterable {
 
 @MainActor final class NativeTimelineStore: ObservableObject {
     private enum Page { case first, older, newer }
+
+    private struct DateWindow {
+        let start: Date
+        let end: Date
+
+        func intersect(_ other: DateWindow) -> DateWindow {
+            let start = max(start, other.start)
+            return DateWindow(start: start, end: max(start, min(end, other.end)))
+        }
+    }
+
     @Published var items: [NativeTimelineItem] = [] { didSet { groupedCache = nil } }
     @Published var profiles: [UploadProfile] = []
     @Published private(set) var profilesLoading = false
@@ -310,7 +321,14 @@ enum NativeMediaRestriction: String, CaseIterable {
     @Published var mediaType = ""
     @Published var restriction: NativeMediaRestriction?
     @Published var ascending = false
-    @Published private(set) var byUpload = false { didSet { groupedCache = nil } }
+    @Published private(set) var byUpload = false {
+        didSet {
+            groupedCache = nil
+            if oldValue != byUpload { availableYears = nil }
+        }
+    }
+    @Published private(set) var year: Int?
+    @Published private(set) var availableYears: [Int]?
     @Published var useDateRange = false
     @Published var startDate = Date()
     @Published var endDate = Date()
@@ -353,17 +371,28 @@ enum NativeMediaRestriction: String, CaseIterable {
     }
     private var filterKey: String {
         if showingUploads { return "uploads|\(uploadedMediaIDs)" }
-        return "\(uploaderID ?? 0)|\(selected.sorted())|\(mediaType)|\(restriction?.rawValue ?? "")|\(ascending)|\(byUpload)|\(anchorMediaID ?? 0)|\(useDateRange)|\(NativeDay.string(startDate))|\(NativeDay.string(endDate))|\(batchName)"
+        return "\(uploaderID ?? 0)|\(selected.sorted())|\(mediaType)|\(restriction?.rawValue ?? "")|\(ascending)|\(byUpload)|\(anchorMediaID ?? 0)|\(year ?? 0)|\(useDateRange)|\(NativeDay.string(startDate))|\(NativeDay.string(endDate))|\(batchName)"
     }
     var queryKey: String { filterKey + "|" + (anchorDay ?? "") }
-    var hasFilters: Bool { uploaderID != nil || !batchName.isEmpty || !selected.isEmpty || !mediaType.isEmpty || restriction != nil || useDateRange }
+    var hasFilters: Bool {
+        year != nil || uploaderID != nil || !batchName.isEmpty || !selected.isEmpty || !mediaType.isEmpty || restriction != nil || useDateRange
+    }
     func resetFilters() {
         uploaderID = nil
         batchName = ""
         selected = []
         mediaType = ""
         restriction = nil
+        year = nil
         useDateRange = false
+    }
+
+    func setYear(_ year: Int?) {
+        guard self.year != year else { return }
+        self.year = year
+        dateAnchor = nil
+        resetResults()
+        loading = true
     }
 
     @Published var loading = false
@@ -376,6 +405,7 @@ enum NativeMediaRestriction: String, CaseIterable {
     private var generation = 0
     private var loadedQuery = ""
     private var loadedCacheRevision = -1
+    private var yearIndexRevision = -1
     private var mediaVisitSubscription: AnyCancellable?
     private var accountSubscription: AnyCancellable?
     let session: NativeSession
@@ -448,11 +478,33 @@ enum NativeMediaRestriction: String, CaseIterable {
         uploaders = []
         uploadersError = ""
         profilesError = ""
+        availableYears = nil
         uploadedMediaIDs = []
         anchorMediaID = nil
         dateAnchor = nil
         byUpload = false
         resetFilters()
+    }
+
+    func loadAvailableYears(refresh: Bool = false) async {
+        let revision = session.cacheRevision
+        guard !isFocused, let scope = session.cacheScope,
+              refresh || availableYears == nil || yearIndexRevision != revision else { return }
+        let uploadOrder = usesUploadOrder
+        let params = dateBasisFilters + [
+            URLQueryItem(name: "group_folders", value: "false"),
+            URLQueryItem(name: "include_dates", value: "true"),
+            URLQueryItem(name: "page_size", value: "1"),
+        ]
+        guard let index: NativeTimelinePage = try? await session.get(nativeQueryPath("/timeline", params), refresh: refresh),
+              !Task.isCancelled, scope == session.cacheScope, revision == session.cacheRevision,
+              uploadOrder == usesUploadOrder, !isFocused, let dates = index.dates else { return }
+        updateYearIndex(dates, revision: revision)
+    }
+
+    private func updateYearIndex(_ dates: [String], revision: Int) {
+        availableYears = Set(dates.compactMap { Int($0.prefix(4)) }).sorted(by: >)
+        yearIndexRevision = revision
     }
     var hasLoadedQuery: Bool { loadedQuery == queryKey }
     var needsLoad: Bool { !hasLoadedQuery || loadedCacheRevision != session.cacheRevision }
@@ -487,12 +539,17 @@ enum NativeMediaRestriction: String, CaseIterable {
         await loadPage(.newer, onPrepend: onPrepend)
     }
 
+    private var dateBasisFilters: [URLQueryItem] {
+        guard usesUploadOrder else { return [] }
+        return [
+            URLQueryItem(name: "date_basis", value: "upload"),
+            URLQueryItem(name: "timezone_offset_minutes", value: String(TimeZone.current.secondsFromGMT() / 60)),
+        ]
+    }
+
     private var timelineFilters: [URLQueryItem] {
-        var params = [URLQueryItem(name: "group_folders", value: "false"), URLQueryItem(name: "order", value: ascending ? "asc" : "desc")]
-        if usesUploadOrder {
-            params.append(URLQueryItem(name: "date_basis", value: "upload"))
-            params.append(URLQueryItem(name: "timezone_offset_minutes", value: String(TimeZone.current.secondsFromGMT() / 60)))
-        }
+        var params = dateBasisFilters + [URLQueryItem(name: "group_folders", value: "false"),
+                                         URLQueryItem(name: "order", value: ascending ? "asc" : "desc")]
         if let anchorMediaID { params.append(URLQueryItem(name: "anchor_media_id", value: String(anchorMediaID))) }
         if let anchorDay { params.append(URLQueryItem(name: "anchor_day", value: anchorDay)) }
         if ["photo", "video", "live_photo"].contains(mediaType) { params.append(URLQueryItem(name: "media_type", value: mediaType)) }
@@ -503,20 +560,37 @@ enum NativeMediaRestriction: String, CaseIterable {
         return params
     }
 
-    private func uploadRange(_ start: Date, _ end: Date) -> [URLQueryItem] {
+    private func dayWindow(from start: Date, through end: Date) -> DateWindow {
         let calendar = Calendar(identifier: .gregorian)
-        let first = calendar.startOfDay(for: start)
-        let last = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: end))!
+        return DateWindow(start: calendar.startOfDay(for: start),
+                          end: calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: end))!)
+    }
+
+    private var dateWindow: DateWindow? {
+        let days = useDateRange ? dayWindow(from: startDate, through: endDate) : nil
+        let calendar = Calendar(identifier: .gregorian)
+        guard let year, let start = calendar.date(from: DateComponents(year: year, month: 1, day: 1)),
+              let end = calendar.date(byAdding: .year, value: 1, to: start) else { return days }
+        let annual = DateWindow(start: start, end: end)
+        return days?.intersect(annual) ?? annual
+    }
+
+    private func dateParameters(_ window: DateWindow) -> [URLQueryItem] {
+        func format(_ date: Date) -> String {
+            usesUploadOrder ? String(date.ISO8601Format().dropLast()) : NativeDay.string(date) + "T00:00:00"
+        }
         return [
-            URLQueryItem(name: "start", value: String(first.ISO8601Format().dropLast())),
-            URLQueryItem(name: "end", value: String(last.ISO8601Format().dropLast())),
+            URLQueryItem(name: "start", value: format(window.start)),
+            URLQueryItem(name: "end", value: format(window.end)),
         ]
     }
 
     func uploadDayTotal(_ day: String) async throws -> Int? {
         guard usesUploadOrder, let date = NativeDay.date(day) else { return nil }
         let request = queryKey
-        let params = timelineFilters + uploadRange(date, date) + [URLQueryItem(name: "page_size", value: "1")]
+        let day = dayWindow(from: date, through: date)
+        let window = dateWindow?.intersect(day) ?? day
+        let params = timelineFilters + dateParameters(window) + [URLQueryItem(name: "page_size", value: "1")]
         let result: NativeTimelinePage = try await session.get(nativeQueryPath("/timeline", params))
         return request == queryKey ? result.total : nil
     }
@@ -558,14 +632,7 @@ enum NativeMediaRestriction: String, CaseIterable {
             URLQueryItem(name: "include_media_visits", value: "true"),
         ]
         if !usesUploadOrder { params.append(URLQueryItem(name: "media_positions", value: "true")) }
-        if useDateRange {
-            if usesUploadOrder {
-                params += uploadRange(startDate, endDate)
-            } else {
-                params.append(URLQueryItem(name: "start", value: NativeDay.string(startDate) + "T00:00:00"))
-                params.append(URLQueryItem(name: "end", value: NativeDay.following(endDate) + "T00:00:00"))
-            }
-        }
+        if let dateWindow { params += dateParameters(dateWindow) }
         do {
             if direction == .first {
                 // Replace the window only after every requested page has arrived, so the
@@ -586,6 +653,7 @@ enum NativeMediaRestriction: String, CaseIterable {
                 items = pages.flatMap(\.items).filter { seen.insert($0.stableID).inserted }
                 total = first.total
                 dates = first.dates ?? []
+                if !isFocused, !hasFilters, let dates = first.dates { updateYearIndex(dates, revision: requestedRevision) }
                 cursor = after.last?.next_cursor
                 previousCursor = before.last?.previous_cursor
                 olderPages = after.count

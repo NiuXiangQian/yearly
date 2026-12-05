@@ -668,6 +668,9 @@ struct NativeTimelineView: View {
             scrollRevision += 1
             if store.needsLoad { loadRequest += 1 }
         }
+        if !Task.isCancelled {
+            await store.loadAvailableYears(refresh: store.hasFilters)
+        }
     }
 
     private var scrollLayoutReady: Bool {
@@ -865,6 +868,14 @@ struct NativeTimelineView: View {
             .navigationTitle(store.showingUploads ? "刚上传的回忆" : "")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if !store.isFocused {
+                        NativeTimelineYearMenu(year: Binding(get: { store.year }, set: store.setYear),
+                                               availableYears: store.availableYears) {
+                            Task { await store.loadAvailableYears(refresh: true) }
+                        }
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     if store.session.canEdit {
                         Button(selecting ? "取消" : "选择") { selecting.toggle(); chosen = [] }
@@ -885,6 +896,14 @@ struct NativeTimelineView: View {
             }
             .onChange(of: store.uploaderID) { _ in selecting = false; chosen = [] }
             .onChange(of: store.selected) { _ in selecting = false; chosen = [] }
+            .onChange(of: store.year) { _ in
+                selecting = false
+                chosen = []
+                scrubDay = nil
+                pendingRailDay = nil
+                positionBeforePrepend = nil
+                returningToStart = true
+            }
             .onChange(of: store.byUpload) { _ in selecting = false; chosen = [] }
             .onChange(of: store.anchorMediaID) { _ in
                 selecting = false
@@ -916,6 +935,7 @@ struct NativeTimelineView: View {
                     }
                     if store.anchorDay == nil { currentDay = store.railDays.first ?? "" }
                     finishLoading()
+                    await store.loadAvailableYears()
                 }
             }
             .safeAreaInset(edge: .bottom) {
@@ -1071,6 +1091,42 @@ struct NativeTimelineView: View {
         guard selecting else { return }
         if cancelled { chosen = swipe.initial }
         else if swipe.reachedLimit { selectionLimit = true }
+    }
+}
+
+private struct NativeTimelineYearMenu: View {
+    @Binding var year: Int?
+    let availableYears: [Int]?
+    let retry: () -> Void
+
+    private var choices: [Int] {
+        let options = availableYears ?? []
+        guard let year, !options.contains(year) else { return options }
+        return (options + [year]).sorted(by: >)
+    }
+
+    var body: some View {
+        Menu {
+            Picker("年份", selection: $year) {
+                Text("全部年份").tag(nil as Int?)
+                ForEach(choices, id: \.self) { option in
+                    Text("\(option, format: .number.grouping(.never))年").tag(Optional(option))
+                }
+            }
+            .pickerStyle(.inline)
+            if availableYears == nil {
+                Button("读取年份", systemImage: "arrow.clockwise", action: retry)
+            }
+        } label: {
+            HStack(spacing: 5) {
+                if let year { Text("\(year, format: .number.grouping(.never))年") }
+                else { Text("全部年份") }
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.semibold))
+                    .accessibilityHidden(true)
+            }
+        }
+        .accessibilityIdentifier("timeline-year")
     }
 }
 
