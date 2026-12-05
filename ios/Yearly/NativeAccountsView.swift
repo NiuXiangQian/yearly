@@ -107,26 +107,20 @@ private struct NativeAccountEditor: View {
         return store.profiles.filter { !linked.contains($0.id) }
     }
     private var familyProfilePicker: some View {
-        NavigationLink {
-            NativeProfilePicker(
-                title: "关联家人档案", session: store.session, profiles: availableProfiles,
-                selection: Binding(get: { familyProfileID.map { [$0] } ?? [] }, set: { familyProfileID = $0.first }),
-                shortcuts: [.init(title: "不关联", symbol: "person.crop.circle.badge.minus",
-                                  selected: { familyProfileID == nil }, action: { familyProfileID = nil })],
-                singleSelection: true, showsDone: false,
-                hint: "每个家人档案可以关联一个账号。", loading: store.profilesLoading,
-                error: store.profilesError, retry: { Task { await store.loadProfiles() } }
-            )
-        } label: {
-            NativeSettingsLabel(title: "关联家人档案", symbol: "person.2",
-                                detail: store.profiles.first { $0.id == familyProfileID }?.displayName
-                                    ?? (familyProfileID == nil ? "未关联" : "已关联"))
-        }
-        .accessibilityIdentifier("account-family-profile")
+        NativeSingleProfilePickerField(title: "关联家人档案", session: store.session, profiles: availableProfiles,
+            selection: Binding(get: { familyProfileID ?? 0 }, set: { familyProfileID = $0 > 0 ? $0 : nil }),
+            emptyLabel: "不关联", quickLimit: nil, loading: store.profilesLoading,
+            error: store.profilesError, retry: { Task { await store.loadProfiles() } })
+            .accessibilityIdentifier("account-family-profile")
     }
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    familyProfilePicker
+                } footer: {
+                    Text("每个家人档案可以关联一个账号。关联后，可以在时间线查看包含自己的回忆。")
+                }
                 Section("账户信息") {
                     NativeFormField(
                         title: "昵称", hint: "留空则显示用户名。",
@@ -154,11 +148,6 @@ private struct NativeAccountEditor: View {
                         if existing?.role == "viewer" { Text("只读访客").tag("viewer") }
                     }.disabled(currentAccount)
                     if existing != nil { Toggle("启用账户", isOn: $active).disabled(currentAccount) }
-                }
-                Section {
-                    familyProfilePicker
-                } footer: {
-                    Text("关联后，这个账号可以在时间线一键查看包含自己的回忆。")
                 }
                 Section {
                     Text("修改用户名、角色或密码，以及停用账户后，该账户需要重新登录。角色变更会撤销已有分享。当前管理员保留自身管理权限。")

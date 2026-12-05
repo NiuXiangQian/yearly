@@ -377,7 +377,7 @@ struct NativeDiaryEditor: View {
                         if useStart && useEnd && end < start { Text("结束时间不能早于开始时间。").font(.caption).foregroundStyle(.red) }
                     }
                     Section {
-                        NativeProfilePickerLink(title: "人物与宠物", session: session, profiles: profiles, selection: $people)
+                        NativeInlineProfilePicker(title: "人物与宠物", session: session, profiles: profiles, selection: $people)
                     }
                     if !linkedIDs.isEmpty {
                         Section("关联影像") {
@@ -707,7 +707,7 @@ struct NativeFolderMove: View {
 }
 
 struct NativeBatchMediaEditor: View {
-    private enum Page: Hashable { case archive, people }
+    private enum Page: Hashable { case archive }
 
     private enum ArchiveChange: String, CaseIterable {
         case keep = "保留原日期", setDate = "指定日期", captureDate = "按拍摄日期"
@@ -799,9 +799,6 @@ struct NativeBatchMediaEditor: View {
                     NavigationLink(value: Page.archive) {
                         NativeSettingsLabel(title: "归档与批次", symbol: "calendar", detail: "调整归档日期和批次名称")
                     }
-                    NavigationLink(value: Page.people) {
-                        NativeSettingsLabel(title: "人物与宠物", symbol: "person.2", detail: "追加、移除或替换关联")
-                    }
                     Button { moving = true } label: {
                         HStack {
                             NativeSettingsLabel(title: "移动到文件夹", symbol: "folder", detail: "移入当天文件夹或移回时间线")
@@ -811,7 +808,10 @@ struct NativeBatchMediaEditor: View {
                     }
                     .tint(Color.primary)
                 }
+                peopleSection
             }
+            .onAppear { failure = "" }
+            .disabled(busy)
             .listStyle(.insetGrouped)
             .navigationTitle("批量整理")
             .navigationBarTitleDisplayMode(.inline)
@@ -820,11 +820,25 @@ struct NativeBatchMediaEditor: View {
                 Group {
                     switch page {
                     case .archive: archiveForm
-                    case .people: peopleForm
                     }
                 }
                 .onAppear { failure = "" }
                 .navigationBarBackButtonHidden(busy)
+            }
+            .task {
+                if store.profiles.isEmpty && store.profilesError.isEmpty { await store.loadProfiles() }
+            }
+            .alert("\(peopleAction)？", isPresented: $confirmingPeople) {
+                Button(peopleAction, role: .destructive) { Task { await savePeople() } }
+                Button("取消", role: .cancel) { }
+            } message: {
+                if people.isEmpty {
+                    Text("将清空所选 \(items.count) 项影像的人物与宠物关联。")
+                } else if mode == .replace {
+                    Text("所选 \(items.count) 项影像将改为关联这 \(people.count) 个档案。")
+                } else {
+                    Text("将从所选 \(items.count) 项影像移除这 \(people.count) 个档案的关联。")
+                }
             }
             .nativeSheet(isPresented: $moving, onDismiss: finishFolderMove) {
                 NativeFolderMove(session: store.session, items: items) { moved = true }
@@ -873,51 +887,37 @@ struct NativeBatchMediaEditor: View {
         }
     }
 
-    private var peopleForm: some View {
-        VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 8) {
-                Picker("关联方式", selection: $mode) {
-                    ForEach(PeopleMode.allCases, id: \.self) { Text($0.label).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                Text("应用于所选 \(items.count) 项影像。\(mode.detail)")
-                    .font(.footnote).foregroundStyle(NativeTheme.secondaryText)
+    private var peopleSection: some View {
+        Section {
+            Picker("关联方式", selection: $mode) {
+                ForEach(PeopleMode.allCases, id: \.self) { Text($0.label).tag($0) }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            NativeProfilePicker(title: "人物与宠物", session: store.session, profiles: store.profiles, selection: $people,
-                showsDone: false, loading: store.profilesLoading, error: store.profilesError,
+            .pickerStyle(.segmented)
+            NativeInlineProfilePicker(title: "人物与宠物", session: store.session, profiles: store.profiles, selection: $people,
+                quickLimit: 8, loading: store.profilesLoading, error: store.profilesError,
                 retry: { Task { await store.loadProfiles(refresh: true) } })
-        }
-        .background(Color(uiColor: .systemGroupedBackground))
-        .disabled(busy)
-        .navigationTitle("人物与宠物")
-        .navigationBarTitleDisplayMode(.inline)
-        .task {
-            if store.profiles.isEmpty && store.profilesError.isEmpty { await store.loadProfiles() }
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            saveBar(peopleAction, enabled: !store.profilesLoading && store.profilesError.isEmpty && (!people.isEmpty || mode == .replace),
-                    destructive: mode == .replace && people.isEmpty) {
+            saveControls(peopleAction,
+                         enabled: !store.profilesLoading && store.profilesError.isEmpty && (!people.isEmpty || mode == .replace),
+                         destructive: mode == .replace && people.isEmpty) {
                 if mode == .add { Task { await savePeople() } }
                 else { confirmingPeople = true }
             }
+        } footer: {
+            Text(mode.detail)
         }
-        .alert("\(peopleAction)？", isPresented: $confirmingPeople) {
-            Button(peopleAction, role: .destructive) { Task { await savePeople() } }
-            Button("取消", role: .cancel) { }
-        } message: {
-            if people.isEmpty {
-                Text("将清空所选 \(items.count) 项影像的人物与宠物关联。")
-            } else if mode == .replace {
-                Text("所选 \(items.count) 项影像将改为关联这 \(people.count) 个档案。")
-            } else {
-                Text("将从所选 \(items.count) 项影像移除这 \(people.count) 个档案的关联。")
-            }
-        }
+        .disabled(busy)
     }
 
-    private func saveBar(_ title: String, enabled: Bool, destructive: Bool = false,
+    private func saveBar(_ title: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+        saveControls(title, enabled: enabled, action: action)
+            .frame(maxWidth: 560)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity)
+            .background(.bar)
+    }
+
+    private func saveControls(_ title: String, enabled: Bool, destructive: Bool = false,
                          action: @escaping () -> Void) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if !failure.isEmpty {
@@ -934,11 +934,6 @@ struct NativeBatchMediaEditor: View {
             .buttonStyle(NativeActionStyle(kind: destructive ? .destructive : .primary))
             .disabled(busy || !enabled)
         }
-        .frame(maxWidth: 560)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity)
-        .background(.bar)
     }
 
     private func finishFolderMove() {

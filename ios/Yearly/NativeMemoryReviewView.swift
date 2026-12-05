@@ -183,6 +183,13 @@ struct NativeMemoryReviewView: View {
             if selecting {
                 let kind = store.batchSelection.first?.kind
                 let available = store.subjects.filter { $0.canConfirmInBatch && (kind == nil || $0.kind == kind) }
+                if let kind {
+                    Section {
+                        NativeSingleProfilePickerField(title: kind == .pet ? "关联宠物" : "关联人物",
+                            session: store.session, profiles: store.batchProfiles, selection: $batchProfile)
+                            .disabled(store.busy)
+                    }
+                }
                 ForEach(available) { batchRow($0) }
                 if available.isEmpty && !store.busy {
                     Text(kind == nil ? "本页没有可勾选的记录" : "本页没有可勾选的同类记录")
@@ -217,9 +224,6 @@ struct NativeMemoryReviewView: View {
             Text(count > 0 ? "已选 \(count) 项" : "勾选属于同一人物或宠物的记录")
                 .font(.subheadline).foregroundStyle(.secondary)
             if count > 0 {
-                NativeSingleProfilePickerField(title: store.batchSelection.first?.kind == .pet ? "关联宠物" : "关联人物",
-                    session: store.session, profiles: store.batchProfiles, selection: $batchProfile)
-                    .disabled(store.busy)
                 Button {
                     Task {
                         if await store.confirmSelected(childID: batchProfile) {
@@ -646,7 +650,6 @@ private struct NativeCurationView: View {
     let onUpdated: () -> Void
     @State private var previewing: NativeTimelineItem?
     @State private var seconds: Double?
-    @State private var choosingAlbums = false
     @State private var pendingAction: String?
     init(session: NativeSession, onUpdated: @escaping () -> Void) {
         _store = StateObject(wrappedValue: NativeCurationStore(session: session)); self.onUpdated = onUpdated
@@ -693,6 +696,13 @@ private struct NativeCurationView: View {
                     Text("按拍摄时间或重复内容分组，展开后可以逐项选择。")
                 }
             }
+            if !store.selected.isEmpty {
+                Section {
+                    NativeInlineProfilePicker(title: "添加到家人或宠物相册", session: store.session, profiles: store.profiles,
+                        selection: $store.selectedProfiles, quickLimit: 8)
+                        .disabled(store.busy)
+                }
+            }
             ForEach(store.queue?.items ?? []) { group in
                 NativeCurationGroupCard(group: group, store: store) { item, representative in
                     seconds = representative ? item.quality?.representativeSeconds : nil; previewing = item.media
@@ -719,7 +729,6 @@ private struct NativeCurationView: View {
         .onChange(of: store.scope) { _ in Task { await store.load(reset: true) } }
         .refreshable { if !store.busy { await store.load() } }
         .onDisappear { store.stopRequested = true }
-        .nativeSheet(isPresented: $choosingAlbums) { albumSheet }
         .confirmationDialog(pendingAction == "done" ? "这些照片已经整理好了吗？" : "暂不整理这些照片？", isPresented: Binding(get: { pendingAction != nil }, set: { if !$0 { pendingAction = nil } }), titleVisibility: .visible) {
             Button(pendingAction == "done" ? "标记已整理" : "暂不整理") {
                 let action = pendingAction ?? "ignore"; pendingAction = nil
@@ -752,41 +761,22 @@ private struct NativeCurationView: View {
             if store.reviewing {
                 Button("停止后续检查") { store.stopRequested = true }
             } else {
-                Button { choosingAlbums = true } label: { Text("下一步：选择相册").frame(maxWidth: .infinity) }
-                    .buttonStyle(NativeActionStyle(kind: .primary)).disabled(store.busy)
+                Button {
+                    Task { if await store.save(action: "add") { onUpdated() } }
+                } label: {
+                    HStack {
+                        if store.busy { ProgressView().tint(NativeTheme.onAccent) }
+                        Text(store.busy ? "正在保存…" : "添加到相册")
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(NativeActionStyle(kind: .primary))
+                .disabled(store.busy || store.selectedProfiles.isEmpty)
             }
         }.padding(.horizontal, 16).padding(.vertical, 12).background(.bar)
     }
-    private var albumSheet: some View {
-        NavigationStack {
-            NativeProfilePicker(title: "选择相册", session: store.session, profiles: store.profiles,
-                selection: $store.selectedProfiles, showsDone: false,
-                hint: "将 \(store.selected.count) 项加入所选相册并标记为已整理。返回后可撤销。")
-                .disabled(store.busy)
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("返回选照片") { choosingAlbums = false }.disabled(store.busy) } }
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if !store.error.isEmpty {
-                            Label(store.error, systemImage: "exclamationmark.circle")
-                                .font(.footnote).foregroundStyle(NativeTheme.inputError)
-                        }
-                        Button {
-                            Task { if await store.save(action: "add") { choosingAlbums = false; onUpdated() } }
-                        } label: {
-                            HStack {
-                                if store.busy { ProgressView().tint(NativeTheme.onAccent) }
-                                Text(store.busy ? "正在保存…" : "添加到相册")
-                            }
-                            .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(NativeActionStyle(kind: .primary))
-                        .disabled(store.busy || store.selectedProfiles.isEmpty || store.selected.isEmpty)
-                    }
-                    .padding(16).background(.bar)
-                }
-        }.nativeInteractiveDismissDisabled(store.busy)
-    }
 }
+
 private struct NativeCurationGroupCard: View {
     let group: NativeCurationGroup
     @ObservedObject var store: NativeCurationStore

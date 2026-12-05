@@ -31,7 +31,7 @@ struct NativeSharingView: View {
         case earliest = "从最早的回忆", year = "最近一年", halfYear = "最近半年", custom = "自定义"
     }
     private enum Route: Hashable {
-        case selection, profiles, history
+        case selection, history
         case cardCopy(PendingShare)
         case link(Int, newlyCreated: Bool)
     }
@@ -198,8 +198,6 @@ struct NativeSharingView: View {
                 switch route {
                 case .selection:
                     selectionList
-                case .profiles:
-                    profileChoices
                 case .history:
                     history
                 case let .cardCopy(pendingShare):
@@ -277,23 +275,15 @@ struct NativeSharingView: View {
                 }
                 Divider()
                 if profilesLoaded {
-                    NavigationLink(value: Route.profiles) {
-                        HStack(spacing: 12) {
-                            Image(systemName: "person.2").foregroundStyle(NativeTheme.accent).accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("分享人物").font(.subheadline.weight(.semibold))
-                                Text(allProfiles ? "全部内容" : profileIDs.isEmpty ? "请选择人物或全部内容" : profileNames)
-                                    .font(.subheadline)
-                                    .foregroundStyle(!allProfiles && profileIDs.isEmpty ? NativeTheme.inputError : NativeTheme.secondaryText)
-                                    .lineLimit(2)
-                            }
-                            Spacer(minLength: 4)
-                            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
-                                .accessibilityHidden(true)
-                        }
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
-                    }.buttonStyle(.plain)
+                    NativeInlineProfilePicker(title: "分享人物", session: store.session, profiles: profiles,
+                        selection: Binding(get: { profileIDs }, set: { profileIDs = $0; allProfiles = false }),
+                        quickLimit: 8, shortcuts: [.init(title: "全部内容", selected: allProfiles, action: {
+                            allProfiles = true
+                            profileIDs = []
+                        })])
+                    if !allProfiles && profileIDs.isEmpty {
+                        Text("请选择人物或全部内容").font(.footnote).foregroundStyle(NativeTheme.inputError)
+                    }
                 } else if !profilesError.isEmpty {
                     Text(profilesError).font(.footnote).foregroundStyle(NativeTheme.inputError)
                     Button("重新加载人物") { Task { await loadProfiles() } }.buttonStyle(NativeActionStyle(compact: true))
@@ -380,15 +370,6 @@ struct NativeSharingView: View {
         }
         .frame(width: 52, height: 52)
         .clipShape(RoundedRectangle(cornerRadius: 9))
-    }
-
-    private var profileChoices: some View {
-        NativeProfilePicker(title: "分享人物", session: store.session, profiles: profiles,
-            selection: Binding(get: { profileIDs }, set: { profileIDs = $0; allProfiles = false }),
-            shortcuts: [.init(title: "全部内容", symbol: "rectangle.stack", selected: { allProfiles }, action: {
-                allProfiles = true
-                profileIDs = []
-            })], hint: "分享关联任一所选人物或宠物的内容。")
     }
 
     private var history: some View {

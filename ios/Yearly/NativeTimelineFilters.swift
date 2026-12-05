@@ -75,10 +75,13 @@ struct NativeTimelineFilters: View {
     var body: some View {
         NavigationStack {
             Form {
-                NativeTimelineProfileFilter(session: store.session, profiles: store.profiles,
-                                            currentProfileID: store.familyProfileID, loading: store.profilesLoading,
-                                            error: store.profilesError, selection: $filters.selected) {
-                    Task { await store.loadProfiles(refresh: true) }
+                Section {
+                    let current = store.profiles.filter { $0.id == store.familyProfileID }
+                    NativeInlineProfilePicker(title: "人物与宠物", session: store.session,
+                        profiles: current + store.profiles.filter { $0.id != store.familyProfileID },
+                        selection: $filters.selected, currentProfileID: store.familyProfileID,
+                        loading: store.profilesLoading, error: store.profilesError,
+                        retry: { Task { await store.loadProfiles(refresh: true) } })
                 }
                 Section("影像") {
                     if dynamicTypeSize.isAccessibilitySize {
@@ -194,46 +197,4 @@ struct NativeTimelineFilters: View {
         .accessibilityIdentifier("media-type-filter")
     }
 
-}
-
-private struct NativeTimelineProfileFilter: View {
-    let session: NativeSession
-    let profiles: [UploadProfile]
-    let currentProfileID: Int?
-    let loading: Bool
-    let error: String
-    @Binding var selection: Set<Int>
-    let retry: () -> Void
-
-    private var orderedProfiles: [UploadProfile] {
-        guard let current = profiles.first(where: { $0.id == currentProfileID }) else { return profiles }
-        return [current] + profiles.filter { $0.id != current.id }
-    }
-
-    var body: some View {
-        Section {
-            if !profiles.isEmpty {
-                NativeProfileGrid(session: session, profiles: orderedProfiles, selection: selection,
-                                  currentProfileID: currentProfileID) { id in
-                    if selection.contains(id) { selection.remove(id) }
-                    else { selection.insert(id) }
-                }
-                .padding(.vertical, 4)
-            } else if loading {
-                ProgressView("正在读取档案…")
-            } else if error.isEmpty {
-                Text("暂无档案").foregroundStyle(.secondary)
-            }
-            if !error.isEmpty {
-                Text(error).font(.footnote).foregroundStyle(NativeTheme.inputError)
-                Button("重新读取档案", action: retry)
-            }
-        } header: {
-            HStack {
-                Text("人物与宠物")
-                Spacer(minLength: 8)
-                if !selection.isEmpty { Text("已选 \(selection.count) 个").monospacedDigit() }
-            }
-        }
-    }
 }

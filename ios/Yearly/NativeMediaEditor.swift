@@ -260,8 +260,11 @@ struct NativeMediaInfo: View {
     private var editSections: some View {
         let knownIDs = Set(profiles.map(\.id))
         let availableProfiles = profiles + (current.children ?? []).filter { !knownIDs.contains($0.id) }
-        NativeInlineProfilePicker(session: session, profiles: availableProfiles,
-            selection: Binding(get: { Set(draft?.child_ids ?? []) }, set: { draft?.child_ids = $0.sorted() }))
+        Section {
+            NativeInlineProfilePicker(title: "人物与宠物", session: session, profiles: availableProfiles,
+                selection: Binding(get: { Set(draft?.child_ids ?? []) }, set: { draft?.child_ids = $0.sorted() }),
+                quickLimit: 8)
+        }
 
         Section("基本信息") {
             NativeFormField(title: "标题") {

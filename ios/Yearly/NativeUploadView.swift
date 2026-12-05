@@ -10,10 +10,9 @@ struct NativeUploadView: View {
         case history = "已结束"
     }
 
-    private struct ProfileConfirmation: Identifiable {
+    private struct ProfileConfirmation {
         let ids: Set<UUID>
         let includePreparing: Bool
-        var id: Set<UUID> { ids }
     }
 
     @ObservedObject var queue: UploadQueue
@@ -44,16 +43,11 @@ struct NativeUploadView: View {
     @State private var previewItem: UploadItem?
     @State private var warningConfirmation: Set<UUID>?
     @State private var profileConfirmation: ProfileConfirmation?
-    @State private var pendingProfileIDs: Set<Int> = []
     @State private var deletingCache: UploadItem?
 
     private var draft: UploadQueue.BatchDraft { queue.batchDraft }
     private var draftBinding: Binding<UploadQueue.BatchDraft> {
         Binding(get: { queue.batchDraft }, set: { queue.updateBatchDraft($0) })
-    }
-    private var chosenNames: String {
-        let names = profiles.filter { draft.profileIDs.contains($0.id) }.map(\.displayName)
-        return names.isEmpty ? "暂不关联" : names.joined(separator: "、")
     }
     private var batchName: String { draft.name }
     private var batchNameError: String? {
@@ -62,7 +56,7 @@ struct NativeUploadView: View {
     }
     private var batchNameHistory: NativeInputHistory.Key { .account(.batchName, scope: session.cacheScope) }
     private var batchSettingsSummary: String {
-        var details = [chosenNames]
+        var details: [String] = []
         if draft.useArchiveDate {
             details.insert("归档到 \(draft.archiveDate.formatted(.dateTime.year().month().day()))", at: 0)
         }
@@ -71,7 +65,7 @@ struct NativeUploadView: View {
         if draft.permissions.adminsOnly { details.insert("仅管理员可见", at: 0) }
         if !title.isEmpty { details.insert(title, at: 0) }
         if draft.uploadWhilePreparing { details.insert("边准备边上传", at: 0) }
-        return details.joined(separator: " · ")
+        return details.isEmpty ? "使用默认设置" : details.joined(separator: " · ")
     }
     private var items: [UploadItem] { queue.items(for: session) }
     private var pending: [UploadItem] { items.filter { !$0.isTerminal } }
@@ -551,12 +545,6 @@ struct NativeUploadView: View {
     private var batchSettings: some View {
         NavigationStack {
             Form {
-                NativeInlineProfilePicker(session: session, profiles: profiles,
-                    selection: Binding(get: { draft.profileIDs }, set: {
-                        selectPeople($0)
-                        UISelectionFeedbackGenerator().selectionChanged()
-                    }), showsAllProfiles: true)
-                    .listRowBackground(NativeTheme.surface)
                 Section {
                     Toggle("边准备边上传", isOn: draftBinding.uploadWhilePreparing)
                         .accessibilityIdentifier("upload-while-preparing")
@@ -596,40 +584,6 @@ struct NativeUploadView: View {
                 }
             }
         }
-    }
-
-    private func uploadProfilePicker(_ confirmation: ProfileConfirmation) -> some View {
-        NavigationStack {
-            Form {
-                NativeInlineProfilePicker(session: session, profiles: profiles, selection: $pendingProfileIDs,
-                    showsAllProfiles: true)
-                    .listRowBackground(NativeTheme.surface)
-            }
-            .navigationTitle("上传前确认")
-            .navigationBarTitleDisplayMode(.inline)
-            .scrollContentBackground(.hidden)
-            .background(NativeTheme.background)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { profileConfirmation = nil }
-                }
-            }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                Button {
-                    selectPeople(pendingProfileIDs)
-                    profileConfirmation = nil
-                    startUpload(confirmation.ids, includePreparing: confirmation.includePreparing)
-                } label: {
-                    Text(pendingProfileIDs.isEmpty ? "不关联，直接上传" : "关联并上传")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(NativeActionStyle(kind: .primary))
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .background(.bar)
-            }
-        }
-        .tint(NativeTheme.accent)
     }
 
     private func taskProgress(_ item: UploadItem) -> ByteProgress? {
@@ -832,6 +786,16 @@ struct NativeUploadView: View {
                 if selections.isEmpty && addingCount == 0 && !openingPicker {
                     emptySelection
                 }
+                if !selections.isEmpty && account != nil {
+                    Section {
+                        NativeInlineProfilePicker(title: "关联人物与宠物", session: session, profiles: profiles,
+                            selection: Binding(get: { draft.profileIDs }, set: {
+                                selectPeople($0)
+                                UISelectionFeedbackGenerator().selectionChanged()
+                            }), quickLimit: 8, loading: loadingAccount)
+                            .listRowBackground(NativeTheme.surface)
+                    }
+                }
                 preparationSection
                 interruptionSection(.failed)
                 interruptionSection(.paused)
@@ -996,17 +960,27 @@ struct NativeUploadView: View {
             .sheet(isPresented: $showPicker) {
                 NativePhotoPicker(onFinish: addSelectedMedia)
             }
-            .sheet(item: $profileConfirmation) { confirmation in
-                uploadProfilePicker(confirmation)
+            .alert("这批影像尚未关联人物或宠物", isPresented: Binding(
+                get: { profileConfirmation != nil },
+                set: { if !$0 { profileConfirmation = nil } }
+            ), presenting: profileConfirmation) { confirmation in
+                Button("不关联，直接上传") { startUpload(confirmation.ids, includePreparing: confirmation.includePreparing) }
+                Button("返回选择", role: .cancel) { }
+            } message: { _ in
+                Text("可以在待上传页面直接点选人物或宠物。")
             }
             .alert("部分原件有说明", isPresented: Binding(
                 get: { warningConfirmation != nil },
                 set: { if !$0 { warningConfirmation = nil } }
             ), presenting: warningConfirmation) { ids in
-                Button("继续上传") { confirmUploadProfiles(ids, includePreparing: false) }
+                Button(draft.profileIDs.isEmpty ? "不关联，继续上传" : "继续上传") {
+                    startUpload(ids, includePreparing: false)
+                }
                 Button("返回检查", role: .cancel) { }
             } message: { _ in
-                Text("部分文件包含编辑版本或元数据提示。可返回任务列表，展开对应文件查看。")
+                Text(draft.profileIDs.isEmpty
+                    ? "部分文件包含编辑版本或元数据提示。本批尚未关联人物或宠物，可返回待上传页面查看文件或选择档案。"
+                    : "部分文件包含编辑版本或元数据提示。可返回任务列表，展开对应文件查看。")
             }
         }
     }
@@ -1051,7 +1025,6 @@ struct NativeUploadView: View {
 
     private func confirmUploadProfiles(_ ids: Set<UUID>, includePreparing: Bool) {
         if draft.profileIDs.isEmpty {
-            pendingProfileIDs = []
             profileConfirmation = ProfileConfirmation(ids: ids, includePreparing: includePreparing)
         } else {
             startUpload(ids, includePreparing: includePreparing)

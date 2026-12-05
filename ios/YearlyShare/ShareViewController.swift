@@ -108,8 +108,10 @@ struct ShareUploadView: View {
                 if !ready.isEmpty {
                     if let session {
                         Section {
-                            NativeProfilePickerLink(title: "关联人物与宠物", session: session, profiles: profiles,
-                                selection: $children, emptyLabel: "暂不关联", emptySymbol: "house")
+                            NativeInlineProfilePicker(title: "关联人物与宠物", session: session, profiles: profiles,
+                                selection: $children, quickLimit: 8, shortcuts: [
+                                    .init(title: "暂不关联", selected: children.isEmpty, action: { children = [] })
+                                ])
                         }
                         .disabled(queue.running || loading)
                     }

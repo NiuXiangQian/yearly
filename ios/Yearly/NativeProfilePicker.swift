@@ -49,11 +49,10 @@ struct NativeProfileSuggestion: Identifiable {
     let thumbnail: String
 }
 
-struct NativeProfilePicker: View {
+struct NativeInlineProfilePicker: View {
     struct Shortcut: Identifiable {
         let title: String
-        let symbol: String
-        let selected: () -> Bool
+        let selected: Bool
         let action: () -> Void
         var id: String { title }
     }
@@ -62,233 +61,117 @@ struct NativeProfilePicker: View {
     let session: NativeSession
     let profiles: [UploadProfile]
     @Binding var selection: Set<Int>
-    var shortcuts: [Shortcut] = []
     var singleSelection = false
-    var showsDone = true
-    var hint: String? = nil
+    var quickLimit: Int? = nil
+    var currentProfileID: Int? = nil
+    var suggestions: [NativeProfileSuggestion] = []
+    var shortcuts: [Shortcut] = []
     var loading = false
     var error = ""
     var retry: (() -> Void)? = nil
-    @Environment(\.dismiss) private var dismiss
-    @ScaledMetric(relativeTo: .subheadline) private var chipHeight: CGFloat = 44
+    @State private var expanded = false
     @State private var search = ""
+    @FocusState private var searchFocused: Bool
     private var historyKey: NativeInputHistory.Key { .account(.profileSearch, scope: session.cacheScope) }
 
     var body: some View {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matches = profiles.filter { profile in
-            query.isEmpty || [profile.label, profile.name, profile.portraitSubtitle].contains {
-                $0.localizedStandardContains(query)
-            }
+        let suggestedIDs = Set(suggestions.map(\.id))
+        let regular = profiles.filter { !suggestedIDs.contains($0.id) }
+        let limit = quickLimit.map { max(0, $0 - suggestions.count) } ?? regular.count
+        let defaultIDs = Set(regular.prefix(limit).map(\.id)).union(suggestedIDs)
+        let quickIDs = defaultIDs.union(selection)
+        let canExpand = profiles.contains { !defaultIDs.contains($0.id) }
+        let showAll = expanded || !canExpand
+        let visible = profiles.filter { profile in
+            (showAll || quickIDs.contains(profile.id)) && (query.isEmpty ||
+                [profile.displayName, profile.name, profile.portraitSubtitle].contains { $0.localizedStandardContains(query) })
         }
-        VStack(spacing: 0) {
-            if !singleSelection { selectedProfiles }
-            if let hint, query.isEmpty {
-                Text(hint)
-                    .font(.footnote).foregroundStyle(NativeTheme.secondaryText)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 16).padding(.bottom, 8)
+        let visibleSuggestions = query.isEmpty ? suggestions : suggestions.filter { $0.name.localizedStandardContains(query) }
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text(title).font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                if !singleSelection && !selection.isEmpty {
+                    Spacer(minLength: 0)
+                    Text("已选 \(selection.count) 个").font(.footnote).foregroundStyle(NativeTheme.secondaryText)
+                }
             }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    if loading && profiles.isEmpty {
-                        ProgressView("正在读取档案…")
-                    } else if !error.isEmpty {
-                        Label(error, systemImage: "exclamationmark.circle").foregroundStyle(NativeTheme.inputError)
-                        if let retry { Button("重新读取档案", action: retry) }
-                    } else if matches.isEmpty {
-                        Text(query.isEmpty ? "暂无可选档案" : "没有匹配的档案").foregroundStyle(NativeTheme.secondaryText)
-                        if !query.isEmpty { Button("清除搜索") { search = "" } }
-                    } else {
-                        profileSection("家人", profiles: matches.filter { !$0.isPet })
-                        profileSection("宠物", profiles: matches.filter(\.isPet))
-                    }
-                    if query.isEmpty && !shortcuts.isEmpty {
-                        ViewThatFits(in: .horizontal) {
-                            HStack(spacing: 8) { shortcutButtons }.fixedSize(horizontal: true, vertical: false)
-                            VStack(alignment: .leading, spacing: 0) { shortcutButtons }
+            if loading && profiles.isEmpty {
+                ProgressView("正在读取档案…")
+            }
+            if !error.isEmpty {
+                Label(error, systemImage: "exclamationmark.circle")
+                    .font(.footnote).foregroundStyle(NativeTheme.inputError)
+                if let retry {
+                    Button("重新读取档案", action: retry).buttonStyle(NativeActionStyle(kind: .quiet, compact: true))
+                }
+            }
+            if showAll && profiles.count > 8 {
+                NativeFormField(title: "搜索档案") {
+                    TextField("", text: $search, prompt: NativeTheme.inputPrompt("姓名、昵称或关系"))
+                        .submitLabel(.search)
+                        .focused($searchFocused)
+                        .onSubmit {
+                            NativeInputHistory.shared.record(query, for: historyKey)
+                            searchFocused = false
                         }
-                    }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(16)
-            }
-            .scrollDismissesKeyboard(.interactively)
-        }
-        .background(Color(uiColor: .systemGroupedBackground))
-        .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索姓名、昵称或关系")
-        .searchSuggestions {
-            if query.isEmpty {
-                NativeRecentSearches(key: historyKey) { value in
-                    search = value
-                    NativeInputHistory.shared.record(value, for: historyKey)
-                }
-            }
-        }
-        .onSubmit(of: .search) { NativeInputHistory.shared.record(query, for: historyKey) }
-        .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if showsDone {
-                Button { dismiss() } label: { Text("完成").frame(maxWidth: .infinity) }
-                    .buttonStyle(NativeActionStyle(kind: .primary, accent: profileSelectionColor, onAccent: onProfileSelectionColor))
-                    .padding(.horizontal, 16).padding(.vertical, 10)
-                    .background(.bar)
-            }
-        }
-    }
-
-    private var shortcutButtons: some View {
-        ForEach(shortcuts) { shortcut in
-            let selected = shortcut.selected()
-            Button {
-                shortcut.action()
-                if singleSelection { dismiss() }
-            } label: {
-                Label(shortcut.title, systemImage: selected ? "checkmark" : shortcut.symbol)
-            }
-            .buttonStyle(NativeActionStyle(kind: selected ? .secondary : .quiet, compact: true, accent: profileSelectionColor))
-            .accessibilityAddTraits(selected ? .isSelected : [])
-        }
-    }
-
-    private var selectedProfiles: some View {
-        let minimumChipHeight = max(44, chipHeight)
-        return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 12) {
-                Text("已选 \(selection.count) 个档案").font(.subheadline.weight(.semibold)).monospacedDigit()
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 0)
-                if !selection.isEmpty {
-                    Button("清除已选") { selection = [] }
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(profileSelectionColor)
-                        .frame(minHeight: 44)
-                }
-            }
-            .frame(minHeight: 40)
-            .padding(.horizontal, 16)
-            let selected = profiles.filter { selection.contains($0.id) }
-            if !selected.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(spacing: 8) {
-                        ForEach(selected) { profile in
-                            Button {
-                                selection.remove(profile.id)
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Text(profile.displayName).lineLimit(1)
-                                    Image(systemName: "xmark").font(.caption2.weight(.semibold)).accessibilityHidden(true)
-                                }
-                                .font(.subheadline.weight(.medium))
-                                .padding(.horizontal, 12).padding(.vertical, 6)
-                                .background(profileSelectionColor.opacity(0.12), in: Capsule())
-                                .frame(minHeight: minimumChipHeight)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain).foregroundStyle(profileSelectionColor)
-                            .accessibilityLabel("移除\(profile.displayName)")
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                }
-                .frame(height: minimumChipHeight)
-            }
-        }
-        .padding(.bottom, 4)
-    }
-
-    @ViewBuilder private func profileSection(_ title: String, profiles: [UploadProfile]) -> some View {
-        if !profiles.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(NativeTheme.secondaryText)
-                    .accessibilityAddTraits(.isHeader)
-                NativeProfileGrid(session: session, profiles: profiles, selection: selection) { id in
-                    NativeInputHistory.shared.record(search, for: historyKey)
-                    if singleSelection {
-                        selection = [id]
-                        dismiss()
-                    } else if selection.contains(id) {
-                        selection.remove(id)
-                    } else {
-                        selection.insert(id)
+                if searchFocused && query.isEmpty {
+                    NativeRecentSearches(key: historyKey) { value in
+                        search = value
+                        NativeInputHistory.shared.record(value, for: historyKey)
+                        searchFocused = false
                     }
                 }
             }
-        }
-    }
-}
-
-struct NativeProfilePickerLink: View {
-    let title: String
-    let session: NativeSession
-    let profiles: [UploadProfile]
-    @Binding var selection: Set<Int>
-    var emptyLabel = "未关联"
-    var emptySymbol: String? = nil
-
-    private var summary: String {
-        let names = profiles.filter { selection.contains($0.id) }.map(\.displayName)
-        return names.isEmpty ? (selection.isEmpty ? emptyLabel : "已选 \(selection.count) 个档案") : names.joined(separator: "、")
-    }
-
-    var body: some View {
-        NavigationLink {
-            NativeProfilePicker(title: title, session: session, profiles: profiles, selection: $selection,
-                shortcuts: emptySymbol.map { symbol in
-                    [NativeProfilePicker.Shortcut(title: emptyLabel, symbol: symbol, selected: { selection.isEmpty }, action: { selection = [] })]
-                } ?? [])
-        } label: {
-            NativeSettingsLabel(title: title, symbol: "person.2", detail: summary)
-                .lineLimit(2)
-        }
-    }
-}
-
-struct NativeInlineProfilePicker: View {
-    let session: NativeSession
-    let profiles: [UploadProfile]
-    @Binding var selection: Set<Int>
-    var showsAllProfiles = false
-    @State private var shownSelection: Set<Int> = []
-
-    var body: some View {
-        let quickLimit = 8
-        let quickIDs = Set(profiles.prefix(quickLimit).map(\.id)).union(shownSelection).union(selection)
-        let visibleProfiles = showsAllProfiles ? profiles : profiles.filter { quickIDs.contains($0.id) }
-        Section {
-            if visibleProfiles.isEmpty {
-                Text("暂无可选档案").foregroundStyle(NativeTheme.secondaryText)
-            } else {
-                NativeProfileGrid(session: session, profiles: visibleProfiles, selection: selection) { id in
-                    if selection.contains(id) { selection.remove(id) }
+            if !visible.isEmpty || !visibleSuggestions.isEmpty {
+                NativeProfileGrid(session: session, profiles: visible, selection: selection,
+                    suggestions: visibleSuggestions, currentProfileID: currentProfileID) { id in
+                    NativeInputHistory.shared.record(query, for: historyKey)
+                    if singleSelection { selection = [id] }
+                    else if selection.contains(id) { selection.remove(id) }
                     else { selection.insert(id) }
                 }
-                .padding(.vertical, 4)
-                if !showsAllProfiles && profiles.count > quickLimit {
-                    NavigationLink {
-                        NativeProfilePicker(title: "人物与宠物", session: session, profiles: profiles, selection: $selection)
-                    } label: {
-                        Label("查看全部档案", systemImage: "magnifyingglass")
-                    }
-                }
+                .disabled(loading || !error.isEmpty)
+            } else if !loading && error.isEmpty {
+                Text(query.isEmpty ? "暂无可选档案" : "没有匹配的档案")
+                    .font(.footnote).foregroundStyle(NativeTheme.secondaryText)
             }
-        } header: {
-            HStack {
-                Text("人物与宠物")
-                Spacer(minLength: 8)
-                if !selection.isEmpty {
-                    Text("已选 \(selection.count) 个").monospacedDigit()
+            if !shortcuts.isEmpty || canExpand {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { actions(canExpand: canExpand) }.fixedSize(horizontal: true, vertical: false)
+                    VStack(alignment: .leading, spacing: 0) { actions(canExpand: canExpand) }
                 }
             }
         }
-        // Keep an extra profile visible after it is deselected, so the grid stays in place.
-        .onAppear { shownSelection.formUnion(selection) }
-        .onChange(of: selection) { shownSelection.formUnion($0) }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private func actions(canExpand: Bool) -> some View {
+        ForEach(shortcuts) { shortcut in
+            Button(action: shortcut.action) {
+                HStack(spacing: 4) {
+                    Image(systemName: "checkmark")
+                        .opacity(shortcut.selected ? 1 : 0)
+                        .accessibilityHidden(true)
+                    Text(shortcut.title)
+                }
+            }
+            .buttonStyle(NativeActionStyle(kind: shortcut.selected ? .secondary : .quiet, compact: true, accent: profileSelectionColor))
+            .accessibilityAddTraits(shortcut.selected ? .isSelected : [])
+        }
+        if canExpand {
+            Button(expanded ? "收起档案" : "展开全部档案") {
+                expanded.toggle()
+                if !expanded { search = "" }
+            }
+            .buttonStyle(NativeActionStyle(kind: .quiet, compact: true, accent: profileSelectionColor))
+        }
     }
 }
 
-struct NativeProfileGrid: View {
+private struct NativeProfileGrid: View {
     let session: NativeSession
     let profiles: [UploadProfile]
     let selection: Set<Int>
@@ -403,74 +286,23 @@ struct NativeSingleProfilePickerField: View {
     var emptyLabel = "未选择"
     var ignoredLabel: String? = nil
     var suggestions: [NativeProfileSuggestion] = []
-    @State private var choosing = false
+    var quickLimit: Int? = 4
+    var loading = false
+    var error = ""
+    var retry: (() -> Void)? = nil
 
-    private var visibleProfiles: [UploadProfile] {
-        let suggestedIDs = Set(suggestions.map(\.id))
-        let quickProfiles = profiles.filter { !suggestedIDs.contains($0.id) }
-        let limit = max(1, 4 - suggestions.count)
-        var visible = Array(quickProfiles.prefix(limit))
-        if !visible.contains(where: { $0.id == selection }),
-           let selected = quickProfiles.first(where: { $0.id == selection }) {
-            visible = Array(visible.prefix(limit - 1)) + [selected]
+    private var shortcuts: [NativeInlineProfilePicker.Shortcut] {
+        var result = [NativeInlineProfilePicker.Shortcut(title: emptyLabel, selected: selection == 0, action: { selection = 0 })]
+        if let ignoredLabel {
+            result.append(.init(title: ignoredLabel, selected: selection == -1, action: { selection = -1 }))
         }
-        return visible + profiles.filter { suggestedIDs.contains($0.id) }
+        return result
     }
 
     var body: some View {
-        let visible = visibleProfiles
-        let shownIDs = Set(visible.map(\.id)).union(suggestions.map(\.id))
-        let canBrowse = profiles.contains { !shownIDs.contains($0.id) }
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
-            if visible.isEmpty && suggestions.isEmpty {
-                Text("暂无可选档案").font(.footnote).foregroundStyle(NativeTheme.secondaryText)
-            } else {
-                NativeProfileGrid(session: session, profiles: visible, selection: [selection], suggestions: suggestions) {
-                    selection = $0
-                }
-            }
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) { actions(canBrowse: canBrowse) }
-                    .fixedSize(horizontal: true, vertical: false)
-                VStack(alignment: .leading, spacing: 0) { actions(canBrowse: canBrowse) }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .sheet(isPresented: $choosing) {
-            NavigationStack {
-                NativeProfilePicker(title: title, session: session, profiles: profiles,
-                    selection: Binding(get: { selection > 0 ? [selection] : [] }, set: { selection = $0.first ?? 0 }),
-                    singleSelection: true, showsDone: false)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) { Button("取消") { choosing = false } }
-                    }
-            }
-        }
-    }
-
-    @ViewBuilder private func actions(canBrowse: Bool) -> some View {
-        shortcut(emptyLabel, id: 0)
-        if let ignoredLabel {
-            shortcut(ignoredLabel, id: -1)
-        }
-        if canBrowse {
-            Button("全部档案") { choosing = true }
-                .buttonStyle(NativeActionStyle(kind: .quiet, compact: true, accent: profileSelectionColor))
-        }
-    }
-
-    private func shortcut(_ title: String, id: Int) -> some View {
-        let selected = selection == id
-        return Button { selection = id } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "checkmark")
-                    .opacity(selected ? 1 : 0)
-                    .accessibilityHidden(true)
-                Text(title)
-            }
-        }
-        .buttonStyle(NativeActionStyle(kind: selected ? .secondary : .quiet, compact: true, accent: profileSelectionColor))
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        NativeInlineProfilePicker(title: title, session: session, profiles: profiles,
+            selection: Binding(get: { selection > 0 ? [selection] : [] }, set: { selection = $0.first ?? 0 }),
+            singleSelection: true, quickLimit: quickLimit, suggestions: suggestions, shortcuts: shortcuts,
+            loading: loading, error: error, retry: retry)
     }
 }
