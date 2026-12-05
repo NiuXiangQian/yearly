@@ -322,7 +322,8 @@ struct NativeAppShell: View {
                                     tab = 0
                                 }
                             } else {
-                                NavigationStack { Text("此账号为只读账号，可以浏览家庭回忆。上传需要家庭编辑权限。").padding().navigationTitle("珍藏原片") }
+                                Text("此账号为只读账号，可以浏览家庭回忆。上传需要家庭编辑权限。")
+                                    .padding()
                             }
                         }.tabItem { Label("上传", systemImage: "square.and.arrow.up") }.tag(1)
                             .toolbar(.hidden, for: .tabBar)
@@ -402,8 +403,7 @@ struct NativeAppShell: View {
                                 }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
                                 if !message.isEmpty { Text(message).foregroundStyle(.red) }
                             }.scrollContentBackground(.hidden).background(NativeTheme.background)
-                                .navigationTitle("账号")
-                                .navigationBarTitleDisplayMode(.inline)
+                                .toolbar(.hidden, for: .navigationBar)
                                 .confirmationDialog("退出后上传将安全暂停", isPresented: $loggingOut, titleVisibility: .visible) {
                                     Button("退出登录", role: .destructive) {
                                         queue.pauseAll()
@@ -420,6 +420,7 @@ struct NativeAppShell: View {
                         if session.isAdmin {
                             NavigationStack {
                                 NativeOrganizationHomeView(session: session, onUpdated: { Task { await timeline.load(refresh: true) } })
+                                    .toolbar(.hidden, for: .navigationBar)
                             }.tabItem { Label("照片助手", systemImage: "sparkles") }.tag(4)
                                 .toolbar(.hidden, for: .tabBar)
                         }
@@ -884,6 +885,7 @@ struct SiteSettings: View {
                 }
             }
             .navigationTitle(canCancel ? "站点与关于" : "欢迎使用 yearly")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if canCancel {
                     ToolbarItem(placement: .cancellationAction) { Button("完成") { dismiss() } }

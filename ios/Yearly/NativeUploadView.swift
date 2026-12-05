@@ -938,7 +938,6 @@ struct NativeUploadView: View {
                 taskFilters
                 taskList
             }
-            .navigationTitle("上传")
             .navigationBarTitleDisplayMode(.inline)
             .background(NativeTheme.background)
             .tint(NativeTheme.accent)

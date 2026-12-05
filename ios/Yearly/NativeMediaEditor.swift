@@ -501,6 +501,7 @@ struct NativeMediaTrash: View {
             .scrollContentBackground(.hidden)
             .background(NativeTheme.background)
             .navigationTitle("回收站")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
             .task { await load() }
             .refreshable { await load() }

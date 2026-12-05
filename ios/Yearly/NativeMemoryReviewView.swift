@@ -7,13 +7,6 @@ struct NativeOrganizationHomeView: View {
     var body: some View {
         List {
             Section {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("把照片整理到家人相册").font(.title2.bold())
-                    Text("选择照片，整理到家人或宠物的相册。")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                }.padding(.vertical, 12)
-            }.listRowBackground(Color.clear)
-            Section {
                 if session.isAdmin {
                     NavigationLink {
                         NativeCurationView(session: session, onUpdated: onUpdated)
@@ -52,6 +45,7 @@ struct NativeOrganizationHomeView: View {
         }
         .listStyle(.insetGrouped).scrollContentBackground(.hidden).background(NativeTheme.background)
         .navigationTitle("照片助手")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

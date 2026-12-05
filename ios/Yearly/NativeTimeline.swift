@@ -918,7 +918,7 @@ struct NativeTimelineView: View {
                 if store.isFocused { timelineList.id(store.queryKey) }
                 else { timelineList }
             }
-            .navigationTitle(store.showingUploads ? "刚上传的回忆" : "成长时间线")
+            .navigationTitle(store.showingUploads ? "刚上传的回忆" : "")
             .navigationBarTitleDisplayMode(.inline)
             .background(NativeTheme.background)
             .toolbarBackground(NativeTheme.background, for: .navigationBar)

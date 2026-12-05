@@ -43,7 +43,7 @@ struct NativeFamilyView: View {
                 .frame(maxWidth: .infinity)
             }
             .background(NativeTheme.background)
-            .navigationTitle("家人与宠物")
+            .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: Int.self) { profileID in
                 if let profile = store.profiles.first(where: { $0.id == profileID }) {
                     NativeFamilyDetail(profile: profile, session: store.session) {
@@ -60,6 +60,7 @@ struct NativeFamilyView: View {
                 } else {
                     Text("此档案已不可用。").foregroundStyle(NativeTheme.secondaryText)
                         .navigationTitle("家人资料")
+                        .navigationBarTitleDisplayMode(.inline)
                 }
             }
             .refreshable { await store.loadProfiles(refresh: true) }

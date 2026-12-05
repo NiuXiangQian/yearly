@@ -244,6 +244,7 @@ struct NativePasswordView: View {
         .disabled(busy)
         .scrollContentBackground(.hidden).background(NativeTheme.background)
         .navigationTitle("修改密码")
+        .navigationBarTitleDisplayMode(.inline)
         .nativeInteractiveDismissDisabled(busy)
     }
 }
