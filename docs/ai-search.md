@@ -39,7 +39,7 @@ Web、iOS 和 Android 时间线新增「智能找回忆」。输入「去年夏�
 AI_SEARCH_ENABLED=true
 AI_SEARCH_VECTOR_URL=http://127.0.0.1:6333
 AI_SEARCH_MIN_SCORE=0.46
-AI_ANALYSIS_MODEL=gpt-6.1-sol
+AI_ANALYSIS_MODEL=gpt-6.2-sol
 OPENAI_API_KEY=在环境配置中填写
 AI_MONTHLY_BUDGET_USD=100
 ```
@@ -88,9 +88,9 @@ sudo systemctl status yearly-ai-search-docker.service
 
 ## 模型与成本
 
-后台画面描述默认使用 `gpt-6.1-sol`（low reasoning），可通过 `AI_ANALYSIS_MODEL` 在 `gpt-6.1-sol` / `gpt-4.1-mini` 间选择；在线拆解查询使用 `gpt-4.1-mini`。`text-embedding-3-small` 生成 512 维文本向量，场景检索由 Qdrant 计算相似度。
+后台画面描述、实况动态补充和自动标签默认使用 `gpt-6.2-sol`（low reasoning）。可通过 `AI_ANALYSIS_MODEL` 选择 `gpt-6.2-sol`、`gpt-6.1-sol` 或 `gpt-4.1-mini`。在线查询拆解使用 `gpt-4.1-mini`。`text-embedding-3-small` 生成 512 维文本向量，场景检索由 Qdrant 计算相似度。
 
-按当前官方标准单价记录 token 费用：GPT-6.1 Sol 输入 $2 / 百万、缓存输入 $0.10 / 百万、输出 $10 / 百万；GPT-4.1 mini 输入 $0.40 / 百万、缓存输入 $0.10 / 百万、输出 $1.60 / 百万；embedding 输入 $0.02 / 百万。Sol 每次预留 $0.10，快速模型每次预留 $0.05，embedding 预留 $0.005，成功后按含推理 token 的 usage 结算。按上海时区自然月累计，每次请求预留额度，成功后按 usage 结算，状态不明的失败保留预留额。这个计数是本应用的费用估算，不是 OpenAI 账单；不包含同一密钥在其他应用的用量。价格变更时需同步更新代码。配置预算最高为 $100，默认 $100。
+按当前官方标准单价记录 token 费用：GPT-6.2 Sol 和 GPT-6.1 Sol 在短上下文请求中均为输入 $2 / 百万、缓存输入 $0.10 / 百万、输出 $10 / 百万；GPT-4.1 mini 输入 $0.40 / 百万、缓存输入 $0.10 / 百万、输出 $1.60 / 百万；embedding 输入 $0.02 / 百万。Sol 每次预留 $0.10，快速模型每次预留 $0.05，embedding 预留 $0.005，成功后按含推理 token 的 usage 结算。按上海时区自然月累计，每次请求预留额度，成功后按 usage 结算，状态不明的失败保留预留额。这个计数是本应用的费用估算，不是 OpenAI 账单；不包含同一密钥在其他应用的用量。价格变更时需同步更新代码。配置预算最高为 $100，默认 $100。
 
 仅按人物、日期、类型查询时只需解析条件。场景查询额外生成一次查询向量。地标画面存在候选时，另为地名和可见特征批量生成向量。进程复用 OpenAI HTTP 连接，减少代理连接与 TLS 握手。反向代理应允许 180 秒读取超时。密钥仅用于 `https://api.openai.com/v1`，不会使用第三方兼容端点。
 

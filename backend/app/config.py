@@ -35,7 +35,7 @@ class Settings(BaseSettings):
     ai_search_min_score: float = Field(default=0.46, ge=0, le=1)
     openai_api_key: str = Field(default="", repr=False)
     openai_proxy_url: str = Field(default="", repr=False)
-    ai_analysis_model: Literal["gpt-4.1-mini", "gpt-6.1-sol"] = "gpt-6.1-sol"
+    ai_analysis_model: Literal["gpt-4.1-mini", "gpt-6.1-sol", "gpt-6.2-sol"] = "gpt-6.2-sol"
     ai_quality_model: Literal["gpt-4.1-mini", "gpt-6.1-sol"] = "gpt-4.1-mini"
     ai_monthly_budget_usd: float = Field(default=100, ge=0, le=100)
     face_matching_enabled: bool = False
