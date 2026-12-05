@@ -1,19 +1,12 @@
 import SwiftUI
 
-private struct NativeFaceCandidate: Decodable, Identifiable {
-    let child_id: Int
-    let name: String
-    let similarity: Double
-    let reference_thumbnail: String
-    var id: Int { child_id }
-}
 private struct NativeDetectedFace: Decodable, Identifiable {
     let id: Int
     let thumbnail: String
     let frame_seconds: Double?
     let child_id: Int?
     let ignored: Bool
-    let candidates: [NativeFaceCandidate]
+    let candidates: [MemoryMatchCandidate]
     var choice: Int { ignored ? -1 : child_id ?? 0 }
 }
 private struct NativeFaceState: Decodable {
@@ -73,23 +66,9 @@ private struct NativeFaceReview: View {
                                 }
                                 NativeSingleProfilePickerField(title: "选择人物", session: session, profiles: profiles.filter { !$0.isPet },
                                     selection: Binding(get: { choices[face.id] ?? 0 }, set: { choices[face.id] = $0 }),
-                                    emptyLabel: "待确认", ignoredLabel: "忽略这张脸")
-                                if face.child_id == nil && !face.ignored && face.candidates.isEmpty {
-                                    Text("没有足够相似的已确认样本，请手动选择。").font(.caption).foregroundStyle(.secondary)
-                                }
-                                ForEach(face.candidates) { candidate in
-                                    Button {
-                                        choices[face.id] = candidate.child_id
-                                    } label: {
-                                        NativeProfileChoiceRow(title: "可能是 \(candidate.name)",
-                                            detail: "相似度 \(candidate.similarity.formatted(.number.precision(.fractionLength(2))))，供人工判断",
-                                            selected: choices[face.id] == candidate.child_id) {
-                                            NativeFaceThumbnail(source: candidate.reference_thumbnail)
-                                        }
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel("选择推荐档案 \(candidate.name)")
-                                }
+                                    emptyLabel: "待确认", ignoredLabel: "忽略这张脸",
+                                    suggestions: face.candidates.map(\.profileSuggestion))
+                                    .disabled(busy)
                             }.padding(.vertical, 6)
                         }
                         if !state.faces.isEmpty {

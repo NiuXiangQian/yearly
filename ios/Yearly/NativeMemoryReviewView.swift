@@ -383,7 +383,10 @@ struct NativeMemoryReviewView: View {
                 }
             }
             sourceButton(media, seconds: face.frame_seconds)
-            MemoryCandidateChoices(candidates: face.candidates, choice: faceChoice(face), busy: store.busy)
+            NativeSingleProfilePickerField(title: "关联人物", session: store.session, profiles: store.people,
+                selection: faceChoice(face), emptyLabel: "待确认", ignoredLabel: "忽略这张脸",
+                suggestions: face.candidates.map(\.profileSuggestion))
+                .disabled(store.busy)
             if let candidate = face.candidates.first, face.child_id == nil, !face.ignored {
                 Button("这不是\(candidate.name)") {
                     Task {
@@ -391,9 +394,6 @@ struct NativeMemoryReviewView: View {
                     }
                 }.buttonStyle(.borderless).frame(minHeight: 44).disabled(store.busy)
             }
-            NativeSingleProfilePickerField(title: "关联人物", session: store.session, profiles: store.people,
-                selection: faceChoice(face), emptyLabel: "待确认", ignoredLabel: "忽略这张脸")
-                .disabled(store.busy)
             Button(faceChoice(face).wrappedValue == -1 ? "忽略人脸" : "保存人物确认") {
                 Task { if await store.confirm(face: face, mediaID: media.id) { onUpdated() } }
             }
@@ -415,9 +415,9 @@ struct NativeMemoryReviewView: View {
                 }
             }
             sourceButton(media, seconds: dog.frame_seconds)
-            MemoryCandidateChoices(candidates: dog.candidates, choice: dogChoice(dog, mediaID: media.id), busy: store.busy)
             NativeSingleProfilePickerField(title: "关联宠物", session: store.session, profiles: store.dogs,
-                selection: dogChoice(dog, mediaID: media.id), emptyLabel: "待确认", ignoredLabel: "忽略这只宠物")
+                selection: dogChoice(dog, mediaID: media.id), emptyLabel: "待确认", ignoredLabel: "忽略这只宠物",
+                suggestions: dog.candidates.map(\.profileSuggestion))
                 .disabled(store.busy)
             Button("确认宠物") { Task { await store.confirm(dog: dog, mediaID: media.id); onUpdated() } }
                 .buttonStyle(NativeActionStyle(kind: .primary)).disabled(store.busy || dogChoice(dog, mediaID: media.id).wrappedValue == dog.choice)
@@ -453,27 +453,9 @@ private struct MemoryReviewThumbnail: View {
             .accessibilityLabel("识别区域")
     }
 }
-private struct MemoryCandidateChoices: View {
-    let candidates: [MemoryMatchCandidate]
-    @Binding var choice: Int
-    let busy: Bool
-    var body: some View {
-        if candidates.isEmpty { Text("没有足够相似的参考样本，请手动选择。").font(.caption).foregroundStyle(.secondary) }
-        ForEach(candidates) { candidate in
-            Button {
-                choice = candidate.child_id
-            } label: {
-                NativeProfileChoiceRow(title: "可能是 \(candidate.name)",
-                    detail: "相似度 \(candidate.similarity.formatted(.number.precision(.fractionLength(2))))，供人工判断",
-                    selected: choice == candidate.child_id) {
-                    MemoryReviewThumbnail(source: candidate.reference_thumbnail, width: 56, height: 64)
-                }
-                .padding(.horizontal, 10)
-                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
-            }
-            .buttonStyle(.plain).disabled(busy)
-            .accessibilityLabel("选择推荐档案 \(candidate.name)")
-        }
+extension MemoryMatchCandidate {
+    var profileSuggestion: NativeProfileSuggestion {
+        NativeProfileSuggestion(id: child_id, name: name, similarity: similarity, thumbnail: reference_thumbnail)
     }
 }
 

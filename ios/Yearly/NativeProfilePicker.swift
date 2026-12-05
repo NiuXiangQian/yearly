@@ -42,35 +42,11 @@ private let onProfileSelectionColor = Color(UIColor {
     $0.userInterfaceStyle == .dark ? UIColor(red: 0.09, green: 0.18, blue: 0.13, alpha: 1) : .white
 })
 
-struct NativeProfileChoiceRow<Portrait: View>: View {
-    let title: String
-    let detail: String?
-    let selected: Bool
-    @ViewBuilder var portrait: () -> Portrait
-
-    var body: some View {
-        HStack(spacing: 12) {
-            portrait().accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.body.weight(.medium)).foregroundStyle(.primary)
-                if let detail {
-                    Text(detail).font(.footnote).foregroundStyle(NativeTheme.secondaryText)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                .font(.title3.weight(.medium))
-                .foregroundStyle(selected ? profileSelectionColor : NativeTheme.secondaryText)
-                .accessibilityHidden(true)
-        }
-        .padding(.vertical, 7)
-        .frame(minHeight: 48)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(title)
-        .accessibilityValue(detail ?? "")
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
+struct NativeProfileSuggestion: Identifiable {
+    let id: Int
+    let name: String
+    let similarity: Double
+    let thumbnail: String
 }
 
 struct NativeProfilePicker: View {
@@ -227,15 +203,15 @@ struct NativeProfilePicker: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(NativeTheme.secondaryText)
                     .accessibilityAddTraits(.isHeader)
-                NativeProfileGrid(session: session, profiles: profiles, selection: selection) { profile in
+                NativeProfileGrid(session: session, profiles: profiles, selection: selection) { id in
                     NativeInputHistory.shared.record(search, for: historyKey)
                     if singleSelection {
-                        selection = [profile.id]
+                        selection = [id]
                         dismiss()
-                    } else if selection.contains(profile.id) {
-                        selection.remove(profile.id)
+                    } else if selection.contains(id) {
+                        selection.remove(id)
                     } else {
-                        selection.insert(profile.id)
+                        selection.insert(id)
                     }
                 }
             }
@@ -284,9 +260,9 @@ struct NativeInlineProfilePicker: View {
             if visibleProfiles.isEmpty {
                 Text("暂无可选档案").foregroundStyle(NativeTheme.secondaryText)
             } else {
-                NativeProfileGrid(session: session, profiles: visibleProfiles, selection: selection) { profile in
-                    if selection.contains(profile.id) { selection.remove(profile.id) }
-                    else { selection.insert(profile.id) }
+                NativeProfileGrid(session: session, profiles: visibleProfiles, selection: selection) { id in
+                    if selection.contains(id) { selection.remove(id) }
+                    else { selection.insert(id) }
                 }
                 .padding(.vertical, 4)
                 if !showsAllProfiles && profiles.count > quickLimit {
@@ -316,27 +292,57 @@ private struct NativeProfileGrid: View {
     let session: NativeSession
     let profiles: [UploadProfile]
     let selection: Set<Int>
-    let select: (UploadProfile) -> Void
+    var suggestions: [NativeProfileSuggestion] = []
+    let select: (Int) -> Void
     @ScaledMetric(relativeTo: .caption) private var tileWidth: CGFloat = 68
 
     var body: some View {
         let names = Dictionary(grouping: profiles, by: \.displayName)
+        let suggestedIDs = Set(suggestions.map(\.id))
         LazyVGrid(columns: [GridItem(.adaptive(minimum: tileWidth, maximum: max(100, tileWidth)), spacing: 8)],
                   alignment: .leading, spacing: 8) {
-            ForEach(profiles) { profile in
-                profileButton(profile, showsDetail: (names[profile.displayName]?.count ?? 0) > 1)
+            ForEach(suggestions) { suggestion in
+                suggestionButton(suggestion)
+            }
+            ForEach(profiles.filter { !suggestedIDs.contains($0.id) }) { profile in
+                profileButton(profile, showsDetail: !suggestions.isEmpty || (names[profile.displayName]?.count ?? 0) > 1)
             }
         }
     }
 
     private func profileButton(_ profile: UploadProfile, showsDetail: Bool) -> some View {
-        let selected = selection.contains(profile.id)
-        let shape = RoundedRectangle(cornerRadius: 12)
         let detail = profile.status == "archived" ? "\(profile.portraitSubtitle) · 已归档" : profile.portraitSubtitle
-        return Button { select(profile) } label: {
+        let subtitle = profile.name == profile.displayName ? detail : profile.name
+        return tile(id: profile.id, name: profile.displayName, subtitle: showsDetail ? subtitle : nil, accessibilityDetail: detail) {
+            NativeFamilyAvatar(session: session, mediaID: profile.avatar_media_id, name: profile.displayName,
+                               pet: profile.isPet, color: profile.portraitColor, size: 36)
+        }
+    }
+
+    private func suggestionButton(_ suggestion: NativeProfileSuggestion) -> some View {
+        let similarity = suggestion.similarity.formatted(.number.precision(.fractionLength(2)))
+        return tile(id: suggestion.id, name: suggestion.name, subtitle: "可能是 · \(similarity)",
+                    accessibilityDetail: "推荐档案，相似度 \(similarity)，供人工判断") {
+            if let raw = suggestion.thumbnail.split(separator: ",").last,
+               let data = Data(base64Encoded: String(raw)), let image = UIImage(data: data) {
+                Image(uiImage: image).resizable().scaledToFill()
+                    .frame(width: 36, height: 36).clipShape(Circle())
+            } else {
+                let profile = profiles.first { $0.id == suggestion.id }
+                NativeFamilyAvatar(session: session, mediaID: profile?.avatar_media_id, name: suggestion.name,
+                                   pet: profile?.isPet ?? false, color: profile?.portraitColor ?? ProfileColor.color(nil), size: 36)
+            }
+        }
+    }
+
+    private func tile<Portrait: View>(id: Int, name: String, subtitle: String?, accessibilityDetail: String,
+                                      @ViewBuilder portrait: () -> Portrait) -> some View {
+        let selected = selection.contains(id)
+        let shape = RoundedRectangle(cornerRadius: 12)
+        return Button { select(id) } label: {
             VStack(spacing: 6) {
-                NativeFamilyAvatar(session: session, mediaID: profile.avatar_media_id, name: profile.displayName,
-                                   pet: profile.isPet, color: profile.portraitColor, size: 36)
+                portrait()
+                    .accessibilityHidden(true)
                     .overlay(alignment: .bottomTrailing) {
                         if selected {
                             Image(systemName: "checkmark")
@@ -348,13 +354,13 @@ private struct NativeProfileGrid: View {
                                 .accessibilityHidden(true)
                         }
                     }
-                Text(profile.displayName)
+                Text(name)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.primary)
                     .multilineTextAlignment(.center)
                     .lineLimit(2, reservesSpace: true)
-                if showsDetail {
-                    Text(profile.name == profile.displayName ? detail : profile.name)
+                if let subtitle {
+                    Text(subtitle)
                         .font(.caption2).foregroundStyle(NativeTheme.secondaryText)
                         .multilineTextAlignment(.center).lineLimit(2, reservesSpace: true)
                 }
@@ -369,8 +375,8 @@ private struct NativeProfileGrid: View {
             .contentShape(shape)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(profile.displayName)
-        .accessibilityValue(detail)
+        .accessibilityLabel(name)
+        .accessibilityValue(accessibilityDetail)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
@@ -380,42 +386,74 @@ struct NativeSingleProfilePickerField: View {
     let session: NativeSession
     let profiles: [UploadProfile]
     @Binding var selection: Int
-    var emptyLabel = "请选择"
+    var emptyLabel = "未选择"
     var ignoredLabel: String? = nil
+    var suggestions: [NativeProfileSuggestion] = []
     @State private var choosing = false
 
-    private var shortcuts: [NativeProfilePicker.Shortcut] {
-        var options = [NativeProfilePicker.Shortcut(title: emptyLabel, symbol: "person.crop.circle.badge.questionmark",
-            selected: { selection == 0 }, action: { selection = 0 })]
-        if let ignoredLabel {
-            options.append(.init(title: ignoredLabel, symbol: "eye.slash", selected: { selection == -1 }, action: { selection = -1 }))
+    private var visibleProfiles: [UploadProfile] {
+        let suggestedIDs = Set(suggestions.map(\.id))
+        let quickProfiles = profiles.filter { !suggestedIDs.contains($0.id) }
+        let limit = max(1, 4 - suggestions.count)
+        var visible = Array(quickProfiles.prefix(limit))
+        if !visible.contains(where: { $0.id == selection }),
+           let selected = quickProfiles.first(where: { $0.id == selection }) {
+            visible = Array(visible.prefix(limit - 1)) + [selected]
         }
-        return options
+        return visible + profiles.filter { suggestedIDs.contains($0.id) }
     }
 
     var body: some View {
-        let summary = profiles.first { $0.id == selection }?.displayName ?? (selection == -1 ? ignoredLabel : nil) ?? emptyLabel
-        Button { choosing = true } label: {
-            HStack(spacing: 8) {
-                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
-                Spacer(minLength: 4)
-                Text(summary).font(.subheadline).foregroundStyle(NativeTheme.secondaryText).lineLimit(2)
-                Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
-                    .foregroundStyle(NativeTheme.secondaryText).accessibilityHidden(true)
+        let visible = visibleProfiles
+        let shownIDs = Set(visible.map(\.id)).union(suggestions.map(\.id))
+        let canBrowse = profiles.contains { !shownIDs.contains($0.id) }
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            if visible.isEmpty && suggestions.isEmpty {
+                Text("暂无可选档案").font(.footnote).foregroundStyle(NativeTheme.secondaryText)
+            } else {
+                NativeProfileGrid(session: session, profiles: visible, selection: [selection], suggestions: suggestions) {
+                    selection = $0
+                }
             }
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { actions(canBrowse: canBrowse) }
+                    .fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: 0) { actions(canBrowse: canBrowse) }
+            }
         }
-        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .sheet(isPresented: $choosing) {
             NavigationStack {
                 NativeProfilePicker(title: title, session: session, profiles: profiles,
-                    selection: Binding(get: { [selection] }, set: { selection = $0.first ?? 0 }),
-                    shortcuts: shortcuts, singleSelection: true, showsDone: false)
+                    selection: Binding(get: { selection > 0 ? [selection] : [] }, set: { selection = $0.first ?? 0 }),
+                    singleSelection: true, showsDone: false)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) { Button("取消") { choosing = false } }
                     }
             }
         }
+    }
+
+    @ViewBuilder private func actions(canBrowse: Bool) -> some View {
+        shortcut(emptyLabel, id: 0, symbol: "person.crop.circle.badge.questionmark")
+        if let ignoredLabel {
+            shortcut(ignoredLabel, id: -1, symbol: "eye.slash")
+        }
+        if canBrowse {
+            Button { choosing = true } label: {
+                Label("全部档案", systemImage: "magnifyingglass")
+            }
+            .buttonStyle(NativeActionStyle(kind: .quiet, compact: true, accent: profileSelectionColor))
+        }
+    }
+
+    private func shortcut(_ title: String, id: Int, symbol: String) -> some View {
+        let selected = selection == id
+        return Button { selection = id } label: {
+            Label(title, systemImage: selected ? "checkmark" : symbol)
+        }
+        .buttonStyle(NativeActionStyle(kind: selected ? .secondary : .quiet, compact: true, accent: profileSelectionColor))
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
