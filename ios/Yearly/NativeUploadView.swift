@@ -10,6 +10,12 @@ struct NativeUploadView: View {
         case history = "已结束"
     }
 
+    private struct ProfileConfirmation: Identifiable {
+        let ids: Set<UUID>
+        let includePreparing: Bool
+        var id: Set<UUID> { ids }
+    }
+
     @ObservedObject var queue: UploadQueue
     @ObservedObject var session: NativeSession
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -37,6 +43,8 @@ struct NativeUploadView: View {
     @State private var expandedTaskID: UUID?
     @State private var previewItem: UploadItem?
     @State private var warningConfirmation: Set<UUID>?
+    @State private var profileConfirmation: ProfileConfirmation?
+    @State private var pendingProfileIDs: Set<Int> = []
     @State private var deletingCache: UploadItem?
 
     private var draft: UploadQueue.BatchDraft { queue.batchDraft }
@@ -592,6 +600,34 @@ struct NativeUploadView: View {
         }
     }
 
+    private func uploadProfilePicker(_ confirmation: ProfileConfirmation) -> some View {
+        NavigationStack {
+            NativeProfilePicker(title: "关联人物与宠物？", session: session, profiles: profiles,
+                selection: $pendingProfileIDs, showsDone: false,
+                hint: "可为本批文件选择人物和宠物，也可以直接上传。")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") { profileConfirmation = nil }
+                    }
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    Button {
+                        selectPeople(pendingProfileIDs)
+                        profileConfirmation = nil
+                        startUpload(confirmation.ids, includePreparing: confirmation.includePreparing)
+                    } label: {
+                        Text(pendingProfileIDs.isEmpty ? "不关联，直接上传" : "关联并上传")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(NativeActionStyle(kind: .primary))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(.bar)
+                }
+        }
+        .tint(NativeTheme.accent)
+    }
+
     private func taskProgress(_ item: UploadItem) -> ByteProgress? {
         if item.phase == .preparing {
             let bytesRead = queue.preparations[item.id]?.bytesRead ?? 0
@@ -957,11 +993,14 @@ struct NativeUploadView: View {
             .sheet(isPresented: $showPicker) {
                 NativePhotoPicker(onFinish: addSelectedMedia)
             }
+            .sheet(item: $profileConfirmation) { confirmation in
+                uploadProfilePicker(confirmation)
+            }
             .alert("部分原件有说明", isPresented: Binding(
                 get: { warningConfirmation != nil },
                 set: { if !$0 { warningConfirmation = nil } }
             ), presenting: warningConfirmation) { ids in
-                Button("继续上传") { startUpload(ids, includePreparing: false) }
+                Button("继续上传") { confirmUploadProfiles(ids, includePreparing: false) }
                 Button("返回检查", role: .cancel) { }
             } message: { _ in
                 Text("部分文件包含编辑版本或元数据提示。可返回任务列表，展开对应文件查看。")
@@ -1004,7 +1043,16 @@ struct NativeUploadView: View {
         guard !selected.isEmpty else { return }
         let ids = Set(selected.map(\.id))
         if !includePreparing, selected.contains(where: { !$0.warning.isEmpty }) { warningConfirmation = ids }
-        else { startUpload(ids, includePreparing: includePreparing) }
+        else { confirmUploadProfiles(ids, includePreparing: includePreparing) }
+    }
+
+    private func confirmUploadProfiles(_ ids: Set<UUID>, includePreparing: Bool) {
+        if draft.profileIDs.isEmpty {
+            pendingProfileIDs = []
+            profileConfirmation = ProfileConfirmation(ids: ids, includePreparing: includePreparing)
+        } else {
+            startUpload(ids, includePreparing: includePreparing)
+        }
     }
 
     private func startUpload(_ ids: Set<UUID>, includePreparing: Bool) {
