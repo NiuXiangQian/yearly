@@ -230,8 +230,6 @@ struct NativeTimelineView: View {
     let appendToDay: (String) -> Void
     @Environment(\.scenePhase) private var timelineScenePhase
     @State private var showingFilter = false
-    @State private var checkingFamilyProfile = false
-    @State private var familyProfileMessage: String?
     @State private var showingAISearch = false
     @State private var showingPhotoMap = false
     @State private var shareRequest: NativeShareRequest?
@@ -384,7 +382,7 @@ struct NativeTimelineView: View {
                 }
             } else {
                 if !store.loading || !store.items.isEmpty {
-                    LabeledContent(store.usesUploadOrder ? "上传记录" : store.containsMe ? "回忆" : "所有回忆",
+                    LabeledContent(store.usesUploadOrder ? "上传记录" : store.hasFilters ? "回忆" : "所有回忆",
                                    value: "\(store.total) 项")
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(NativeTheme.secondaryText)
@@ -415,7 +413,7 @@ struct NativeTimelineView: View {
                 VStack(spacing: 16) {
                     Image(systemName: store.hasFilters ? "line.3.horizontal.decrease.circle" : "photo.on.rectangle.angled")
                         .font(.system(size: 40, weight: .light)).foregroundStyle(NativeTheme.accent)
-                    Text(store.containsMe ? "当前筛选下没有关联到你的回忆" : store.hasFilters ? "没有符合条件的影像" : "还没有家庭回忆")
+                    Text(store.hasFilters ? "没有符合条件的影像" : "还没有家庭回忆")
                         .font(.headline).multilineTextAlignment(.center)
                     Text(store.showingUploads ? "这批影像已移除或暂时无法查看。" : store.hasFilters ? "试试调整筛选条件。" : "从上传页添加第一张照片或视频。")
                         .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
@@ -799,31 +797,6 @@ struct NativeTimelineView: View {
         if store.useDateRange { labels.append(NativeDay.string(store.startDate) + " 至 " + NativeDay.string(store.endDate)) }
         return labels.joined(separator: " · ")
     }
-    private var containsMeButton: some View {
-        Button {
-            if store.containsMe {
-                store.setContainsMe(false)
-            } else {
-                checkingFamilyProfile = true
-                Task {
-                    defer { checkingFamilyProfile = false }
-                    do {
-                        try await store.session.refreshAccount()
-                        if store.familyProfileID != nil { store.setContainsMe(true) }
-                        else { familyProfileMessage = "请联系管理员关联你的家人档案。" }
-                    } catch {
-                        if store.session.account != nil { familyProfileMessage = friendly(error) }
-                    }
-                }
-            }
-        } label: {
-            Text("包含我的").fontWeight(store.containsMe ? .bold : .regular)
-        }
-        .disabled(checkingFamilyProfile)
-        .accessibilityAddTraits(store.containsMe ? .isSelected : [])
-        .accessibilityIdentifier("timeline-contains-me")
-    }
-
     private var filterButton: some View {
         Button { showingFilter = true } label: {
             Image(systemName: filterCount == 0 ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
@@ -892,9 +865,6 @@ struct NativeTimelineView: View {
             .navigationTitle(store.showingUploads ? "刚上传的回忆" : "")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    if !store.isFocused { containsMeButton }
-                }
                 ToolbarItem(placement: .topBarTrailing) {
                     if store.session.canEdit {
                         Button(selecting ? "取消" : "选择") { selecting.toggle(); chosen = [] }
@@ -914,10 +884,7 @@ struct NativeTimelineView: View {
                 chosen = []
             }
             .onChange(of: store.uploaderID) { _ in selecting = false; chosen = [] }
-            .onChange(of: store.containsMe) { _ in selecting = false; chosen = [] }
-            .onChange(of: store.familyProfileID) { _ in
-                if store.containsMe { selecting = false; chosen = [] }
-            }
+            .onChange(of: store.selected) { _ in selecting = false; chosen = [] }
             .onChange(of: store.byUpload) { _ in selecting = false; chosen = [] }
             .onChange(of: store.anchorMediaID) { _ in
                 selecting = false
@@ -927,11 +894,6 @@ struct NativeTimelineView: View {
             .task { await store.loadProfiles(); await store.loadUploaders() }
             .task(id: isActive && timelineScenePhase == .active) {
                 if isActive && timelineScenePhase == .active { try? await store.session.refreshAccount() }
-            }
-            .alert("包含我的", isPresented: Binding(get: { familyProfileMessage != nil }, set: { if !$0 { familyProfileMessage = nil } })) {
-                Button("知道了", role: .cancel) {}
-            } message: {
-                Text(familyProfileMessage ?? "")
             }
             .onReceive(store.session.uploadsChanged) { _ in
                 guard isActive, !refreshing, !selecting, !store.isFocused, store.anchorDay == nil, !railHeld else { return }
@@ -989,7 +951,7 @@ struct NativeTimelineView: View {
                 }
             }
             .nativeSheet(isPresented: $showingFilter) {
-                NativeTimelineFilters(store: store, showsBatch: true, showsContainsMe: true)
+                NativeTimelineFilters(store: store, showsBatch: true)
             }
             .fullScreenCover(isPresented: $showingAISearch) {
                 NativeAISearch(store: store, onUpdated: { Task { await store.load(refresh: true) } }, onLocate: { item in

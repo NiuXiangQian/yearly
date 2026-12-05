@@ -4,19 +4,16 @@ struct NativeTimelineFilterSelection: Equatable {
     var uploaderID: Int?
     var batchName: String
     var selected: Set<Int>
-    var containsMe: Bool
     var mediaType: String
     var restriction: NativeMediaRestriction?
     var useDateRange: Bool
     var start: Date
     var end: Date
 
-    @MainActor init(store: NativeTimelineStore, restriction: NativeMediaRestriction? = nil,
-                    batchName: String = "", containsMe: Bool = false) {
+    @MainActor init(store: NativeTimelineStore, restriction: NativeMediaRestriction? = nil, batchName: String = "") {
         uploaderID = store.uploaderID
         self.batchName = batchName
         selected = store.selected
-        self.containsMe = containsMe
         mediaType = store.mediaType
         self.restriction = restriction
         useDateRange = store.useDateRange
@@ -28,7 +25,6 @@ struct NativeTimelineFilterSelection: Equatable {
         uploaderID = nil
         batchName = ""
         selected = []
-        containsMe = false
         mediaType = ""
         restriction = nil
         useDateRange = false
@@ -43,19 +39,17 @@ struct NativeTimelineFilters: View {
     private let dateTitle: String
     private let showsRestriction: Bool
     private let showsBatch: Bool
-    private let showsContainsMe: Bool
     private let onApply: (NativeTimelineFilterSelection) -> Void
     @State private var uploaderSearch = ""
     @FocusState private var uploaderSearchFocused: Bool
     private var uploaderTerm: String { uploaderSearch.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var historyKey: NativeInputHistory.Key { .account(.uploaderSearch, scope: store.session.cacheScope) }
 
-    init(store: NativeTimelineStore, showsBatch: Bool = false, showsContainsMe: Bool = false) {
+    init(store: NativeTimelineStore, showsBatch: Bool = false) {
         let selection = NativeTimelineFilterSelection(store: store, restriction: store.restriction,
-                                                      batchName: showsBatch ? store.batchName : "",
-                                                      containsMe: showsContainsMe && store.containsMe)
+                                                      batchName: showsBatch ? store.batchName : "")
         self.init(store: store, filters: selection, dateTitle: store.usesUploadOrder ? "上传日期" : "归档日期",
-                  showsRestriction: true, showsBatch: showsBatch, showsContainsMe: showsContainsMe) { filters in
+                  showsRestriction: true, showsBatch: showsBatch) { filters in
             store.uploaderID = filters.uploaderID
             if showsBatch { store.batchName = filters.batchName }
             store.selected = filters.selected
@@ -64,18 +58,16 @@ struct NativeTimelineFilters: View {
             store.useDateRange = filters.useDateRange
             store.startDate = filters.start
             store.endDate = filters.end
-            if showsContainsMe { store.setContainsMe(filters.containsMe) }
         }
     }
 
     init(store: NativeTimelineStore, filters: NativeTimelineFilterSelection, dateTitle: String, showsRestriction: Bool = false,
-         showsBatch: Bool = false, showsContainsMe: Bool = false,
+         showsBatch: Bool = false,
          onApply: @escaping (NativeTimelineFilterSelection) -> Void) {
         self.store = store
         self.dateTitle = dateTitle
         self.showsRestriction = showsRestriction
         self.showsBatch = showsBatch
-        self.showsContainsMe = showsContainsMe
         self.onApply = onApply
         _filters = State(initialValue: filters)
     }
@@ -83,6 +75,11 @@ struct NativeTimelineFilters: View {
     var body: some View {
         NavigationStack {
             Form {
+                NativeTimelineProfileFilter(session: store.session, profiles: store.profiles,
+                                            currentProfileID: store.familyProfileID, loading: store.profilesLoading,
+                                            error: store.profilesError, selection: $filters.selected) {
+                    Task { await store.loadProfiles(refresh: true) }
+                }
                 Section("影像") {
                     if dynamicTypeSize.isAccessibilitySize {
                         mediaPicker.pickerStyle(.menu)
@@ -157,22 +154,6 @@ struct NativeTimelineFilters: View {
                         Button("重新读取上传人") { Task { await store.loadUploaders(refresh: true) } }
                     }
                 }
-                Section("人物与宠物") {
-                    if showsContainsMe && (store.familyProfileID != nil || filters.containsMe) {
-                        Toggle("包含我的", isOn: $filters.containsMe)
-                    }
-                    if store.profiles.isEmpty {
-                        if store.profilesLoading { ProgressView("正在读取档案…") }
-                        else if store.profilesError.isEmpty { Text("暂无档案").foregroundStyle(NativeTheme.secondaryText) }
-                    } else {
-                        NativeProfilePickerLink(title: "影像中的家人", session: store.session, profiles: store.profiles,
-                            selection: $filters.selected, emptyLabel: "全部家人与宠物", emptySymbol: "person.2")
-                    }
-                    if !store.profilesError.isEmpty {
-                        Text(store.profilesError).font(.footnote).foregroundStyle(.red)
-                        Button("重新读取档案") { Task { await store.loadProfiles(refresh: true) } }
-                    }
-                }
                 Section {
                     Toggle("指定日期范围", isOn: $filters.useDateRange)
                     if filters.useDateRange {
@@ -213,4 +194,46 @@ struct NativeTimelineFilters: View {
         .accessibilityIdentifier("media-type-filter")
     }
 
+}
+
+private struct NativeTimelineProfileFilter: View {
+    let session: NativeSession
+    let profiles: [UploadProfile]
+    let currentProfileID: Int?
+    let loading: Bool
+    let error: String
+    @Binding var selection: Set<Int>
+    let retry: () -> Void
+
+    private var orderedProfiles: [UploadProfile] {
+        guard let current = profiles.first(where: { $0.id == currentProfileID }) else { return profiles }
+        return [current] + profiles.filter { $0.id != current.id }
+    }
+
+    var body: some View {
+        Section {
+            if !profiles.isEmpty {
+                NativeProfileGrid(session: session, profiles: orderedProfiles, selection: selection,
+                                  currentProfileID: currentProfileID) { id in
+                    if selection.contains(id) { selection.remove(id) }
+                    else { selection.insert(id) }
+                }
+                .padding(.vertical, 4)
+            } else if loading {
+                ProgressView("正在读取档案…")
+            } else if error.isEmpty {
+                Text("暂无档案").foregroundStyle(.secondary)
+            }
+            if !error.isEmpty {
+                Text(error).font(.footnote).foregroundStyle(NativeTheme.inputError)
+                Button("重新读取档案", action: retry)
+            }
+        } header: {
+            HStack {
+                Text("人物与宠物")
+                Spacer(minLength: 8)
+                if !selection.isEmpty { Text("已选 \(selection.count) 个").monospacedDigit() }
+            }
+        }
+    }
 }

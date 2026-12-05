@@ -288,11 +288,12 @@ struct NativeInlineProfilePicker: View {
     }
 }
 
-private struct NativeProfileGrid: View {
+struct NativeProfileGrid: View {
     let session: NativeSession
     let profiles: [UploadProfile]
     let selection: Set<Int>
     var suggestions: [NativeProfileSuggestion] = []
+    var currentProfileID: Int? = nil
     let select: (Int) -> Void
     @ScaledMetric(relativeTo: .caption) private var tileWidth: CGFloat = 68
 
@@ -313,7 +314,8 @@ private struct NativeProfileGrid: View {
     private func profileButton(_ profile: UploadProfile, showsDetail: Bool) -> some View {
         let detail = profile.status == "archived" ? "\(profile.portraitSubtitle) · 已归档" : profile.portraitSubtitle
         let subtitle = profile.name == profile.displayName ? detail : profile.name
-        return tile(id: profile.id, name: profile.displayName, subtitle: showsDetail ? subtitle : nil, accessibilityDetail: detail) {
+        return tile(id: profile.id, name: profile.displayName, subtitle: showsDetail ? subtitle : nil,
+                    accessibilityDetail: detail, isCurrentProfile: profile.id == currentProfileID) {
             NativeFamilyAvatar(session: session, mediaID: profile.avatar_media_id, name: profile.displayName,
                                pet: profile.isPet, color: profile.portraitColor, size: 36)
         }
@@ -336,6 +338,7 @@ private struct NativeProfileGrid: View {
     }
 
     private func tile<Portrait: View>(id: Int, name: String, subtitle: String?, accessibilityDetail: String,
+                                      isCurrentProfile: Bool = false,
                                       @ViewBuilder portrait: () -> Portrait) -> some View {
         let selected = selection.contains(id)
         let shape = RoundedRectangle(cornerRadius: 12)
@@ -343,6 +346,17 @@ private struct NativeProfileGrid: View {
             VStack(spacing: 6) {
                 portrait()
                     .accessibilityHidden(true)
+                    .overlay(alignment: .topLeading) {
+                        if isCurrentProfile {
+                            Text("我")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(NativeTheme.accent)
+                                .padding(.horizontal, 4).padding(.vertical, 1)
+                                .background(NativeTheme.surface, in: Capsule())
+                                .offset(x: -4, y: -2)
+                                .accessibilityHidden(true)
+                        }
+                    }
                     .overlay(alignment: .bottomTrailing) {
                         if selected {
                             Image(systemName: "checkmark")
@@ -375,7 +389,7 @@ private struct NativeProfileGrid: View {
             .contentShape(shape)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(name)
+        .accessibilityLabel(isCurrentProfile ? Text("\(name)，我") : Text(name))
         .accessibilityValue(accessibilityDetail)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }

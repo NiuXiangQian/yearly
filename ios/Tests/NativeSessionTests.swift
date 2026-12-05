@@ -61,7 +61,11 @@ private final class SessionHTTP: URLProtocol {
         case "/yearly/api/uploaders": body = Self.uploadersEmpty ? "[]" : "[{\"id\":1,\"username\":\"synthetic\",\"nickname\":\"\(Self.nickname)\"},{\"id\":2,\"username\":\"other\",\"nickname\":\"明月\"}]"
         case "/yearly/api/users":
             if Self.usersFail { status = 503; body = #"{"detail":"Synthetic failure"}"# }
-            else { body = request.httpMethod == "POST" ? #"{"id":3}"# : #"[{"id":1,"username":"synthetic","role":"admin","active":true},{"id":2,"username":"other","role":"member","active":false}]"# }
+            else if request.httpMethod == "POST" { body = #"{"id":3}"# }
+            else {
+                let profileID = Self.familyProfileID.map(String.init) ?? "null"
+                body = #"[{"id":1,"username":"synthetic","role":"admin","active":true,"family_profile_id":\#(profileID)},{"id":2,"username":"other","role":"member","active":false}]"#
+            }
         case "/yearly/api/users/1", "/yearly/api/users/2": body = #"{"ok":true}"#
         case "/yearly/api/audit-logs": body = #"{"items":[{"id":1,"actor_name":"synthetic","resource_type":"media","resource_id":"42","action":"update","created_at":"2026-11-09T07:00:00.123","changes":{"title":{"before":"old","after":"new"},"password":{"changed":true},"tags":{"before":[],"after":["family"]},"faces":{"before":[],"after":[{"face_id":21,"child_id":7,"ignored":false}]}}}],"total":1}"#
         case "/yearly/api/ai-search":
@@ -131,14 +135,6 @@ private final class SessionHTTP: URLProtocol {
             if Self.timelineFails { status = 503; body = "{}"; break }
             let params = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
             let more = params.contains { $0.name == "cursor" }
-            if params.contains(URLQueryItem(name: "contains_me", value: "true")) {
-                let expected = params.first { $0.name == "expected_family_profile_id" }?.value
-                guard let id = Self.familyProfileID, expected == String(id) else {
-                    status = 409; body = #"{"detail":"家人档案已更新"}"#; break
-                }
-                body = "{\"items\":[{\"id\":\(id),\"kind\":\"media\"}],\"total\":1,\"next_cursor\":\"contains-me-next\"}"
-                break
-            }
             if more && Self.olderTimelineFails { status = 503; break }
             if params.contains(URLQueryItem(name: "anchor_day", value: "2020-01-03")) {
                 if params.contains(URLQueryItem(name: "before", value: "true")) {
@@ -736,21 +732,24 @@ private final class SessionHTTP: URLProtocol {
         try await accounts.save(existing: accounts.users[0], username: "synthetic", nickname: "  青禾  ", password: "", role: "admin", active: true, familyProfileID: 21)
         precondition(session.account?.id == 1 && session.account?.displayName == "青禾" && !store.values.isEmpty, "nickname updates the current session without signing out")
         precondition(timeline.familyProfileID == 21 && session.account?.family_profile_id == 21)
-        timeline.setContainsMe(true)
-        await timeline.load()
-        precondition(timeline.items.map(\.id) == [21])
+        timeline.selected = [21, 7]
+        await timeline.load(refresh: true)
+        let profileQuery = URLComponents(url: SessionHTTP.requests.last!.url!, resolvingAgainstBaseURL: false)!.queryItems!
+        precondition(profileQuery.filter { $0.name == "child_id" }.compactMap(\.value) == ["7", "21"])
+        let selectedQueryKey = timeline.queryKey
+        let selectedWindow = timeline.items.map(\.stableID)
         SessionHTTP.familyProfileID = 22
-        await timeline.load(more: true)
-        precondition(timeline.items.isEmpty && timeline.familyProfileID == 22 && timeline.containsMe,
-                     "a reassigned profile clears the old result window before showing the new profile")
-        await timeline.load()
-        precondition(timeline.items.map(\.id) == [22])
+        try await session.refreshAccount()
+        precondition(timeline.familyProfileID == 22 && timeline.selected == [21, 7]
+                     && timeline.queryKey == selectedQueryKey && timeline.items.map(\.stableID) == selectedWindow,
+                     "relinking the account updates the marker without replacing the explicit profile selection")
         timeline.resetFilters()
-        precondition(!timeline.containsMe && !timeline.hasFilters)
+        precondition(timeline.selected.isEmpty && !timeline.hasFilters)
         await timeline.loadUploaders()
         precondition(timeline.uploaders[0].displayName == "青禾" && timeline.uploaders[1].displayName == "明月", "nickname write invalidates cached uploader names")
         try await accounts.save(existing: accounts.users[0], username: "synthetic", nickname: "", password: "", role: "admin", active: true, familyProfileID: nil)
         precondition(session.account?.displayName == "synthetic", "clearing nickname falls back to the login username")
+        precondition(timeline.familyProfileID == nil, "unlinking the account removes its current-profile marker")
         let cleared = SessionHTTP.requests.last { $0.url?.path == "/yearly/api/users/1" }!
         let clearedBody = try JSONSerialization.jsonObject(with: SessionHTTP.bodyData(cleared)) as? [String: Any]
         precondition(clearedBody?["nickname"] as? String == "")
