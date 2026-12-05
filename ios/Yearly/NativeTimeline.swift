@@ -799,51 +799,6 @@ struct NativeTimelineView: View {
         if store.useDateRange { labels.append(NativeDay.string(store.startDate) + " 至 " + NativeDay.string(store.endDate)) }
         return labels.joined(separator: " · ")
     }
-    private var timelineHeader: some View {
-        VStack(spacing: 2) {
-            HStack(spacing: 4) {
-                if store.showingUploads {
-                    Text("刚上传的回忆").font(.headline).accessibilityAddTraits(.isHeader)
-                    Spacer(minLength: 0)
-                } else if store.isFocused {
-                    Spacer(minLength: 0)
-                } else {
-                    searchButton
-                }
-                if store.session.canEdit {
-                    Button(selecting ? "取消" : "选择") { selecting.toggle(); chosen = [] }
-                        .buttonStyle(NativeActionStyle(kind: .quiet, compact: true))
-                }
-                timelineActions
-            }
-            if !store.isFocused {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 4) {
-                        containsMeButton
-                        Spacer(minLength: 0)
-                        filterActions
-                    }
-                    VStack(alignment: .leading, spacing: 2) {
-                        containsMeButton
-                        filterActions
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 4)
-        .background(NativeTheme.background)
-    }
-
-    private var filterActions: some View {
-        HStack(spacing: 4) {
-            filterButton
-            photoMapButton
-            sortMenu
-        }
-    }
-
     private var containsMeButton: some View {
         Button {
             if store.containsMe {
@@ -862,57 +817,20 @@ struct NativeTimelineView: View {
                 }
             }
         } label: {
-            Label("包含我的", systemImage: store.containsMe ? "checkmark" : "person.crop.circle")
-                .fixedSize(horizontal: true, vertical: false)
+            Text("包含我的").fontWeight(store.containsMe ? .bold : .regular)
         }
-        .buttonStyle(NativeActionStyle(kind: store.containsMe ? .primary : .secondary, compact: true))
         .disabled(checkingFamilyProfile)
         .accessibilityAddTraits(store.containsMe ? .isSelected : [])
         .accessibilityIdentifier("timeline-contains-me")
     }
 
-    private var searchButton: some View {
-        Button { showingAISearch = true } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").accessibilityHidden(true)
-                Text("搜索照片和视频").lineLimit(1)
-            }
-            .font(.subheadline)
-            .foregroundStyle(NativeTheme.secondaryText)
-            .padding(.horizontal, 12)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .contentShape(Rectangle())
-            .nativeInputSurface(focused: false)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("搜索照片和视频")
-        .accessibilityHint("用一句话描述想找的画面")
-    }
-
     private var filterButton: some View {
         Button { showingFilter = true } label: {
-            Image(systemName: "slider.horizontal.3").frame(minWidth: 20)
-        }
-        .buttonStyle(NativeActionStyle(kind: filterCount == 0 ? .quiet : .primary, compact: true))
-        .overlay(alignment: .topTrailing) {
-            if filterCount > 0 {
-                Text("\(filterCount)")
-                    .font(.caption2.weight(.semibold)).monospacedDigit()
-                    .padding(.horizontal, 4).padding(.vertical, 1)
-                    .foregroundStyle(NativeTheme.accent).background(NativeTheme.surface, in: Capsule())
-                    .padding(2).accessibilityHidden(true).allowsHitTesting(false)
-            }
+            Image(systemName: filterCount == 0 ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
         }
         .accessibilityLabel("筛选")
         .accessibilityValue(filterCount == 0 ? "" : "\(filterCount) 项已选")
         .accessibilityIdentifier("timeline-filters")
-    }
-
-    private var photoMapButton: some View {
-        Button { showingPhotoMap = true } label: { Image(systemName: "map").frame(minWidth: 20) }
-            .buttonStyle(NativeActionStyle(kind: .quiet, compact: true))
-            .accessibilityLabel("照片地图")
-            .accessibilityIdentifier("timeline-photo-map")
     }
 
     private var sortMenu: some View {
@@ -926,15 +844,20 @@ struct NativeTimelineView: View {
                 Text("从旧到新").tag(true)
             }
         } label: {
-            Image(systemName: store.ascending ? "arrow.up" : "arrow.down").frame(minWidth: 20)
+            Label("排序", systemImage: "arrow.up.arrow.down")
         }
-        .buttonStyle(NativeActionStyle(kind: .quiet, compact: true))
-        .accessibilityLabel("排序")
         .accessibilityValue((store.byUpload ? "上传日期，" : "归档日期，") + (store.ascending ? "从旧到新" : "从新到旧"))
     }
 
     private var timelineActions: some View {
         Menu {
+            if !store.isFocused {
+                Section {
+                    Button("照片地图", systemImage: "map") { showingPhotoMap = true }
+                        .accessibilityIdentifier("timeline-photo-map")
+                    sortMenu
+                }
+            }
             Button("刷新时间线", systemImage: "arrow.clockwise") { Task { await refreshTimeline() } }
                 .disabled(refreshing)
             Button("批次查询", systemImage: "square.stack") { showingBatches = true }
@@ -955,10 +878,8 @@ struct NativeTimelineView: View {
                 }.disabled(selecting)
             }
         } label: {
-            Image(systemName: "ellipsis").frame(minWidth: 20)
+            Label("更多时间线操作", systemImage: "ellipsis")
         }
-        .buttonStyle(NativeActionStyle(kind: .quiet, compact: true))
-        .accessibilityLabel("更多时间线操作")
     }
 
     var body: some View {
@@ -968,7 +889,26 @@ struct NativeTimelineView: View {
                 else { timelineList }
             }
             .background(NativeTheme.background)
-            .toolbar(.hidden, for: .navigationBar)
+            .navigationTitle(store.showingUploads ? "刚上传的回忆" : "")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if !store.isFocused { containsMeButton }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    if store.session.canEdit {
+                        Button(selecting ? "取消" : "选择") { selecting.toggle(); chosen = [] }
+                    }
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if !store.isFocused {
+                        Button("搜索照片和视频", systemImage: "magnifyingglass") { showingAISearch = true }
+                            .accessibilityIdentifier("timeline-search")
+                        filterButton
+                    }
+                    timelineActions
+                }
+            }
             .onChange(of: store.uploadedMediaIDs) { _ in
                 selecting = false
                 chosen = []
@@ -1015,9 +955,6 @@ struct NativeTimelineView: View {
                     if store.anchorDay == nil { currentDay = store.railDays.first ?? "" }
                     finishLoading()
                 }
-            }
-            .safeAreaInset(edge: .top, spacing: 0) {
-                timelineHeader
             }
             .safeAreaInset(edge: .bottom) {
                 if selecting {

@@ -14,6 +14,7 @@ struct NativeAISearch: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var queryFocused: Bool
     @State private var query = ""
+    @State private var searchPresented = false
     @State private var filters: NativeTimelineFilterSelection
     @State private var showingFilters = false
     @State private var status: NativeSearchStatus?
@@ -28,7 +29,6 @@ struct NativeAISearch: View {
     @State private var searchFailure: String?
     @State private var pageTask: Task<Void, Never>?
     @State private var pageFailure: PageFailure?
-    @State private var didFocus = false
 
     init(store: NativeTimelineStore, onUpdated: @escaping () -> Void, onLocate: @escaping (NativeTimelineItem) -> Void) {
         self.store = store
@@ -57,75 +57,48 @@ struct NativeAISearch: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 4) {
-                if dynamicTypeSize.isAccessibilitySize {
-                    HStack(spacing: 4) { searchField; closeButton }
-                    searchButton.frame(maxWidth: .infinity, alignment: .trailing)
-                } else {
-                    HStack(spacing: 4) { searchField; searchButton; closeButton }
-                }
-                if tooLong {
-                    Text("搜索描述最多 200 字。").font(.footnote).foregroundStyle(NativeTheme.inputError)
-                }
-                Button {
-                    queryFocused = false
-                    showingFilters = true
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "line.3.horizontal.decrease").foregroundStyle(NativeTheme.accent)
-                        Text(scopeText(filters)).foregroundStyle(NativeTheme.secondaryText)
-                            .lineLimit(2).multilineTextAlignment(.leading)
-                        Spacer(minLength: 8)
-                        Text("筛选").fontWeight(.semibold).foregroundStyle(NativeTheme.accent)
-                    }
-                    .font(.subheadline)
-                    .frame(minHeight: 44).contentShape(Rectangle())
-                }
-                .buttonStyle(.borderless).disabled(busy)
-                .accessibilityLabel("搜索筛选").accessibilityValue(scopeText(filters))
-            }
-            .frame(maxWidth: 720).padding(.horizontal, 16).padding(.top, 4)
-            .frame(maxWidth: .infinity)
-            Divider()
-
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 16) {
-                    if !busy && searchFailure == nil && (queryFocused || results == nil && streamedItems.isEmpty) {
-                        NativeRecentSearches(key: historyKey, matching: query) { value in
-                            query = value
-                            submit()
+        NavigationStack {
+            searchableContent
+                .onSubmit(of: .search) { submit() }
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        if showsCloseButton {
+                            Button("关闭搜索页", systemImage: "xmark") { dismiss() }
+                                .labelStyle(.iconOnly)
                         }
                     }
-                    if let searchFailure {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Label(searchFailure, systemImage: "exclamationmark.circle")
-                                .foregroundStyle(NativeTheme.inputError).font(.subheadline)
-                            Button("重试搜索") { submit() }.buttonStyle(NativeActionStyle(compact: true))
-                                .disabled(!canSearch)
-                        }
+                    ToolbarItem(placement: .principal) {
+                        Text(scopeText(filters))
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                            .accessibilityAddTraits(.isHeader)
                     }
-                    if busy || results != nil || !streamedItems.isEmpty {
-                        resultsContent(results)
-                    } else if searchFailure == nil {
-                        suggestions
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("搜索筛选", systemImage: "line.3.horizontal.decrease") {
+                            queryFocused = false
+                            showingFilters = true
+                        }
+                        .disabled(busy)
+                        .accessibilityValue(scopeText(filters))
                     }
                 }
-                .frame(maxWidth: 720, alignment: .leading)
-                .padding(.horizontal, 16).padding(.vertical, 16)
-                .frame(maxWidth: .infinity)
-            }
-            .scrollDismissesKeyboard(.interactively)
-            .id(searchRevision)
         }
-        .background(NativeTheme.background)
         .task {
-            guard !didFocus else { return }
-            // Wait for the presentation to attach the field to its window.
-            try? await Task.sleep(for: .milliseconds(250))
-            guard !Task.isCancelled else { return }
-            didFocus = true
-            queryFocused = true
+            searchPresented = true
+        }
+        .onChange(of: searchPresented) { presented in
+            if #available(iOS 26.0, *), !presented { dismiss() }
+        }
+        .onChange(of: query) { value in
+            searchFailure = nil
+            guard value.isEmpty else { return }
+            stopSearch()
+            cancelPageLoad()
+            results = nil
+            streamedItems = []
+            resultScope = nil
+            pageFailure = nil
         }
         .task(id: statusRefresh) {
             if let value: NativeSearchStatus = try? await store.session.get("/ai-search/status", refresh: true) {
@@ -158,44 +131,63 @@ struct NativeAISearch: View {
         }
     }
 
-    private var closeButton: some View {
-        Button { dismiss() } label: {
-            Image(systemName: "xmark").frame(minWidth: 20)
-        }
-        .buttonStyle(NativeActionStyle(kind: .quiet, compact: true))
-        .accessibilityLabel("关闭")
+    private var showsCloseButton: Bool {
+        if #available(iOS 26.0, *) { return !searchPresented }
+        return true
     }
 
-    private var searchField: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass").foregroundStyle(NativeTheme.secondaryText).accessibilityHidden(true)
-                .padding(.leading, 12)
-            TextField("描述想找的画面", text: $query, prompt: NativeTheme.inputPrompt("描述想找的画面"))
-                .textFieldStyle(.plain).focused($queryFocused).submitLabel(.search)
-                .autocorrectionDisabled().onSubmit { submit() }
-                .onChange(of: query) { _ in searchFailure = nil }
-                .frame(maxWidth: .infinity, minHeight: 48)
-            if !query.isEmpty {
-                Button {
-                    stopSearch(); cancelPageLoad()
-                    query = ""; results = nil; streamedItems = []; pageFailure = nil; queryFocused = true
-                } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(NativeTheme.secondaryText)
-                        .frame(width: 44, height: 44).contentShape(Rectangle())
-                }.buttonStyle(.borderless).accessibilityLabel("清空搜索")
-            }
-        }
-        .padding(.trailing, query.isEmpty ? 12 : 0)
-        .nativeInputSurface(focused: queryFocused, invalid: tooLong)
-    }
-
-    @ViewBuilder private var searchButton: some View {
-        if busy {
-            Button("停止") { stopSearch() }.buttonStyle(NativeActionStyle(compact: true))
+    @ViewBuilder
+    private var searchableContent: some View {
+        if #available(iOS 26.0, *) {
+            content
+                .searchable(text: $query, isPresented: $searchPresented, placement: .toolbar, prompt: "描述想找的画面")
+                .searchFocused($queryFocused)
+                .searchPresentationToolbarBehavior(.avoidHidingContent)
+                .toolbar {
+                    DefaultToolbarItem(kind: .search, placement: .bottomBar)
+                }
+        } else if #available(iOS 17.0, *) {
+            content.searchable(text: $query, isPresented: $searchPresented,
+                               placement: .navigationBarDrawer(displayMode: .always), prompt: "描述想找的画面")
         } else {
-            Button("搜索") { submit() }.buttonStyle(NativeActionStyle(kind: .primary, compact: true))
-                .disabled(!canSearch)
+            content.searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "描述想找的画面")
         }
+    }
+
+    private var content: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 16) {
+                if tooLong {
+                    Text("搜索描述最多 200 字。")
+                        .font(.footnote).foregroundStyle(NativeTheme.inputError)
+                }
+                if !busy && searchFailure == nil && (queryFocused || results == nil && streamedItems.isEmpty) {
+                    NativeRecentSearches(key: historyKey, matching: query) { value in
+                        query = value
+                        submit()
+                    }
+                }
+                if let searchFailure {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label(searchFailure, systemImage: "exclamationmark.circle")
+                            .foregroundStyle(NativeTheme.inputError).font(.subheadline)
+                        Button("重试搜索") { submit() }.buttonStyle(.bordered)
+                            .disabled(!canSearch)
+                    }
+                }
+                if busy || results != nil || !streamedItems.isEmpty {
+                    resultsContent(results)
+                } else if searchFailure == nil {
+                    suggestions
+                }
+            }
+            .frame(maxWidth: 720, alignment: .leading)
+            .padding(.horizontal, 20).padding(.vertical, 12)
+            .frame(maxWidth: .infinity)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .id(searchRevision)
+        .background(NativeTheme.background)
     }
 
     private var suggestions: some View {
@@ -208,32 +200,11 @@ struct NativeAISearch: View {
                     Button("重新检查") { statusRefresh += 1 }.buttonStyle(NativeActionStyle(compact: true))
                 }
             }
-            VStack(alignment: .leading, spacing: 0) {
-                Text("试试这样搜").font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
-                    .padding(.bottom, 6)
-                suggestion("小狗在草地上奔跑", symbol: "pawprint")
-                Divider().padding(.leading, 32)
-                suggestion("吹生日蜡烛的视频", symbol: "birthday.cake")
-                Divider().padding(.leading, 32)
-                suggestion("去年夏天在海边玩沙", symbol: "sun.max")
+            NativeSearchExamples { value in
+                query = value
+                submit()
             }
         }
-    }
-
-    private func suggestion(_ text: String, symbol: String) -> some View {
-        Button {
-            query = text
-            submit()
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: symbol).frame(width: 22).foregroundStyle(NativeTheme.accent).accessibilityHidden(true)
-                Text(text).foregroundStyle(.primary).multilineTextAlignment(.leading)
-                Spacer(minLength: 8)
-                Image(systemName: "arrow.up.left").font(.footnote).foregroundStyle(NativeTheme.secondaryText)
-                    .accessibilityHidden(true)
-            }
-            .font(.body).frame(minHeight: 48).contentShape(Rectangle())
-        }.buttonStyle(.borderless)
     }
 
     private func scopeText(_ scope: NativeTimelineFilterSelection) -> String {
@@ -260,6 +231,8 @@ struct NativeAISearch: View {
         let receiving = busy && results == nil
         if receiving {
             searchProgress(received: items.count)
+            Button("停止搜索", action: stopSearch)
+                .buttonStyle(.bordered)
         } else {
             VStack(alignment: .leading, spacing: 5) {
                 Text(total > 0 ? "已找到 \(total) 项回忆" : "未找到相关影像")
@@ -441,6 +414,39 @@ struct NativeAISearch: View {
             } catch {
                 if !Task.isCancelled { searchFailure = friendly(error) }
             }
+        }
+    }
+}
+
+private struct NativeSearchExamples: View {
+    let select: (String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("试试这样搜")
+                .font(.subheadline.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+                .padding(.bottom, 4)
+            example("小狗在草地上奔跑", symbol: "pawprint")
+            Divider().padding(.leading, 32)
+            example("吹生日蜡烛的视频", symbol: "birthday.cake")
+            Divider().padding(.leading, 32)
+            example("去年夏天在海边玩沙", symbol: "sun.max")
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func example(_ text: String, symbol: String) -> some View {
+        Button { select(text) } label: {
+            HStack(spacing: 10) {
+                Image(systemName: symbol)
+                    .frame(width: 22)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                Text(text).multilineTextAlignment(.leading)
+            }
+            .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+            .contentShape(Rectangle())
         }
     }
 }
