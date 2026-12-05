@@ -799,35 +799,49 @@ struct NativeTimelineView: View {
         if store.useDateRange { labels.append(NativeDay.string(store.startDate) + " 至 " + NativeDay.string(store.endDate)) }
         return labels.joined(separator: " · ")
     }
-    private var filtersBar: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 6) {
-                searchButton
-                containsMeButton
-                filterButton
-                photoMapButton
-                sortMenu
-            }
-            VStack(alignment: .leading, spacing: 6) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 6) {
-                        searchButton
-                        containsMeButton
-                    }
-                    VStack(alignment: .leading, spacing: 6) {
-                        searchButton
-                        containsMeButton
-                    }
+    private var timelineHeader: some View {
+        VStack(spacing: 2) {
+            HStack(spacing: 4) {
+                if store.showingUploads {
+                    Text("刚上传的回忆").font(.headline).accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 0)
+                } else if store.isFocused {
+                    Spacer(minLength: 0)
+                } else {
+                    searchButton
                 }
-                HStack(spacing: 6) {
-                    filterButton
-                    photoMapButton
-                    sortMenu
+                if store.session.canEdit {
+                    Button(selecting ? "取消" : "选择") { selecting.toggle(); chosen = [] }
+                        .buttonStyle(NativeActionStyle(kind: .quiet, compact: true))
+                }
+                timelineActions
+            }
+            if !store.isFocused {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 4) {
+                        containsMeButton
+                        Spacer(minLength: 0)
+                        filterActions
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        containsMeButton
+                        filterActions
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
         }
-        .padding(.horizontal, 16).padding(.vertical, 8)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 4)
         .background(NativeTheme.background)
+    }
+
+    private var filterActions: some View {
+        HStack(spacing: 4) {
+            filterButton
+            photoMapButton
+            sortMenu
+        }
     }
 
     private var containsMeButton: some View {
@@ -859,11 +873,18 @@ struct NativeTimelineView: View {
 
     private var searchButton: some View {
         Button { showingAISearch = true } label: {
-            Label("搜索", systemImage: "magnifyingglass")
-                .fixedSize(horizontal: true, vertical: false)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").accessibilityHidden(true)
+                Text("搜索照片和视频").lineLimit(1)
+            }
+            .font(.subheadline)
+            .foregroundStyle(NativeTheme.secondaryText)
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+            .nativeInputSurface(focused: false)
         }
-        .buttonStyle(NativeActionStyle(compact: true))
+        .buttonStyle(.plain)
         .accessibilityLabel("搜索照片和视频")
         .accessibilityHint("用一句话描述想找的画面")
     }
@@ -912,16 +933,42 @@ struct NativeTimelineView: View {
         .accessibilityValue((store.byUpload ? "上传日期，" : "归档日期，") + (store.ascending ? "从旧到新" : "从新到旧"))
     }
 
+    private var timelineActions: some View {
+        Menu {
+            Button("刷新时间线", systemImage: "arrow.clockwise") { Task { await refreshTimeline() } }
+                .disabled(refreshing)
+            Button("批次查询", systemImage: "square.stack") { showingBatches = true }
+            if store.session.canEdit {
+                Button("创建分享", systemImage: "square.and.arrow.up") { shareRequest = NativeShareRequest() }
+                Button("回收站", systemImage: "trash") { showingTrash = true }
+            }
+            if !store.showingUploads {
+                Button("展开全部回忆", systemImage: "rectangle.expand.vertical") {
+                    scrubDay = nil; pendingRailDay = nil
+                    collapseAllMonths = false; collapsedMonths = [:]
+                    expandAllDays = true; expandedDays = [:]
+                }.disabled(selecting)
+                Button("收起全部回忆", systemImage: "rectangle.compress.vertical") {
+                    scrubDay = nil; pendingRailDay = nil
+                    collapseAllMonths = true; collapsedMonths = [:]
+                    expandAllDays = false; expandedDays = [:]
+                }.disabled(selecting)
+            }
+        } label: {
+            Image(systemName: "ellipsis").frame(minWidth: 20)
+        }
+        .buttonStyle(NativeActionStyle(kind: .quiet, compact: true))
+        .accessibilityLabel("更多时间线操作")
+    }
+
     var body: some View {
         NavigationStack {
             Group {
                 if store.isFocused { timelineList.id(store.queryKey) }
                 else { timelineList }
             }
-            .navigationTitle(store.showingUploads ? "刚上传的回忆" : "")
-            .navigationBarTitleDisplayMode(.inline)
             .background(NativeTheme.background)
-            .toolbarBackground(NativeTheme.background, for: .navigationBar)
+            .toolbar(.hidden, for: .navigationBar)
             .onChange(of: store.uploadedMediaIDs) { _ in
                 selecting = false
                 chosen = []
@@ -936,38 +983,6 @@ struct NativeTimelineView: View {
                 selecting = false
                 chosen = []
                 positionBeforePrepend = nil
-            }
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    if store.session.canEdit {
-                        Button(selecting ? "取消" : "选择") { selecting.toggle(); chosen = [] }
-                            .font(.subheadline.weight(.semibold))
-                    }
-                }
-                ToolbarItem(placement: .navigationBarTrailing) {
-                        Menu {
-                            Button("刷新时间线", systemImage: "arrow.clockwise") { Task { await refreshTimeline() } }
-                                .disabled(refreshing)
-                            Button("批次查询", systemImage: "square.stack") { showingBatches = true }
-                            if store.session.canEdit {
-                                Button("创建分享", systemImage: "square.and.arrow.up") { shareRequest = NativeShareRequest() }
-                                Button("回收站", systemImage: "trash") { showingTrash = true }
-                            }
-                            if !store.showingUploads {
-                                Button("展开全部回忆", systemImage: "rectangle.expand.vertical") {
-                                    scrubDay = nil; pendingRailDay = nil
-                                    collapseAllMonths = false; collapsedMonths = [:]
-                                    expandAllDays = true; expandedDays = [:]
-                                }.disabled(selecting)
-                                Button("收起全部回忆", systemImage: "rectangle.compress.vertical") {
-                                    scrubDay = nil; pendingRailDay = nil
-                                    collapseAllMonths = true; collapsedMonths = [:]
-                                    expandAllDays = false; expandedDays = [:]
-                                }.disabled(selecting)
-                            }
-                        } label: { Image(systemName: "ellipsis").frame(width: 40, height: 40) }
-                        .accessibilityLabel("更多时间线操作")
-                }
             }
             .task { await store.loadProfiles(); await store.loadUploaders() }
             .task(id: isActive && timelineScenePhase == .active) {
@@ -1002,7 +1017,7 @@ struct NativeTimelineView: View {
                 }
             }
             .safeAreaInset(edge: .top, spacing: 0) {
-                if !store.isFocused { filtersBar }
+                timelineHeader
             }
             .safeAreaInset(edge: .bottom) {
                 if selecting {

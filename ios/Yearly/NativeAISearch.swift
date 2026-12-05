@@ -58,16 +58,12 @@ struct NativeAISearch: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("智能找回忆").font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
-                    Spacer(minLength: 8)
-                    Button("关闭") { dismiss() }.buttonStyle(NativeActionStyle(kind: .quiet, compact: true))
-                }
+            VStack(alignment: .leading, spacing: 4) {
                 if dynamicTypeSize.isAccessibilitySize {
-                    VStack(alignment: .trailing, spacing: 8) { searchField; searchButton }
+                    HStack(spacing: 4) { searchField; closeButton }
+                    searchButton.frame(maxWidth: .infinity, alignment: .trailing)
                 } else {
-                    HStack(spacing: 8) { searchField; searchButton }
+                    HStack(spacing: 4) { searchField; searchButton; closeButton }
                 }
                 if tooLong {
                     Text("搜索描述最多 200 字。").font(.footnote).foregroundStyle(NativeTheme.inputError)
@@ -89,8 +85,8 @@ struct NativeAISearch: View {
                 .buttonStyle(.borderless).disabled(busy)
                 .accessibilityLabel("搜索筛选").accessibilityValue(scopeText(filters))
             }
-            .frame(maxWidth: 720).padding(.horizontal, 16).padding(.top, 2)
-            .frame(maxWidth: .infinity).background(NativeTheme.surface)
+            .frame(maxWidth: 720).padding(.horizontal, 16).padding(.top, 4)
+            .frame(maxWidth: .infinity)
             Divider()
 
             ScrollView {
@@ -160,6 +156,14 @@ struct NativeAISearch: View {
                     if let page = results?.page { loadPage(page) }
                 }, onLocate: { current in selected = nil; onLocate(current) })
         }
+    }
+
+    private var closeButton: some View {
+        Button { dismiss() } label: {
+            Image(systemName: "xmark").frame(minWidth: 20)
+        }
+        .buttonStyle(NativeActionStyle(kind: .quiet, compact: true))
+        .accessibilityLabel("关闭")
     }
 
     private var searchField: some View {
