@@ -113,41 +113,30 @@ struct NativeProfilePicker: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 16).padding(.bottom, 8)
             }
-            List {
-                if query.isEmpty && !shortcuts.isEmpty {
-                    Section {
-                        ForEach(shortcuts) { shortcut in
-                            let selected = shortcut.selected()
-                            Button {
-                                shortcut.action()
-                                if singleSelection { dismiss() }
-                            } label: {
-                                NativeProfileChoiceRow(title: shortcut.title, detail: nil, selected: selected) {
-                                    Image(systemName: shortcut.symbol).font(.body.weight(.medium))
-                                        .foregroundStyle(profileSelectionColor)
-                                        .frame(width: 42, height: 42)
-                                        .background(profileSelectionColor.opacity(0.12), in: Circle())
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if loading && profiles.isEmpty {
+                        ProgressView("正在读取档案…")
+                    } else if !error.isEmpty {
+                        Label(error, systemImage: "exclamationmark.circle").foregroundStyle(NativeTheme.inputError)
+                        if let retry { Button("重新读取档案", action: retry) }
+                    } else if matches.isEmpty {
+                        Text(query.isEmpty ? "暂无可选档案" : "没有匹配的档案").foregroundStyle(NativeTheme.secondaryText)
+                        if !query.isEmpty { Button("清除搜索") { search = "" } }
+                    } else {
+                        profileSection("家人", profiles: matches.filter { !$0.isPet })
+                        profileSection("宠物", profiles: matches.filter(\.isPet))
+                    }
+                    if query.isEmpty && !shortcuts.isEmpty {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 8) { shortcutButtons }.fixedSize(horizontal: true, vertical: false)
+                            VStack(alignment: .leading, spacing: 0) { shortcutButtons }
                         }
                     }
                 }
-                if loading && profiles.isEmpty {
-                    ProgressView("正在读取档案…")
-                } else if !error.isEmpty {
-                    Label(error, systemImage: "exclamationmark.circle").foregroundStyle(NativeTheme.inputError)
-                    if let retry { Button("重新读取档案", action: retry) }
-                } else if matches.isEmpty {
-                    Text(query.isEmpty ? "暂无可选档案" : "没有匹配的档案").foregroundStyle(NativeTheme.secondaryText)
-                    if !query.isEmpty { Button("清除搜索") { search = "" } }
-                } else {
-                    profileSection("家人", profiles: matches.filter { !$0.isPet })
-                    profileSection("宠物", profiles: matches.filter(\.isPet))
-                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(16)
             }
-            .listStyle(.insetGrouped)
             .scrollDismissesKeyboard(.interactively)
         }
         .background(Color(uiColor: .systemGroupedBackground))
@@ -170,6 +159,20 @@ struct NativeProfilePicker: View {
                     .padding(.horizontal, 16).padding(.vertical, 10)
                     .background(.bar)
             }
+        }
+    }
+
+    private var shortcutButtons: some View {
+        ForEach(shortcuts) { shortcut in
+            let selected = shortcut.selected()
+            Button {
+                shortcut.action()
+                if singleSelection { dismiss() }
+            } label: {
+                Label(shortcut.title, systemImage: selected ? "checkmark" : shortcut.symbol)
+            }
+            .buttonStyle(NativeActionStyle(kind: selected ? .secondary : .quiet, compact: true, accent: profileSelectionColor))
+            .accessibilityAddTraits(selected ? .isSelected : [])
         }
     }
 
@@ -221,30 +224,19 @@ struct NativeProfilePicker: View {
 
     @ViewBuilder private func profileSection(_ title: String, profiles: [UploadProfile]) -> some View {
         if !profiles.isEmpty {
-            Section(title) {
-                ForEach(profiles) { profile in
-                    let selected = selection.contains(profile.id)
-                    Button {
-                        NativeInputHistory.shared.record(search, for: historyKey)
-                        if singleSelection {
-                            selection = [profile.id]
-                            dismiss()
-                        } else if selected {
-                            selection.remove(profile.id)
-                        } else {
-                            selection.insert(profile.id)
-                        }
-                    } label: {
-                        NativeProfileChoiceRow(title: profile.displayName,
-                            detail: profile.status == "archived" ? "\(profile.portraitSubtitle) · 已归档" : profile.portraitSubtitle,
-                            selected: selected) {
-                            NativeFamilyAvatar(session: session, mediaID: profile.avatar_media_id, name: profile.displayName,
-                                               pet: profile.isPet, color: profile.portraitColor, size: 42)
-                        }
+            VStack(alignment: .leading, spacing: 8) {
+                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(NativeTheme.secondaryText)
+                    .accessibilityAddTraits(.isHeader)
+                NativeProfileGrid(session: session, profiles: profiles, selection: selection) { profile in
+                    NativeInputHistory.shared.record(search, for: historyKey)
+                    if singleSelection {
+                        selection = [profile.id]
+                        dismiss()
+                    } else if selection.contains(profile.id) {
+                        selection.remove(profile.id)
+                    } else {
+                        selection.insert(profile.id)
                     }
-                    .buttonStyle(.plain)
-                    .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
-                    .listRowBackground(selected ? profileSelectionColor.opacity(0.10) : Color(uiColor: .secondarySystemGroupedBackground))
                 }
             }
         }
@@ -282,7 +274,6 @@ struct NativeInlineProfilePicker: View {
     let profiles: [UploadProfile]
     @Binding var selection: Set<Int>
     var showsAllProfiles = false
-    @ScaledMetric(relativeTo: .caption) private var tileWidth: CGFloat = 68
     @State private var shownSelection: Set<Int> = []
 
     var body: some View {
@@ -293,11 +284,9 @@ struct NativeInlineProfilePicker: View {
             if visibleProfiles.isEmpty {
                 Text("暂无可选档案").foregroundStyle(NativeTheme.secondaryText)
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: tileWidth, maximum: max(100, tileWidth)), spacing: 8)],
-                          alignment: .leading, spacing: 8) {
-                    ForEach(visibleProfiles) { profile in
-                        profileButton(profile)
-                    }
+                NativeProfileGrid(session: session, profiles: visibleProfiles, selection: selection) { profile in
+                    if selection.contains(profile.id) { selection.remove(profile.id) }
+                    else { selection.insert(profile.id) }
                 }
                 .padding(.vertical, 4)
                 if !showsAllProfiles && profiles.count > quickLimit {
@@ -321,14 +310,30 @@ struct NativeInlineProfilePicker: View {
         .onAppear { shownSelection.formUnion(selection) }
         .onChange(of: selection) { shownSelection.formUnion($0) }
     }
+}
 
-    private func profileButton(_ profile: UploadProfile) -> some View {
+private struct NativeProfileGrid: View {
+    let session: NativeSession
+    let profiles: [UploadProfile]
+    let selection: Set<Int>
+    let select: (UploadProfile) -> Void
+    @ScaledMetric(relativeTo: .caption) private var tileWidth: CGFloat = 68
+
+    var body: some View {
+        let names = Dictionary(grouping: profiles, by: \.displayName)
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: tileWidth, maximum: max(100, tileWidth)), spacing: 8)],
+                  alignment: .leading, spacing: 8) {
+            ForEach(profiles) { profile in
+                profileButton(profile, showsDetail: (names[profile.displayName]?.count ?? 0) > 1)
+            }
+        }
+    }
+
+    private func profileButton(_ profile: UploadProfile, showsDetail: Bool) -> some View {
         let selected = selection.contains(profile.id)
         let shape = RoundedRectangle(cornerRadius: 12)
-        return Button {
-            if selected { selection.remove(profile.id) }
-            else { selection.insert(profile.id) }
-        } label: {
+        let detail = profile.status == "archived" ? "\(profile.portraitSubtitle) · 已归档" : profile.portraitSubtitle
+        return Button { select(profile) } label: {
             VStack(spacing: 6) {
                 NativeFamilyAvatar(session: session, mediaID: profile.avatar_media_id, name: profile.displayName,
                                    pet: profile.isPet, color: profile.portraitColor, size: 36)
@@ -348,6 +353,11 @@ struct NativeInlineProfilePicker: View {
                     .foregroundStyle(.primary)
                     .multilineTextAlignment(.center)
                     .lineLimit(2, reservesSpace: true)
+                if showsDetail {
+                    Text(profile.name == profile.displayName ? detail : profile.name)
+                        .font(.caption2).foregroundStyle(NativeTheme.secondaryText)
+                        .multilineTextAlignment(.center).lineLimit(2, reservesSpace: true)
+                }
             }
             .padding(.horizontal, 4)
             .padding(.vertical, 8)
@@ -360,6 +370,7 @@ struct NativeInlineProfilePicker: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(profile.displayName)
+        .accessibilityValue(detail)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

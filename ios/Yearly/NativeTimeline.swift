@@ -800,24 +800,31 @@ struct NativeTimelineView: View {
         return labels.joined(separator: " · ")
     }
     private var filtersBar: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    searchButton
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6) {
+                searchButton
+                containsMeButton
+                filterButton
+                photoMapButton
+                sortMenu
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        searchButton
+                        containsMeButton
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        searchButton
+                        containsMeButton
+                    }
+                }
+                HStack(spacing: 6) {
                     filterButton
                     photoMapButton
                     sortMenu
                 }
-                VStack(alignment: .leading, spacing: 8) {
-                    searchButton
-                    HStack(spacing: 8) {
-                        filterButton
-                        photoMapButton
-                        sortMenu
-                    }
-                }
             }
-            containsMeButton
         }
         .padding(.horizontal, 16).padding(.vertical, 8)
         .background(NativeTheme.background)
@@ -842,6 +849,7 @@ struct NativeTimelineView: View {
             }
         } label: {
             Label("包含我的", systemImage: store.containsMe ? "checkmark" : "person.crop.circle")
+                .fixedSize(horizontal: true, vertical: false)
         }
         .buttonStyle(NativeActionStyle(kind: store.containsMe ? .primary : .secondary, compact: true))
         .disabled(checkingFamilyProfile)
@@ -851,7 +859,8 @@ struct NativeTimelineView: View {
 
     private var searchButton: some View {
         Button { showingAISearch = true } label: {
-            Label("搜索影像", systemImage: "magnifyingglass")
+            Label("搜索", systemImage: "magnifyingglass")
+                .fixedSize(horizontal: true, vertical: false)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .buttonStyle(NativeActionStyle(compact: true))
@@ -861,15 +870,26 @@ struct NativeTimelineView: View {
 
     private var filterButton: some View {
         Button { showingFilter = true } label: {
-            Label(filterCount == 0 ? "筛选" : "筛选 \(filterCount)", systemImage: "slider.horizontal.3")
+            Image(systemName: "slider.horizontal.3").frame(minWidth: 20)
         }
-        .buttonStyle(NativeActionStyle(kind: filterCount == 0 ? .secondary : .primary, compact: true))
+        .buttonStyle(NativeActionStyle(kind: filterCount == 0 ? .quiet : .primary, compact: true))
+        .overlay(alignment: .topTrailing) {
+            if filterCount > 0 {
+                Text("\(filterCount)")
+                    .font(.caption2.weight(.semibold)).monospacedDigit()
+                    .padding(.horizontal, 4).padding(.vertical, 1)
+                    .foregroundStyle(NativeTheme.accent).background(NativeTheme.surface, in: Capsule())
+                    .padding(2).accessibilityHidden(true).allowsHitTesting(false)
+            }
+        }
+        .accessibilityLabel("筛选")
+        .accessibilityValue(filterCount == 0 ? "" : "\(filterCount) 项已选")
         .accessibilityIdentifier("timeline-filters")
     }
 
     private var photoMapButton: some View {
-        Button { showingPhotoMap = true } label: { Label("地图", systemImage: "map") }
-            .buttonStyle(NativeActionStyle(compact: true))
+        Button { showingPhotoMap = true } label: { Image(systemName: "map").frame(minWidth: 20) }
+            .buttonStyle(NativeActionStyle(kind: .quiet, compact: true))
             .accessibilityLabel("照片地图")
             .accessibilityIdentifier("timeline-photo-map")
     }
@@ -885,9 +905,9 @@ struct NativeTimelineView: View {
                 Text("从旧到新").tag(true)
             }
         } label: {
-            Label(store.byUpload ? "上传" : "归档", systemImage: store.ascending ? "arrow.up" : "arrow.down")
+            Image(systemName: store.ascending ? "arrow.up" : "arrow.down").frame(minWidth: 20)
         }
-        .buttonStyle(NativeActionStyle(compact: true))
+        .buttonStyle(NativeActionStyle(kind: .quiet, compact: true))
         .accessibilityLabel("排序")
         .accessibilityValue((store.byUpload ? "上传日期，" : "归档日期，") + (store.ascending ? "从旧到新" : "从新到旧"))
     }
