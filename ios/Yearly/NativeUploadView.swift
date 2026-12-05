@@ -551,6 +551,12 @@ struct NativeUploadView: View {
     private var batchSettings: some View {
         NavigationStack {
             Form {
+                NativeInlineProfilePicker(session: session, profiles: profiles,
+                    selection: Binding(get: { draft.profileIDs }, set: {
+                        selectPeople($0)
+                        UISelectionFeedbackGenerator().selectionChanged()
+                    }), showsAllProfiles: true)
+                    .listRowBackground(NativeTheme.surface)
                 Section {
                     Toggle("边准备边上传", isOn: draftBinding.uploadWhilePreparing)
                         .accessibilityIdentifier("upload-while-preparing")
@@ -575,14 +581,6 @@ struct NativeUploadView: View {
                     Text(UploadPermissionControls.explanation)
                 }
                 .listRowBackground(NativeTheme.surface)
-                Section {
-                    NativeProfilePickerLink(title: "关联人物与宠物", session: session, profiles: profiles,
-                        selection: Binding(get: { draft.profileIDs }, set: {
-                            selectPeople($0)
-                            UISelectionFeedbackGenerator().selectionChanged()
-                        }), emptyLabel: "暂不关联", emptySymbol: "house")
-                }
-                .listRowBackground(NativeTheme.surface)
             }
             .navigationTitle("批次设置")
             .navigationBarTitleDisplayMode(.inline)
@@ -602,28 +600,34 @@ struct NativeUploadView: View {
 
     private func uploadProfilePicker(_ confirmation: ProfileConfirmation) -> some View {
         NavigationStack {
-            NativeProfilePicker(title: "关联人物与宠物？", session: session, profiles: profiles,
-                selection: $pendingProfileIDs, showsDone: false,
-                hint: "可为本批文件选择人物和宠物，也可以直接上传。")
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("取消") { profileConfirmation = nil }
-                    }
+            Form {
+                NativeInlineProfilePicker(session: session, profiles: profiles, selection: $pendingProfileIDs,
+                    showsAllProfiles: true)
+                    .listRowBackground(NativeTheme.surface)
+            }
+            .navigationTitle("上传前确认")
+            .navigationBarTitleDisplayMode(.inline)
+            .scrollContentBackground(.hidden)
+            .background(NativeTheme.background)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { profileConfirmation = nil }
                 }
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    Button {
-                        selectPeople(pendingProfileIDs)
-                        profileConfirmation = nil
-                        startUpload(confirmation.ids, includePreparing: confirmation.includePreparing)
-                    } label: {
-                        Text(pendingProfileIDs.isEmpty ? "不关联，直接上传" : "关联并上传")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(NativeActionStyle(kind: .primary))
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(.bar)
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                Button {
+                    selectPeople(pendingProfileIDs)
+                    profileConfirmation = nil
+                    startUpload(confirmation.ids, includePreparing: confirmation.includePreparing)
+                } label: {
+                    Text(pendingProfileIDs.isEmpty ? "不关联，直接上传" : "关联并上传")
+                        .frame(maxWidth: .infinity)
                 }
+                .buttonStyle(NativeActionStyle(kind: .primary))
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(.bar)
+            }
         }
         .tint(NativeTheme.accent)
     }
