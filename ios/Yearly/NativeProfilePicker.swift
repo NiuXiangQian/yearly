@@ -436,22 +436,25 @@ struct NativeSingleProfilePickerField: View {
     }
 
     @ViewBuilder private func actions(canBrowse: Bool) -> some View {
-        shortcut(emptyLabel, id: 0, symbol: "person.crop.circle.badge.questionmark")
+        shortcut(emptyLabel, id: 0)
         if let ignoredLabel {
-            shortcut(ignoredLabel, id: -1, symbol: "eye.slash")
+            shortcut(ignoredLabel, id: -1)
         }
         if canBrowse {
-            Button { choosing = true } label: {
-                Label("全部档案", systemImage: "magnifyingglass")
-            }
-            .buttonStyle(NativeActionStyle(kind: .quiet, compact: true, accent: profileSelectionColor))
+            Button("全部档案") { choosing = true }
+                .buttonStyle(NativeActionStyle(kind: .quiet, compact: true, accent: profileSelectionColor))
         }
     }
 
-    private func shortcut(_ title: String, id: Int, symbol: String) -> some View {
+    private func shortcut(_ title: String, id: Int) -> some View {
         let selected = selection == id
         return Button { selection = id } label: {
-            Label(title, systemImage: selected ? "checkmark" : symbol)
+            HStack(spacing: 4) {
+                Image(systemName: "checkmark")
+                    .opacity(selected ? 1 : 0)
+                    .accessibilityHidden(true)
+                Text(title)
+            }
         }
         .buttonStyle(NativeActionStyle(kind: selected ? .secondary : .quiet, compact: true, accent: profileSelectionColor))
         .accessibilityAddTraits(selected ? .isSelected : [])
