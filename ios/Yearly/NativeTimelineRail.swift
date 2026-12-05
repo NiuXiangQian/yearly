@@ -128,6 +128,7 @@ struct NativeTimelineRail: View {
 
 struct NativeTimelineLayout: Equatable {
     var days: [String: CGRect] = [:]
+    var rows: [String: CGRect] = [:]
     var height: CGFloat = 0
     var firstItem: String?
 }
@@ -137,6 +138,7 @@ struct NativeTimelineDayPositions: PreferenceKey {
     static func reduce(value: inout NativeTimelineLayout, nextValue: () -> NativeTimelineLayout) {
         let next = nextValue()
         value.days.merge(next.days) { _, next in next }
+        value.rows.merge(next.rows) { _, next in next }
         value.height = max(value.height, next.height)
         if let firstItem = next.firstItem { value.firstItem = firstItem }
     }
@@ -152,9 +154,8 @@ struct NativeTimelineSelectionFrames: PreferenceKey {
 // Geometry and UIKit references do not drive SwiftUI rendering on every scroll tick.
 final class NativeTimelineViewport {
     weak var scroll: UIScrollView?
-    var days: [String: CGRect] = [:]
-    var height: CGFloat = 0
-    var firstItem: String?
+    var layout = NativeTimelineLayout()
+    var cardAnchorDay: String?
     var selectionFrames: [Int: CGRect] = [:]
     var swipe: NativeTimelineSwipeRange?
 }
@@ -168,6 +169,7 @@ struct NativeTimelineScrollReader: UIViewRepresentable {
     }
 
     let refresh: () async -> Void
+    let pullToRefreshEnabled: Bool
     let resolve: (UIScrollView) -> Void
     let didScroll: (UIScrollView) -> Void
     var swipeSelection: SwipeSelection? = nil
@@ -176,6 +178,7 @@ struct NativeTimelineScrollReader: UIViewRepresentable {
         let refreshControl = UIRefreshControl()
         var refresh: () async -> Void
         var refreshTask: Task<Void, Never>?
+        var pullToRefreshEnabled = true
         weak var scroll: UIScrollView?
         var layoutObservation: NSKeyValueObservation?
         var scrollObservation: NSKeyValueObservation?
@@ -202,7 +205,7 @@ struct NativeTimelineScrollReader: UIViewRepresentable {
             refreshControl.addTarget(self, action: #selector(refreshRequested), for: .valueChanged)
         }
         @objc private func refreshRequested() {
-            guard refreshTask == nil else { return }
+            guard pullToRefreshEnabled, refreshTask == nil else { return }
             refreshTask = Task { @MainActor in
                 await refresh()
                 refreshControl.endRefreshing()
@@ -316,6 +319,7 @@ struct NativeTimelineScrollReader: UIViewRepresentable {
     func updateUIView(_ view: UIView, context: Context) {
         let coordinator = context.coordinator
         coordinator.refresh = refresh
+        coordinator.pullToRefreshEnabled = pullToRefreshEnabled
         coordinator.resolve = resolve
         coordinator.didScroll = didScroll
         coordinator.updateSwipeSelection(swipeSelection, content: view)
@@ -325,8 +329,11 @@ struct NativeTimelineScrollReader: UIViewRepresentable {
                 var ancestor = view.superview
                 while let parent = ancestor {
                     if let scroll = parent as? UIScrollView {
-                        if scroll.refreshControl !== coordinator.refreshControl {
+                        if coordinator.pullToRefreshEnabled, scroll.refreshControl !== coordinator.refreshControl {
                             scroll.refreshControl = coordinator.refreshControl
+                        } else if !coordinator.pullToRefreshEnabled, scroll.refreshControl === coordinator.refreshControl,
+                                  coordinator.refreshTask == nil {
+                            scroll.refreshControl = nil
                         }
                         guard coordinator.scroll !== scroll else { return }
                         coordinator.scroll = scroll

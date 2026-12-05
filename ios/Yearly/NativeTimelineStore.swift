@@ -517,11 +517,11 @@ enum NativeMediaRestriction: String, CaseIterable {
         await loadPage(more ? .older : .first, refresh: refresh)
         if !more && archiveExpanded && anchorDay == nil && error.isEmpty { await loadNewer() }
     }
-    func reloadAfterEdit() async {
+    func reloadLoadedPages() async {
         guard hasLoadedQuery else { return }
         await loadPage(.first, refresh: true, preservingWindow: true)
     }
-    func expandArchive(onPrepend: (() -> Void)? = nil) async {
+    func expandArchive(onPrepend: (([NativeTimelineItem]) -> Void)? = nil) async {
         guard anchorMediaID != nil, !archiveExpanded, !loading, loadedQuery == queryKey else { return }
         archiveExpanded = true
         hasNewer = true
@@ -534,7 +534,7 @@ enum NativeMediaRestriction: String, CaseIterable {
         archiveExpanded = true
         previousCursor = nil
     }
-    func loadNewer(onPrepend: (() -> Void)? = nil) async {
+    func loadNewer(onPrepend: (([NativeTimelineItem]) -> Void)? = nil) async {
         guard archiveExpanded, hasNewer else { return }
         await loadPage(.newer, onPrepend: onPrepend)
     }
@@ -596,7 +596,7 @@ enum NativeMediaRestriction: String, CaseIterable {
     }
 
     private func loadPage(_ direction: Page, refresh: Bool = false, preservingWindow: Bool = false,
-                          onPrepend: (() -> Void)? = nil) async {
+                          onPrepend: (([NativeTimelineItem]) -> Void)? = nil) async {
         if direction != .first && (loading || loadedQuery != queryKey) { return }
         if direction == .older && cursor == nil { return }
         if !showingUploads && useDateRange && NativeDay.string(startDate) > NativeDay.string(endDate) {
@@ -672,7 +672,7 @@ enum NativeMediaRestriction: String, CaseIterable {
                 daySharing.merge(page.day_sharing ?? [:]) { _, current in current }
                 if before {
                     if !added.isEmpty {
-                        onPrepend?()
+                        onPrepend?(added)
                         items.insert(contentsOf: added, at: 0)
                     }
                     previousCursor = page.previous_cursor

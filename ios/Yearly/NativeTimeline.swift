@@ -217,11 +217,14 @@ struct NativeTimelineView: View {
     }
 
     private struct ReadingPosition {
+        let query: String
         let firstItem: String
-        let day: String
-        let dayOrigin: CGFloat?
-        let offset: CGFloat
-        let height: CGFloat
+        let rowID: String
+        let cardDay: String?
+        let screenFrame: CGRect
+        let panY: CGFloat?
+        var requestedRow: String?
+        var settlingCard = false
     }
 
     @ObservedObject var store: NativeTimelineStore
@@ -245,45 +248,45 @@ struct NativeTimelineView: View {
     @State private var daySettings: String?
     @State private var batchEdit = false
     @State private var diaryRequest: NativeDiaryRequest?
-    @State private var positionBeforePrepend: ReadingPosition?
+    @State private var readingPosition: ReadingPosition?
     @State private var currentDay = ""
-    @State private var pendingRailDay: String?
     @State private var returningToStart = false
     @State private var visibleEndItem: String?
     @State private var collapsedMonths: [String: Bool] = [:]
     @State private var collapseAllMonths = false
-    @State private var collapsedEndVisible = false
     @State private var expandedDays: [String: Bool] = [:]
     @State private var expandAllDays = false
-    @State private var foldedDayEndVisible = false
     @State private var collapsingDay: String?
     @State private var viewport = NativeTimelineViewport()
     @State private var refreshing = false
+    @State private var paginating = false
     @State private var loadRequest = 0
     @State private var scrollRevision = 0
     private var timelineScroll: UIScrollView? { viewport.scroll }
-    private var dayFrames: [String: CGRect] { viewport.days }
-    private var contentHeight: CGFloat { viewport.height }
+    private var dayFrames: [String: CGRect] { viewport.layout.days }
     @State private var railHeld = false
     @State private var scrubDay: String?
     private var dayToReveal: String? {
-        guard store.hasLoadedQuery, let day = scrubDay ?? pendingRailDay, store.groupedItems[day] != nil else { return nil }
+        guard store.hasLoadedQuery, let day = scrubDay, store.groupedItems[day] != nil else { return nil }
         return day
     }
     private var timelineList: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                timelineContent.coordinateSpace(name: "timeline-content").background(NativeTimelineScrollReader(refresh: refreshTimeline, resolve: { value in
+                timelineContent.coordinateSpace(name: "timeline-content").background(NativeTimelineScrollReader(refresh: refreshTimeline, pullToRefreshEnabled: !store.hasNewer, resolve: { value in
                     viewport.scroll = value
-                    restoreReadingPosition()
+                    restoreReadingPosition(using: proxy)
                     if scrubDay != nil { scrollToDay() }
                     loadMoreIfNeeded()
                 }, didScroll: { value in
-                    if value.isDragging && (scrubDay != nil || pendingRailDay != nil) {
+                    if value.isDragging && scrubDay != nil {
                         railHeld = false
                         scrubDay = nil
-                        pendingRailDay = nil
                     }
+                    if value.isDragging, let position = readingPosition, position.settlingCard, position.panY == nil {
+                        readingPosition = nil
+                    }
+                    restoreReadingPosition(using: proxy)
                     updateReadingDay(value)
                     loadMoreIfNeeded()
                 }, swipeSelection: swipeSelection))
@@ -295,16 +298,14 @@ struct NativeTimelineView: View {
                 .id("\(scrollRevision)|\(store.anchorDay ?? "")")
                 .onPreferenceChange(NativeTimelineSelectionFrames.self) { viewport.selectionFrames = $0 }
                 .onPreferenceChange(NativeTimelineDayPositions.self) { layout in
-                    let replacedWindow = viewport.firstItem != layout.firstItem
-                    viewport.days = layout.days
-                    viewport.height = layout.height
-                    viewport.firstItem = layout.firstItem
-                    restoreReadingPosition()
+                    let replacedWindow = viewport.layout.firstItem != layout.firstItem
+                    viewport.layout = layout
+                    restoreReadingPosition(using: proxy)
                     if replacedWindow, let day = dayToReveal, layout.days[day] == nil {
                         proxy.scrollTo("day-\(day)", anchor: .top)
                     }
-                    if scrubDay != nil || pendingRailDay != nil { scrollToDay() }
-                    if currentDay.isEmpty, let scroll = timelineScroll { updateReadingDay(scroll) }
+                    if scrubDay != nil { scrollToDay() }
+                    if let scroll = timelineScroll { updateReadingDay(scroll) }
                     loadMoreIfNeeded()
                 }
                 .safeAreaInset(edge: .leading, spacing: 0) {
@@ -321,10 +322,10 @@ struct NativeTimelineView: View {
                         .frame(width: 44).zIndex(1)
                     }
                 }
+                .overlay(alignment: .bottom) { pagingStatus }
                 .onChange(of: topRequest) { _ in
                     scrubDay = nil
-                    pendingRailDay = nil
-                    positionBeforePrepend = nil
+                    readingPosition = nil
                     railHeld = false
                     if store.anchorDay != nil {
                         returningToStart = true
@@ -338,7 +339,7 @@ struct NativeTimelineView: View {
                     }
                 }
                 .onChange(of: dayToReveal) { day in
-                    if let day, viewport.firstItem == store.items.first?.stableID, dayFrames[day] == nil {
+                    if let day, viewport.layout.firstItem == store.items.first?.stableID, dayFrames[day] == nil {
                         proxy.scrollTo("day-\(day)", anchor: .top)
                     }
                 }
@@ -346,6 +347,20 @@ struct NativeTimelineView: View {
                     guard let day else { return }
                     proxy.scrollTo("day-\(day)", anchor: .top)
                     collapsingDay = nil
+                }
+                .onChange(of: store.queryKey) { _ in
+                    readingPosition = nil
+                    viewport.cardAnchorDay = nil
+                }
+                .task(id: readingPosition?.settlingCard) {
+                    guard readingPosition?.settlingCard == true else { return }
+                    // The inner grid can finish laying out after the outer day has been positioned.
+                    try? await Task.sleep(nanoseconds: 160_000_000)
+                    guard !Task.isCancelled else { return }
+                    restoreReadingPosition(using: proxy)
+                    readingPosition = nil
+                    if let scroll = timelineScroll { updateReadingDay(scroll) }
+                    loadMoreIfNeeded()
                 }
                 .onChange(of: store.loading) { _ in finishLoading() }
         }
@@ -404,7 +419,7 @@ struct NativeTimelineView: View {
                     }
                 }
             }
-            if !store.error.isEmpty {
+            if store.items.isEmpty && !store.error.isEmpty {
                 Label(store.error, systemImage: "exclamationmark.circle").font(.subheadline).foregroundStyle(.red)
                 Button("重新加载") { Task { await refreshTimeline() } }
                     .buttonStyle(NativeActionStyle()).disabled(refreshing)
@@ -430,13 +445,28 @@ struct NativeTimelineView: View {
                     daySection(day, items: groups[day] ?? [])
                 }
             }
-            if store.cursor != nil, store.error.isEmpty, let lastDay = days.last, monthIsCollapsed(String(lastDay.prefix(7))) {
-                Color.clear.frame(height: 44)
-                    .onAppear { collapsedEndVisible = true; loadMoreIfNeeded() }
-                    .onDisappear { collapsedEndVisible = false }
+            if let last = store.items.last?.stableID, store.cursor != nil {
+                Color.clear.frame(height: 1).accessibilityHidden(true)
+                    .onAppear { visibleEndItem = last; loadMoreIfNeeded() }
+                    .onDisappear { if visibleEndItem == last { visibleEndItem = nil } }
+                    .id("timeline-end-\(last)")
             }
-            if store.loading && !refreshing { ProgressView().frame(maxWidth: .infinity) }
         }.padding().id("timeline-start")
+    }
+
+    @ViewBuilder private var pagingStatus: some View {
+        if !store.items.isEmpty && !store.error.isEmpty {
+            VStack(spacing: 8) {
+                Label(store.error, systemImage: "exclamationmark.circle").font(.subheadline).foregroundStyle(.red)
+                Button("重新加载") { Task { await refreshTimeline() } }
+                    .buttonStyle(NativeActionStyle()).disabled(refreshing)
+            }
+            .padding(12).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+            .padding(.bottom, 8)
+        } else if store.loading && !refreshing {
+            ProgressView().padding(8).background(.regularMaterial, in: Circle())
+                .padding(.bottom, 8).allowsHitTesting(false)
+        }
     }
 
     private func monthIsCollapsed(_ month: String) -> Bool {
@@ -445,7 +475,10 @@ struct NativeTimelineView: View {
 
     private func monthHeader(_ month: String, days: Int) -> some View {
         let closed = monthIsCollapsed(month)
-        return Button { collapsedMonths[month] = !closed } label: {
+        return Button {
+            readingPosition = nil
+            collapsedMonths[month] = !closed
+        } label: {
             HStack(spacing: 10) {
                 Image(systemName: closed ? "chevron.right" : "chevron.down")
                     .font(.caption.weight(.semibold)).foregroundStyle(NativeTheme.accent)
@@ -466,10 +499,16 @@ struct NativeTimelineView: View {
         .accessibilityAddTraits(.isHeader)
         .accessibilityValue(closed ? "已收起" : "已展开")
         .accessibilityHint("按月展开或收起回忆")
+        .background {
+            GeometryReader { geometry in
+                Color.clear.preference(key: NativeTimelineDayPositions.self,
+                                       value: NativeTimelineLayout(rows: [TimelineRow.month(month).id: geometry.frame(in: .named("timeline-content"))]))
+            }
+        }
     }
 
     private func seekRailDay(_ day: String) {
-        positionBeforePrepend = nil
+        readingPosition = nil
         currentDay = day
         scrubDay = day
         collapsedMonths[String(day.prefix(7))] = false
@@ -483,6 +522,9 @@ struct NativeTimelineView: View {
     private func daySection(_ day: String, items dayItems: [NativeTimelineItem]) -> some View {
         let expanded = selecting || store.isFocused || (expandedDays[day] ?? expandAllDays)
         let visibleItems = expanded ? dayItems : Array(dayItems.prefix(8))
+        // Only the first day can grow ahead of existing cards when loading a preceding page.
+        let trackCards = viewport.cardAnchorDay == day
+            || ((store.hasNewer || store.anchorMediaID != nil) && store.items.first.map(store.groupDay) == day)
         return VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Circle().fill(.tint).frame(width: 7, height: 7)
@@ -607,20 +649,20 @@ struct NativeTimelineView: View {
                             }.buttonStyle(.borderless)
                         }
                     }
-                    .id(item.stableID)
-                    .onAppear {
-                        if item.stableID == store.items.last?.stableID {
-                            visibleEndItem = item.stableID
-                            loadMoreIfNeeded()
+                    .background {
+                        if trackCards {
+                            GeometryReader { geometry in
+                                Color.clear.preference(key: NativeTimelineDayPositions.self,
+                                                       value: NativeTimelineLayout(rows: [item.stableID: geometry.frame(in: .named("timeline-content"))]))
+                            }
                         }
                     }
-                    .onDisappear {
-                        if visibleEndItem == item.stableID { visibleEndItem = nil }
-                    }
+                    .id(item.stableID)
                 }
             }
             if dayItems.count > 8 && !selecting && !store.isFocused {
                 Button {
+                    readingPosition = nil
                     if expanded {
                         expandedDays[day] = false
                         collapsingDay = day
@@ -631,11 +673,6 @@ struct NativeTimelineView: View {
                         .font(.subheadline).frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.borderless)
-                if !expanded && store.items.last.map(store.groupDay) == day && store.cursor != nil {
-                    Color.clear.frame(height: 1)
-                        .onAppear { foldedDayEndVisible = true; loadMoreIfNeeded() }
-                        .onDisappear { foldedDayEndVisible = false }
-                }
             }
         }
         .background(GeometryReader { geometry in
@@ -652,49 +689,91 @@ struct NativeTimelineView: View {
             if !Task.isCancelled { finishLoading() }
         }
         scrubDay = nil
-        pendingRailDay = nil
-        positionBeforePrepend = nil
+        readingPosition = nil
         returningToStart = false
         async let profiles: Void = store.loadProfiles(refresh: true)
         async let uploaders: Void = store.loadUploaders(refresh: true)
-        await store.load(refresh: true)
+        if store.hasLoadedQuery {
+            await store.reloadLoadedPages()
+        } else {
+            await store.load(refresh: true)
+        }
         _ = await (profiles, uploaders)
-        if !Task.isCancelled && store.error.isEmpty {
-            // Reset the lazy layout estimate when replacing the paged window.
-            viewport.days = [:]
-            viewport.height = 0
-            currentDay = store.items.first.map(store.groupDay) ?? ""
-            pendingRailDay = store.anchorDay
-            scrollRevision += 1
-            if store.needsLoad { loadRequest += 1 }
-        }
-        if !Task.isCancelled {
-            await store.loadAvailableYears(refresh: store.hasFilters)
-        }
+        guard !Task.isCancelled else { return }
+        if store.error.isEmpty && store.needsLoad { loadRequest += 1 }
+        await store.loadAvailableYears(refresh: store.hasFilters)
     }
 
     private var scrollLayoutReady: Bool {
         guard let scroll = timelineScroll else { return false }
+        let contentHeight = viewport.layout.height
         return contentHeight > 0 && abs(scroll.contentSize.height - contentHeight) < 1
     }
 
-    private func restoreReadingPosition() {
-        guard !refreshing, scrollLayoutReady, let position = positionBeforePrepend,
-              let scroll = timelineScroll, viewport.firstItem != position.firstItem else { return }
-        // A lazy stack can temporarily discard the old day after inserting a page above it.
-        let shift: CGFloat
-        if let oldOrigin = position.dayOrigin, let frame = dayFrames[position.day] {
-            shift = frame.minY - oldOrigin
-        } else {
-            shift = contentHeight - position.height
+    private func rememberReadingPosition(beforeAdding added: [NativeTimelineItem]) {
+        guard !refreshing, scrubDay == nil, let scroll = timelineScroll, let first = store.items.first else { return }
+        let visible = readingViewport(of: scroll)
+        let boundaryDay = store.groupDay(first)
+        let addedCount = added.filter { store.groupDay($0) == boundaryDay }.count
+        var candidate: (id: String, frame: CGRect, cardDay: String?)?
+        if addedCount > 0,
+           let boundaryItems = store.groupedItems[boundaryDay] {
+            let visibleCard = boundaryItems.first { item in
+                viewport.layout.rows[item.stableID]?.intersects(visible) == true
+            }
+            if let visibleCard, let frame = viewport.layout.rows[visibleCard.stableID] {
+                candidate = (visibleCard.stableID, frame, boundaryDay)
+                viewport.cardAnchorDay = boundaryDay
+                if boundaryItems.count + addedCount > 8 { expandedDays[boundaryDay] = true }
+            }
         }
-        positionBeforePrepend = nil
-        setReadingOffset(position.offset + shift, on: scroll)
-        updateReadingDay(scroll)
+        if candidate == nil, let day = dayFrames.filter({ $0.value.intersects(visible) }).min(by: { $0.value.minY < $1.value.minY }) {
+            candidate = (TimelineRow.day(day.key).id, day.value, nil)
+        }
+        if candidate == nil, let month = viewport.layout.rows.filter({ $0.key.hasPrefix("month-") && $0.value.intersects(visible) })
+            .min(by: { $0.value.minY < $1.value.minY }) {
+            candidate = (month.key, month.value, nil)
+        }
+        guard let candidate else { return }
+        readingPosition = ReadingPosition(query: store.queryKey, firstItem: first.stableID, rowID: candidate.id,
+                                          cardDay: candidate.cardDay, screenFrame: candidate.frame.offsetBy(dx: 0, dy: -visible.minY),
+                                          panY: scroll.isDragging ? scroll.panGestureRecognizer.translation(in: scroll.superview).y : nil)
+    }
+
+    private func readingViewport(of scroll: UIScrollView) -> CGRect {
+        let insets = scroll.adjustedContentInset
+        return CGRect(x: 0, y: scroll.contentOffset.y + insets.top, width: scroll.bounds.width,
+                      height: max(0, scroll.bounds.height - insets.top - insets.bottom))
+    }
+
+    private func restoreReadingPosition(using proxy: ScrollViewProxy) {
+        guard let position = readingPosition, position.query == store.queryKey, scrollLayoutReady, let scroll = timelineScroll,
+              viewport.layout.firstItem == store.items.first?.stableID,
+              viewport.layout.firstItem != position.firstItem else { return }
+        let visible = readingViewport(of: scroll)
+        let frame = position.rowID.hasPrefix("day-") ? dayFrames[String(position.rowID.dropFirst(4))]
+            : viewport.layout.rows[position.rowID]
+        let cardDayVisible = position.cardDay.flatMap { dayFrames[$0] }?.intersects(visible) == true
+        if let frame, frame.intersects(visible) {
+            if position.cardDay == nil { readingPosition = nil }
+            else if !position.settlingCard { readingPosition?.settlingCard = true }
+            let movement = position.panY.flatMap { start in
+                scroll.isDragging ? scroll.panGestureRecognizer.translation(in: scroll.superview).y - start : nil
+            } ?? 0
+            setReadingOffset(frame.minY - position.screenFrame.minY - movement - scroll.adjustedContentInset.top, on: scroll)
+            return
+        }
+        // A retained off-screen frame can still be based on estimated row heights.
+        let target = position.cardDay.flatMap { cardDayVisible ? nil : TimelineRow.day($0).id } ?? position.rowID
+        guard position.requestedRow != position.rowID, position.requestedRow != target else { return }
+        readingPosition?.requestedRow = target
+        let space = visible.height - position.screenFrame.height
+        let anchorY = space == 0 ? 0 : min(1, max(0, position.screenFrame.minY / space))
+        proxy.scrollTo(target, anchor: target == position.rowID ? UnitPoint(x: 0.5, y: anchorY) : .top)
     }
 
     private func updateReadingDay(_ scroll: UIScrollView) {
-        guard !railHeld, scrubDay == nil, pendingRailDay == nil, positionBeforePrepend == nil else { return }
+        guard !railHeld, scrubDay == nil, readingPosition == nil else { return }
         let readingY = scroll.contentOffset.y + scroll.adjustedContentInset.top + 32
         if let frame = dayFrames[currentDay], frame.minY <= readingY && readingY < frame.maxY { return }
         let day = dayFrames.filter { $0.value.minY <= readingY }.max { $0.value.minY < $1.value.minY }?.key
@@ -707,7 +786,6 @@ struct NativeTimelineView: View {
         if scroll.isDragging {
             railHeld = false
             scrubDay = nil
-            pendingRailDay = nil
             return
         }
         guard scrollLayoutReady, store.hasLoadedQuery, let day = scrubDay, let frame = dayFrames[day] else { return }
@@ -732,7 +810,6 @@ struct NativeTimelineView: View {
                 return
             }
             collapsedMonths[String(day.prefix(7))] = false
-            pendingRailDay = nil
         } else if returningToStart {
             returningToStart = false
             DispatchQueue.main.async {
@@ -740,10 +817,6 @@ struct NativeTimelineView: View {
                     scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: -scroll.adjustedContentInset.top), animated: false)
                 }
             }
-        } else if let day = pendingRailDay, store.items.contains(where: { store.groupDay($0) == day }) {
-            pendingRailDay = nil
-            collapsedMonths[String(day.prefix(7))] = false
-            scrubDay = day
         }
         DispatchQueue.main.async {
             scrollToDay()
@@ -752,33 +825,28 @@ struct NativeTimelineView: View {
     }
 
     private func loadMoreIfNeeded() {
-        let endVisible = foldedDayEndVisible || collapsedEndVisible || (visibleEndItem != nil && visibleEndItem == store.items.last?.stableID)
-        guard !refreshing, scrollLayoutReady, !railHeld, !store.loading,
-              positionBeforePrepend == nil, store.error.isEmpty,
-              let scroll = timelineScroll else { return }
+        guard !refreshing, !paginating, scrollLayoutReady, !railHeld, scrubDay == nil, readingPosition == nil,
+              !store.loading, store.hasLoadedQuery, store.error.isEmpty, let scroll = timelineScroll else { return }
         let offsetFromTop = scroll.contentOffset.y + scroll.adjustedContentInset.top
-        if offsetFromTop <= 140 && store.hasNewer && scrubDay == nil && pendingRailDay == nil {
+        if store.hasNewer && offsetFromTop <= scroll.bounds.height / 2 {
             prependNewer()
-        } else if offsetFromTop >= 0 && endVisible && store.cursor != nil {
+        } else if offsetFromTop >= 0 && store.cursor != nil && visibleEndItem == store.items.last?.stableID {
+            paginating = true
             Task {
                 await store.load(more: true)
+                paginating = false
                 finishLoading()
             }
         }
     }
 
     private func prependNewer(expandingArchive: Bool = false) {
-        let rememberPosition = {
-            guard scrubDay == nil, pendingRailDay == nil, let scroll = timelineScroll,
-                  let first = store.items.first else { return }
-            positionBeforePrepend = ReadingPosition(
-                firstItem: first.stableID, day: currentDay, dayOrigin: dayFrames[currentDay]?.minY,
-                offset: scroll.contentOffset.y, height: scroll.contentSize.height
-            )
-        }
+        guard !paginating else { return }
+        paginating = true
         Task {
-            if expandingArchive { await store.expandArchive(onPrepend: rememberPosition) }
-            else { await store.loadNewer(onPrepend: rememberPosition) }
+            if expandingArchive { await store.expandArchive(onPrepend: rememberReadingPosition) }
+            else { await store.loadNewer(onPrepend: rememberReadingPosition) }
+            paginating = false
             finishLoading()
         }
     }
@@ -843,12 +911,14 @@ struct NativeTimelineView: View {
             }
             if !store.showingUploads {
                 Button("展开全部回忆", systemImage: "rectangle.expand.vertical") {
-                    scrubDay = nil; pendingRailDay = nil
+                    scrubDay = nil
+                    readingPosition = nil
                     collapseAllMonths = false; collapsedMonths = [:]
                     expandAllDays = true; expandedDays = [:]
                 }.disabled(selecting)
                 Button("收起全部回忆", systemImage: "rectangle.compress.vertical") {
-                    scrubDay = nil; pendingRailDay = nil
+                    scrubDay = nil
+                    readingPosition = nil
                     collapseAllMonths = true; collapsedMonths = [:]
                     expandAllDays = false; expandedDays = [:]
                 }.disabled(selecting)
@@ -900,15 +970,12 @@ struct NativeTimelineView: View {
                 selecting = false
                 chosen = []
                 scrubDay = nil
-                pendingRailDay = nil
-                positionBeforePrepend = nil
                 returningToStart = true
             }
             .onChange(of: store.byUpload) { _ in selecting = false; chosen = [] }
             .onChange(of: store.anchorMediaID) { _ in
                 selecting = false
                 chosen = []
-                positionBeforePrepend = nil
             }
             .task { await store.loadProfiles(); await store.loadUploaders() }
             .task(id: isActive && timelineScenePhase == .active) {
@@ -922,7 +989,6 @@ struct NativeTimelineView: View {
             }
             .task(id: isActive ? "\(store.queryKey)|\(loadRequest)" : nil) {
                 guard isActive, store.needsLoad else { return }
-                pendingRailDay = store.anchorDay
                 if !store.isFocused && store.anchorDay == nil {
                     try? await Task.sleep(nanoseconds: 300_000_000)
                 }
@@ -994,11 +1060,11 @@ struct NativeTimelineView: View {
             }
             .nativeSheet(item: $editingItem, onDismiss: revealEditedArchive) { item in
                 if item.kind == "event" {
-                    NativeDiaryEditor(session: store.session, profiles: store.profiles, existing: item) { Task { await store.reloadAfterEdit() } }
+                    NativeDiaryEditor(session: store.session, profiles: store.profiles, existing: item) { Task { await store.reloadLoadedPages() } }
                 } else {
                     NativeMediaInfo(session: store.session, item: item, profiles: store.profiles) { movedItem in
                         if let movedItem { pendingArchiveLocation = movedItem }
-                        else { Task { await store.reloadAfterEdit() } }
+                        else { Task { await store.reloadLoadedPages() } }
                     }
                 }
             }
@@ -1021,7 +1087,7 @@ struct NativeTimelineView: View {
             .fullScreenCover(item: $selectedItem, onDismiss: revealEditedArchive) { item in
                 if item.kind == "event" {
                     NativeDiaryPreview(session: store.session, initial: item, profiles: store.profiles,
-                                       onChanged: { Task { await store.reloadAfterEdit() } })
+                                       onChanged: { Task { await store.reloadLoadedPages() } })
                 } else {
                     NativeTimelineMediaPager(store: store, initial: item) { pendingArchiveLocation = $0 }
                 }
@@ -1033,8 +1099,7 @@ struct NativeTimelineView: View {
         guard let item = pendingArchiveLocation else { return }
         pendingArchiveLocation = nil
         scrubDay = nil
-        pendingRailDay = nil
-        positionBeforePrepend = nil
+        readingPosition = nil
         returningToStart = false
         railHeld = false
         collapsedMonths[String(item.day.prefix(7))] = false
@@ -1187,7 +1252,7 @@ private struct NativeTimelineMediaPager: View {
                     pagePosition: position(at: activeIndex),
                     previous: activeIndex > 0 || store.hasNewer ? { move(-1) } : nil,
                     next: activeIndex + 1 < pages.count || store.cursor != nil ? { move(1) } : nil,
-                    onSaved: { Task { await store.reloadAfterEdit() } },
+                    onSaved: { Task { await store.reloadLoadedPages() } },
                     onDeleted: { remove(item) },
                     onLocate: store.usesUploadOrder ? { current in dismiss(); store.locate(current) } : nil,
                     onArchiveMoved: onArchiveMoved,

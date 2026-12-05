@@ -430,11 +430,11 @@ private final class SessionHTTP: URLProtocol {
         SessionHTTP.olderMediaTitle = "edited on page two"
         let idsBeforeEdit = timeline.items.map(\.stableID)
         SessionHTTP.olderTimelineFails = true
-        await timeline.reloadAfterEdit()
+        await timeline.reloadLoadedPages()
         precondition(timeline.items.map(\.stableID) == idsBeforeEdit && timeline.cursor == nil && !timeline.error.isEmpty,
                      "a later page failure keeps the whole previous window")
         SessionHTTP.olderTimelineFails = false
-        await timeline.reloadAfterEdit()
+        await timeline.reloadLoadedPages()
         precondition(timeline.items.map(\.stableID) == idsBeforeEdit && timeline.items.last?.title == "edited on page two",
                      "saving an older item refreshes its data without dropping the page")
         precondition(timeline.cursor == nil && !timeline.needsLoad && timeline.error.isEmpty)
@@ -632,7 +632,7 @@ private final class SessionHTTP: URLProtocol {
         await timeline.load(more: true)
         await timeline.loadNewer()
         precondition(timeline.items.map(\.id) == [40, 41, 42, 43] && !timeline.hasNewer && timeline.cursor == nil)
-        await timeline.reloadAfterEdit()
+        await timeline.reloadLoadedPages()
         precondition(timeline.items.map(\.id) == [40, 41, 42, 43] && !timeline.hasNewer && timeline.cursor == nil,
                      "saving a file in the expanded archive refreshes both directions")
         timeline.locate(uploaded, expandingArchive: true)

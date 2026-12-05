@@ -400,7 +400,7 @@ private struct NativeBatchDetail: View {
     private func refreshAfterChange() {
         onChange()
         Task { await reload() }
-        Task { await timeline.reloadAfterEdit() }
+        Task { await timeline.reloadLoadedPages() }
     }
 }
 
