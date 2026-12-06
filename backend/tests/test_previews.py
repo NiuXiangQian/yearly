@@ -11,7 +11,6 @@ from sqlalchemy import select
 from app.db import now
 from app.models import Media, MediaFile, VideoPreview
 from app.previews import (
-    PREVIEW_RETRY_DELAY,
     generate_display_one,
     generate_one,
     generate_previews,
@@ -120,7 +119,7 @@ def test_failed_transcode_keeps_original_and_marks_failure(context, monkeypatch)
     assert context.storage.objects == {original_key: b"corrupted"}
 
 
-def test_video_worker_retries_a_killed_encoder_after_the_delay(context, monkeypatch):
+def test_video_worker_retries_every_hour_until_success(context, monkeypatch):
     content = b"video-original"
     result = upload(
         context, content=content, files=[file_payload(content, "clip.mov")], media_type="video",
@@ -128,22 +127,35 @@ def test_video_worker_retries_a_killed_encoder_after_the_delay(context, monkeypa
     add_display_preview(context, result)
     transcodes = Mock(side_effect=subprocess.CalledProcessError(-9, ["ffmpeg"]))
     monkeypatch.setattr("app.previews.transcode", transcodes)
+    clock = now().replace(microsecond=0)
+    monkeypatch.setattr("app.previews.now", lambda: clock)
     url = f"/api/media/{result['media_id']}/files/{result['tasks'][0]['file_id']}/url"
     with context.db() as db:
         assert generate_one(db, context.storage)
-        assert not generate_one(db, context.storage)
         preview = db.scalar(select(VideoPreview))
-        assert preview.retry_count == 1 and preview.error == "CalledProcessError"
-        assert context.client.get(url).json() == {"url": None, "status": "processing"}
-        preview.updated_at = now() - PREVIEW_RETRY_DELAY - timedelta(seconds=1)
-        db.commit()
+        assert preview.retry_count == 0 and preview.error == "CalledProcessError"
+        assert context.client.get(url).json() == {"url": None, "status": "failed"}
+    for attempt in range(1, 4):
+        clock += timedelta(minutes=59, seconds=59)
+        with context.db() as db:
+            assert not generate_one(db, context.storage)
+        clock += timedelta(seconds=1)
+        with context.db() as db:
+            assert generate_one(db, context.storage)
+            preview = db.scalar(select(VideoPreview))
+            assert preview.status == "failed" and preview.retry_count == attempt
+            assert not generate_one(db, context.storage)
     transcodes.side_effect = lambda source, target: target.write_bytes(b"mp4")
+    clock += timedelta(hours=1)
     with context.db() as db:
         assert generate_one(db, context.storage)
-        assert not generate_one(db, context.storage)
         preview = db.scalar(select(VideoPreview))
         assert preview.status == "ready" and preview.error == ""
+        assert preview.retry_count == 4 and transcodes.call_count == 5
         assert context.storage.objects[preview.object_key] == b"mp4"
+    clock += timedelta(hours=1)
+    with context.db() as db:
+        assert not generate_one(db, context.storage)
 
 
 def test_cover_worker_can_progress_while_transcoding(monkeypatch):

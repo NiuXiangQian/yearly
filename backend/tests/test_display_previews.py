@@ -14,7 +14,12 @@ from sqlalchemy import select
 from app.cos_storage import COSStorage
 from app.db import now
 from app.models import MediaFile, DisplayPreview, VideoPreview
-from app.previews import MAX_PREVIEW_RETRIES, PREVIEW_RETRY_DELAY, generate_display_one, generate_one
+from app.previews import (
+    DISPLAY_PREVIEW_RETRY_DELAY,
+    MAX_DISPLAY_PREVIEW_RETRIES,
+    generate_display_one,
+    generate_one,
+)
 from conftest import upload, file_payload
 
 
@@ -54,10 +59,10 @@ def test_failed_display_upload_does_not_publish_partial_preview(context, monkeyp
     with context.db() as db:
         assert generate_display_one(db, context.storage)
         preview = db.scalar(select(DisplayPreview))
-        for attempt in range(1, MAX_PREVIEW_RETRIES + 1):
+        for attempt in range(1, MAX_DISPLAY_PREVIEW_RETRIES + 1):
             assert preview.status == "processing" and preview.retry_count == attempt
             assert not generate_display_one(db, context.storage)
-            preview.updated_at = now() - PREVIEW_RETRY_DELAY - timedelta(seconds=1)
+            preview.updated_at = now() - DISPLAY_PREVIEW_RETRY_DELAY - timedelta(seconds=1)
             db.commit()
             assert generate_display_one(db, context.storage)
         assert preview.status == "failed" and preview.thumbnail_key == "" and preview.image_key == ""

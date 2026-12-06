@@ -62,7 +62,7 @@ export PYTHONPATH="$PWD/backend"
 
 按 [存储与元数据说明](storage-and-metadata.md#腾讯云-cos) 配置私有 COS 桶、网页 CORS 和上传签名域名。将密钥保存于服务器的环境文件。API 和媒体工作进程部署在与桶相同的腾讯云地域。
 
-安装 `backend/requirements.txt`，执行对应环境的数据库迁移，再重启 API、预览和搜索等后台进程。原件写入标准存储，`generate-previews --watch` 生成 WebP 及压缩 MP4 预览。处理出错时每隔 30 秒最多自动重试两次，原件完整性校验失败直接标记失败。失败项可用 `generate-previews --retry-failed` 重新入队。已有站点切换时，COS 对象沿用数据库记录中的键。
+安装 `backend/requirements.txt`，执行对应环境的数据库迁移，再重启 API、预览和搜索等后台进程。原件写入标准存储，`generate-previews --watch` 生成 WebP 及压缩 MP4 预览。视频和 Live Photo 的 MP4 生成失败后，每隔一小时自动重试一次，直到成功。每次重试都校验原件完整性。WebP 预览的临时错误间隔 30 秒最多重试两次，完整性或格式校验失败时直接标记失败。可用 `generate-previews --retry-failed` 立即重新入队。已有站点切换时，COS 对象沿用数据库记录中的键。
 
 ## 4. 构建静态前端
 

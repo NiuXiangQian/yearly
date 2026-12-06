@@ -24,8 +24,9 @@ from .video_decoding import normalize_quicktime, video_decode_lock
 
 log = logging.getLogger(__name__)
 register_heif_opener()
-MAX_PREVIEW_RETRIES = 2
-PREVIEW_RETRY_DELAY = timedelta(seconds=30)
+MAX_DISPLAY_PREVIEW_RETRIES = 2
+DISPLAY_PREVIEW_RETRY_DELAY = timedelta(seconds=30)
+VIDEO_PREVIEW_RETRY_DELAY = timedelta(hours=1)
 
 
 def tone_mapping_filters(ffmpeg, source):
@@ -114,19 +115,22 @@ def download_original(storage, file, source):
         raise ValueError("原件完整性校验失败")
 
 
-def pending_preview(model):
+def pending_display_preview():
     return or_(
-        model.sha256.is_(None),
-        (model.status == "processing")
-        & or_(model.retry_count == 0, model.updated_at <= now() - PREVIEW_RETRY_DELAY),
+        DisplayPreview.sha256.is_(None),
+        (DisplayPreview.status == "processing") & or_(
+            DisplayPreview.retry_count == 0,
+            DisplayPreview.updated_at <= now() - DISPLAY_PREVIEW_RETRY_DELAY,
+        ),
     )
 
 
 def record_preview_failure(preview, label, file_id, exc):
     preview.error = type(exc).__name__
     exit_code = getattr(exc, "returncode", None)
-    # An unchanged original cannot pass a failed integrity or format check on retry.
-    if not isinstance(exc, ValueError) and preview.retry_count < MAX_PREVIEW_RETRIES:
+    if isinstance(preview, VideoPreview):
+        preview.updated_at = now()
+    elif not isinstance(exc, ValueError) and preview.retry_count < MAX_DISPLAY_PREVIEW_RETRIES:
         preview.retry_count += 1
         log.warning(
             "%s preview retry scheduled: file=%s type=%s exit=%s retry=%s",
@@ -148,7 +152,12 @@ def generate_one(db, storage):
             MediaFile.upload_status == "complete",
             MediaFile.mime_type.like("video/%"),
             DisplayPreview.status.in_(["ready", "failed"]),
-            pending_preview(VideoPreview),
+            or_(
+                VideoPreview.sha256.is_(None),
+                VideoPreview.status == "processing",
+                (VideoPreview.status == "failed")
+                & (VideoPreview.updated_at <= now() - VIDEO_PREVIEW_RETRY_DELAY),
+            ),
         )
         .order_by(MediaFile.file_size, MediaFile.id)
         .limit(1)
@@ -159,6 +168,10 @@ def generate_one(db, storage):
     if not preview:
         preview = VideoPreview(sha256=file.sha256)
         db.add(preview)
+    elif preview.status == "failed":
+        # Persist the attempt before transcoding so a worker restart respects its cooldown.
+        preview.retry_count += 1
+        preview.updated_at = now()
     db.commit()
     try:
         with tempfile.TemporaryDirectory(prefix="yearly-preview-") as directory:
@@ -222,7 +235,7 @@ def generate_display_one(db, storage):
                     compatible_image.mime_type.like("image/%"),
                 ).exists(),
             ),
-            pending_preview(DisplayPreview),
+            pending_display_preview(),
         )
         .order_by(MediaFile.file_size, MediaFile.id)
         .limit(1)
@@ -328,7 +341,7 @@ def generate_previews(storage_factory, watch=False, retry_failed=False):
     stopping = Event()
     quota_until = settings().cos_standard_quota_until if watch else None
 
-    def run(work, preceding=None, model=None):
+    def run(work, preceding=None):
         storage = storage_factory()
         with SessionLocal() as db:
             while not stopping.is_set():
@@ -338,12 +351,12 @@ def generate_previews(storage_factory, watch=False, retry_failed=False):
                     continue
                 waiting_to_retry = (
                     drain_until_empty
-                    and model is not None
+                    and work is generate_display_one
                     and db.scalar(
-                        select(model.sha256).where(
-                            model.status == "processing",
-                            model.retry_count > 0,
-                            model.updated_at > now() - PREVIEW_RETRY_DELAY,
+                        select(DisplayPreview.sha256).where(
+                            DisplayPreview.status == "processing",
+                            DisplayPreview.retry_count > 0,
+                            DisplayPreview.updated_at > now() - DISPLAY_PREVIEW_RETRY_DELAY,
                         ).limit(1)
                     ) is not None
                 )
@@ -372,8 +385,8 @@ def generate_previews(storage_factory, watch=False, retry_failed=False):
                     ).values(retry_at=now()))
                     db.commit()
             with ThreadPoolExecutor(max_workers=4 if quota_until else 3, thread_name_prefix="preview") as pool:
-                covers = pool.submit(run, generate_display_one, model=DisplayPreview)
-                video = pool.submit(run, generate_one, covers, model=VideoPreview)
+                covers = pool.submit(run, generate_display_one)
+                video = pool.submit(run, generate_one, covers)
                 duplicates = pool.submit(run, detect_batch, video)
                 try:
                     remaining = {covers, video, duplicates}
