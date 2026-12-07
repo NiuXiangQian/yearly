@@ -10,9 +10,11 @@ Yearly is a self-hosted family photo archive. Photos, videos, Live Photos, and j
 
 ### iPhone
 
+Pick a year at the top, combine it with filters for people, media types, or a date range, and use the date rail to jump through family photos and journals.
+
 | Growth timeline | Photo map | Growth journal |
 | :---: | :---: | :---: |
-| <a href="docs/images/demo-ios-timeline.png"><img src="docs/images/demo-ios-timeline.png" width="230" alt="Growth timeline with daily photo groups, ages at capture, and a date rail"></a> | <a href="docs/images/demo-ios-map.png"><img src="docs/images/demo-ios-map.png" width="230" alt="Photo map with capture locations, thumbnails, and a list of places"></a> | <a href="docs/images/demo-ios-diary.png"><img src="docs/images/demo-ios-diary.png" width="230" alt="Journal reader with the full entry and attached photos"></a> |
+| <a href="docs/images/demo-ios-timeline.png"><img src="docs/images/demo-ios-timeline.png" width="230" alt="Growth timeline with year and search controls at the top, ages at capture, and a date rail"></a> | <a href="docs/images/demo-ios-map.png"><img src="docs/images/demo-ios-map.png" width="230" alt="Photo map with capture locations, thumbnails, and a list of places"></a> | <a href="docs/images/demo-ios-diary.png"><img src="docs/images/demo-ios-diary.png" width="230" alt="Journal reader with the full entry and attached photos"></a> |
 
 | Smart search | People and pets | Expiring shares |
 | :---: | :---: | :---: |
@@ -23,7 +25,7 @@ Yearly is a self-hosted family photo archive. Photos, videos, Live Photos, and j
 
 | Original uploads | Media preview | Photo Assistant | Account |
 | :---: | :---: | :---: | :---: |
-| <a href="docs/images/demo-ios-upload.png"><img src="docs/images/demo-ios-upload.png" width="175" alt="Original-file upload queue with items awaiting confirmation"></a> | <a href="docs/images/demo-ios-preview.png"><img src="docs/images/demo-ios-preview.png" width="175" alt="Full-screen photo with a sharing lock badge"></a> | <a href="docs/images/demo-ios-assistant.png"><img src="docs/images/demo-ios-assistant.png" width="175" alt="Photo Assistant selecting media to add to family albums"></a> | <a href="docs/images/demo-ios-account.png"><img src="docs/images/demo-ios-account.png" width="175" alt="Account role, account management, change history, and sharing settings"></a> |
+| <a href="docs/images/demo-ios-upload.png"><img src="docs/images/demo-ios-upload.png" width="175" alt="Original-file upload queue with photos ready to upload"></a> | <a href="docs/images/demo-ios-preview.png"><img src="docs/images/demo-ios-preview.png" width="175" alt="Full-screen photo preview with browsing controls"></a> | <a href="docs/images/demo-ios-assistant.png"><img src="docs/images/demo-ios-assistant.png" width="175" alt="Photo Assistant selecting media to add to family albums"></a> | <a href="docs/images/demo-ios-account.png"><img src="docs/images/demo-ios-account.png" width="175" alt="Account role, linked family profile, and management options"></a> |
 
 </details>
 
@@ -33,7 +35,7 @@ Recipients can open a read-only album without signing in. Like the iOS timeline,
 
 <a href="docs/images/demo-share-en.png"><img src="docs/images/demo-share-en.png" width="680" alt="Read-only family timeline with a cover, monthly groups, ages at capture, and a date rail"></a>
 
-These screenshots show the running iOS simulator app and web interface with fictional profiles, media, and journals. Select an image to view it at full size. [Screenshot notes](docs/images/ios-screenshots.md)
+These screenshots show the app running on an iPhone 15 simulator and in a browser. The profiles and journals are fictional and use real stock photography from Pexels. Select an image to view it at full size. [Screenshot notes and photo credits](docs/images/ios-screenshots.md)
 
 ## Features
 

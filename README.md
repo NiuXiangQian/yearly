@@ -10,9 +10,11 @@ Yearly 是一个可自行部署的家庭影像档案。照片、视频、实况�
 
 ### iPhone
 
+从顶部选年份，搭配人物、影像类型或日期范围筛选，沿左侧日期轴回看家人的照片与日记。
+
 | 成长时间线 | 照片地图 | 成长日记 |
 | :---: | :---: | :---: |
-| <a href="docs/images/demo-ios-timeline.png"><img src="docs/images/demo-ios-timeline.png" width="230" alt="成长时间线按日期展示照片与拍摄时年龄，左侧为日期轴"></a> | <a href="docs/images/demo-ios-map.png"><img src="docs/images/demo-ios-map.png" width="230" alt="照片地图显示拍摄地点、缩略图和地点列表"></a> | <a href="docs/images/demo-ios-diary.png"><img src="docs/images/demo-ios-diary.png" width="230" alt="成长日记阅读页展示正文及关联照片"></a> |
+| <a href="docs/images/demo-ios-timeline.png"><img src="docs/images/demo-ios-timeline.png" width="230" alt="成长时间线顶部有年份和搜索入口，按日期展示照片与拍摄时年龄，左侧为日期轴"></a> | <a href="docs/images/demo-ios-map.png"><img src="docs/images/demo-ios-map.png" width="230" alt="照片地图显示拍摄地点、缩略图和地点列表"></a> | <a href="docs/images/demo-ios-diary.png"><img src="docs/images/demo-ios-diary.png" width="230" alt="成长日记阅读页展示正文及关联照片"></a> |
 
 | 智能搜索 | 家人与宠物 | 限时分享 |
 | :---: | :---: | :---: |
@@ -23,7 +25,7 @@ Yearly 是一个可自行部署的家庭影像档案。照片、视频、实况�
 
 | 原片上传 | 媒体预览 | 照片助手 | 账号 |
 | :---: | :---: | :---: | :---: |
-| <a href="docs/images/demo-ios-upload.png"><img src="docs/images/demo-ios-upload.png" width="175" alt="原片上传列表及待确认任务"></a> | <a href="docs/images/demo-ios-preview.png"><img src="docs/images/demo-ios-preview.png" width="175" alt="全屏照片预览显示禁止分享标记"></a> | <a href="docs/images/demo-ios-assistant.png"><img src="docs/images/demo-ios-assistant.png" width="175" alt="照片助手可以选择影像并整理到家人相册"></a> | <a href="docs/images/demo-ios-account.png"><img src="docs/images/demo-ios-account.png" width="175" alt="账号页显示角色、账号管理、修改记录和分享管理"></a> |
+| <a href="docs/images/demo-ios-upload.png"><img src="docs/images/demo-ios-upload.png" width="175" alt="原片上传列表显示待上传的照片"></a> | <a href="docs/images/demo-ios-preview.png"><img src="docs/images/demo-ios-preview.png" width="175" alt="全屏照片预览和影像浏览控件"></a> | <a href="docs/images/demo-ios-assistant.png"><img src="docs/images/demo-ios-assistant.png" width="175" alt="照片助手可以选择影像并整理到家人相册"></a> | <a href="docs/images/demo-ios-account.png"><img src="docs/images/demo-ios-account.png" width="175" alt="账号页显示角色、关联家人档案和管理入口"></a> |
 
 </details>
 
@@ -33,7 +35,7 @@ Yearly 是一个可自行部署的家庭影像档案。照片、视频、实况�
 
 <a href="docs/images/demo-share.png"><img src="docs/images/demo-share.png" width="680" alt="新版只读分享时间线显示家庭封面、归档月份、拍摄时年龄和左侧日期轴"></a>
 
-截图来自运行中的 iOS 模拟器和网页，使用虚构的家庭档案、影像和日记。点击图片可查看完整尺寸。 [截图说明](docs/images/ios-screenshots.md)
+截图来自运行中的 iPhone 15 模拟器和网页。家庭档案与日记为虚构示例，影像取自 Pexels 的真实摄影作品。点击图片可查看完整尺寸。 [截图与照片来源](docs/images/ios-screenshots.md)
 
 ## 功能
 
