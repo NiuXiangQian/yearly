@@ -1,5 +1,5 @@
 from contextlib import nullcontext
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -78,26 +78,59 @@ def test_quota_includes_fragments_and_restored_copies(monkeypatch):
     assert storage.deep_archive.call_count == 1
 
 
-def test_watch_rechecks_for_new_upload_and_respects_expiration(monkeypatch):
-    target = date(2026, 12, 4)
-    clock = Mock()
-    clock.now.return_value = datetime(2026, 12, 4)
-    monkeypatch.setattr(cos_quota, "datetime", clock)
+def test_watch_coalesces_uploads_after_ten_minutes_and_stays_idle(monkeypatch, tmp_path):
+    start = datetime(2026, 12, 4, 12)
+    first = start + timedelta(minutes=1)
+    last = start + timedelta(minutes=3)
+    elapsed_minutes = [0, 1, 3, 12, 13, 15, 120]
+    completed = [None, first, last, last, last, last, last]
+    checkpoint = tmp_path / "state" / "cos-quota.last-upload"
+    stopping = Mock()
+    stopping.is_set.side_effect = lambda: stopping.wait.call_count >= len(completed)
+    monkeypatch.setattr(
+        cos_quota, "now", lambda: start + timedelta(minutes=elapsed_minutes[stopping.wait.call_count])
+    )
     db = Mock()
-    db.scalar.side_effect = ["first upload", None, None, "second upload", None, None, "second upload", None, None]
+    db.scalar.side_effect = lambda _: completed[stopping.wait.call_count]
+    monkeypatch.setattr(cos_quota, "SessionLocal", lambda: nullcontext(db))
+    storage = Mock()
+    balance = Mock(return_value=cos_quota.QuotaResult(12, 6, 1))
+    monkeypatch.setattr(cos_quota, "balance_standard_storage", balance)
+
+    def apply(*args, **kwargs):
+        assert cos_quota.now() == last + timedelta(minutes=10)
+        return balance.return_value
+
+    balance.side_effect = apply
+    cos_quota.watch_standard_quota(lambda: storage, stopping, date(2099, 1, 1), checkpoint)
+    balance.assert_called_once_with(storage, stopping=stopping)
+    assert datetime.fromisoformat(checkpoint.read_text()) == last
+
+
+def test_watch_recovers_upload_after_restart_and_respects_expiration(monkeypatch, tmp_path):
+    previous = datetime(2026, 12, 4, 12)
+    upload = previous + timedelta(days=1)
+    checkpoint = tmp_path / "cos-quota.last-upload"
+    checkpoint.write_text(previous.isoformat())
+    monkeypatch.setattr(cos_quota, "now", lambda: upload + timedelta(hours=3))
+    db = Mock()
+    db.scalar.return_value = upload
     monkeypatch.setattr(cos_quota, "SessionLocal", lambda: nullcontext(db))
     storage = Mock()
     balance = Mock(return_value=cos_quota.QuotaResult(12, 0, 0))
     monkeypatch.setattr(cos_quota, "balance_standard_storage", balance)
     stopping = Mock()
-    stopping.is_set.side_effect = [False, False, False, True]
+    stopping.is_set.side_effect = lambda: stopping.wait.called
 
-    cos_quota.watch_standard_quota(lambda: storage, stopping, date(2027, 6, 4))
-    assert balance.call_count == 2
+    cos_quota.watch_standard_quota(lambda: storage, stopping, date(2000, 1, 1), checkpoint)
+    balance.assert_not_called()
+    cos_quota.watch_standard_quota(lambda: storage, stopping, date(2099, 1, 1), checkpoint)
+    balance.assert_called_once_with(storage, stopping=stopping)
+    assert datetime.fromisoformat(checkpoint.read_text()) == upload
 
-    stopping.is_set.side_effect = [False]
-    cos_quota.watch_standard_quota(lambda: storage, stopping, target)
-    assert balance.call_count == 2
+    stopping.wait.reset_mock()
+    cos_quota.watch_standard_quota(lambda: storage, stopping, date(2099, 1, 1), checkpoint)
+    assert balance.call_count == 1
 
 
 def test_cos_quota_includes_migrated_original_when_current_cos_has_original_and_previews(context):

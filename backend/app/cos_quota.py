@@ -2,8 +2,7 @@
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime
-from time import monotonic
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
@@ -12,14 +11,14 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from .cos_storage import DEEP_ARCHIVE
-from .db import SessionLocal
+from .db import SessionLocal, now
 from .models import DisplayPreview, Media, MediaFile, UploadTask, VideoPreview
 from .storage import verify_object
 
 log = logging.getLogger(__name__)
-STANDARD_LIMIT = 50 * 1024**3
+STANDARD_LIMIT = 48 * 1024**3
 CHECK_INTERVAL = 60
-IDLE_RECHECK = 3600
+UPLOAD_QUIET_PERIOD = timedelta(minutes=10)
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 
 
@@ -121,29 +120,45 @@ def balance_standard_storage(storage, *, apply=True, stopping=None):
     return QuotaResult(standard_bytes, archive_bytes, archive_count)
 
 
-def watch_standard_quota(storage_factory, stopping, until):
+def save_upload_checkpoint(path, checked_through):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pending = path.with_suffix(".tmp")
+    pending.write_text(checked_through.isoformat(), encoding="utf-8")
+    pending.replace(path)
+
+
+def watch_standard_quota(storage_factory, stopping, until, checkpoint):
     storage = storage_factory()
-    previous = None
-    last_check = None
+    try:
+        checked_through = datetime.fromisoformat(checkpoint.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        # On first enablement, pick up uploads still within the quiet period.
+        checked_through = now() - UPLOAD_QUIET_PERIOD
+        save_upload_checkpoint(checkpoint, checked_through)
+
     while not stopping.is_set() and datetime.now(SHANGHAI).date() < until:
+        wait_seconds = CHECK_INTERVAL
         try:
             with SessionLocal() as db:
-                activity = (
-                    db.scalar(select(func.max(UploadTask.updated_at)).where(UploadTask.status == "complete")),
-                    db.scalar(select(func.max(DisplayPreview.updated_at)).where(DisplayPreview.status == "ready")),
-                    db.scalar(select(func.max(VideoPreview.updated_at)).where(VideoPreview.status == "ready")),
+                last_upload = db.scalar(
+                    select(func.max(UploadTask.updated_at)).where(UploadTask.status == "complete")
                 )
-            if last_check is None or activity != previous or monotonic() - last_check >= IDLE_RECHECK:
-                result = balance_standard_storage(storage, stopping=stopping)
-                remaining = result.standard_bytes - result.archive_bytes
-                log.log(
-                    logging.WARNING if remaining >= STANDARD_LIMIT else logging.INFO,
-                    "COS standard quota checked: before_bytes=%s archived_files=%s archived_bytes=%s remaining_bytes=%s",
-                    result.standard_bytes, result.archive_count, result.archive_bytes, remaining,
-                )
-                # The next pass confirms the new storage classes in the bucket listing.
-                previous = None if result.archive_count else activity
-                last_check = monotonic()
+            if last_upload and last_upload > checked_through:
+                due_in = (last_upload + UPLOAD_QUIET_PERIOD - now()).total_seconds()
+                if due_in > 0:
+                    wait_seconds = min(CHECK_INTERVAL, due_in)
+                else:
+                    result = balance_standard_storage(storage, stopping=stopping)
+                    if stopping.is_set():
+                        return
+                    save_upload_checkpoint(checkpoint, last_upload)
+                    checked_through = last_upload
+                    remaining = result.standard_bytes - result.archive_bytes
+                    log.log(
+                        logging.WARNING if remaining >= STANDARD_LIMIT else logging.INFO,
+                        "COS standard quota checked: last_upload_utc=%s before_bytes=%s archived_files=%s archived_bytes=%s remaining_bytes=%s",
+                        last_upload, result.standard_bytes, result.archive_count, result.archive_bytes, remaining,
+                    )
         except (CosException, HTTPException, SQLAlchemyError, RuntimeError) as error:
             if isinstance(error, CosServiceError):
                 reason = error.get_error_code()
@@ -152,4 +167,4 @@ def watch_standard_quota(storage_factory, stopping, until):
             else:
                 reason = type(error).__name__
             log.error("COS standard quota check failed: %s", reason)
-        stopping.wait(CHECK_INTERVAL)
+        stopping.wait(wait_seconds)

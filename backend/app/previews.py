@@ -391,7 +391,10 @@ def generate_previews(storage_factory, watch=False, retry_failed=False):
                 try:
                     remaining = {covers, video, duplicates}
                     if quota_until:
-                        remaining.add(pool.submit(watch_standard_quota, storage_factory, stopping, quota_until))
+                        checkpoint = settings().media_transfer_directory / "cos-standard-quota.last-upload"
+                        remaining.add(pool.submit(
+                            watch_standard_quota, storage_factory, stopping, quota_until, checkpoint,
+                        ))
                     while remaining:
                         completed, remaining = wait(
                             remaining, timeout=15, return_when=FIRST_EXCEPTION
