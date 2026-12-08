@@ -10,6 +10,7 @@ import java.io.RandomAccessFile
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -190,6 +191,7 @@ class UploadQueue(
     private val mutableItems = MutableStateFlow<List<UploadItem>>(emptyList())
     val items = mutableItems.asStateFlow()
     private val jobs = mutableMapOf<String, Job>()
+    private var uploadWorker: Pair<String, Job>? = null
     private val retryJobs = mutableMapOf<String, Job>()
     private val retryAttempts = mutableMapOf<String, Int>()
     private val activeCalls = java.util.concurrent.ConcurrentHashMap<String, okhttp3.Call>()
@@ -531,7 +533,7 @@ class UploadQueue(
     }
 
     private fun startNext() {
-        if (visible().any { it.phase == "uploading" }) return
+        if (uploadWorker != null) return
         visible().firstOrNull { it.phase == "queued" }?.let { upload(it.id) }
     }
 
@@ -547,6 +549,7 @@ class UploadQueue(
 
     private fun cancelTransfer(id: String) {
         jobs[id]?.cancel()
+        uploadWorker?.takeIf { it.first == id }?.second?.cancel()
         retryJobs.remove(id)?.cancel()
         retryAttempts.remove(id)
         activeCalls.remove(id)?.cancel()
@@ -613,8 +616,8 @@ class UploadQueue(
     }
 
     private fun upload(id: String) {
-        jobs[id] =
-            scope.launch {
+        val worker =
+            scope.launch(start = CoroutineStart.LAZY) {
                 update(id) { it.copy(phase = "uploading", message = "", speed = 0) }
                 try {
                     val current = item(id)
@@ -689,11 +692,17 @@ class UploadQueue(
                             it.copy(phase = "failed", message = error.message ?: "上传失败，可重试。", speed = 0)
                         }
                     }
-                } finally {
-                    jobs.remove(id)
-                    startNext()
                 }
             }
+        // Reserve the worker before dispatch so bulk resume cannot start the same queued file twice.
+        uploadWorker = id to worker
+        worker.invokeOnCompletion {
+            scope.launch(Dispatchers.Main) {
+                uploadWorker = null
+                startNext()
+            }
+        }
+        worker.start()
     }
 
     private suspend fun uploadResource(id: String, index: Int) {
