@@ -1380,8 +1380,6 @@ private struct NativeTimelineMediaPager: View {
 struct NativeMediaDetail: View {
     private enum InfoAnchor { case preview, details }
 
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
     private struct Playback {
         enum Phase { case preparing, transcoding, visible, ended }
 
@@ -1449,6 +1447,10 @@ struct NativeMediaDetail: View {
                         if !message.isEmpty { Text(message).font(.caption).foregroundStyle(.white).padding(.horizontal) }
                         if !inTrash, let restriction = item.privacyRestriction {
                             NativeMediaPrivacyBadge(restriction: restriction)
+                        }
+                        if item.kind == "media" {
+                            Label("上传人 · " + (item.owner_name ?? "未记录"), systemImage: "person.crop.circle")
+                                .font(.caption).foregroundStyle(.white.opacity(0.85))
                         }
                         if inTrash, let filename = item.primary?.original_filename {
                             Text(filename).font(.caption).foregroundStyle(.white).padding(.horizontal)
@@ -1625,11 +1627,9 @@ struct NativeMediaDetail: View {
         .accessibilityValue(item.previewDateTime)
 
         if let pagePosition {
-            let stackDate = dynamicTypeSize >= .xxLarge
-            if stackDate { information.foregroundStyle(.white) }
             NativePreviewControls(previous: previous, next: next) {
                 VStack(spacing: 2) {
-                    if !stackDate { information }
+                    information
                     if let uploadDay = pagePosition.uploadDay { Text(uploadDay) }
                     if let withinDay = pagePosition.withinDay {
                         ViewThatFits(in: .horizontal) {

@@ -262,8 +262,6 @@ private struct UploadTaskMedia: View {
     @State private var content: UploadPreviewSource.Content?
     @State private var player: AVPlayer?
     @State private var playerStatus: NSKeyValueObservation?
-    @State private var playbackStatus: NSKeyValueObservation?
-    @State private var playing = false
     @State private var loading = true
     @State private var attempt = 0
     @State private var livePlayback = 0
@@ -290,12 +288,6 @@ private struct UploadTaskMedia: View {
             if case let .video(playback) = loaded {
                 let value = AVPlayer(playerItem: playback)
                 player = value
-                playbackStatus = value.observe(\.timeControlStatus, options: [.initial, .new]) { value, _ in
-                    Task { @MainActor in
-                        guard player === value else { return }
-                        playing = value.timeControlStatus != .paused
-                    }
-                }
                 playerStatus = playback.observe(\.status, options: [.initial, .new]) { playback, _ in
                     guard playback.status == .failed else { return }
                     Task { @MainActor in
@@ -313,25 +305,6 @@ private struct UploadTaskMedia: View {
     @ViewBuilder private var previewContent: some View {
         if let player {
             VideoPlayer(player: player)
-                .overlay(alignment: .bottomLeading) {
-                    Button {
-                        if player.timeControlStatus != .paused {
-                            player.pause()
-                        } else {
-                            if let duration = player.currentItem?.duration, duration.isNumeric, player.currentTime() >= duration {
-                                player.seek(to: .zero)
-                            }
-                            player.play()
-                        }
-                    } label: {
-                        Label(playing ? "暂停视频" : "播放视频", systemImage: playing ? "pause.fill" : "play.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 12)
-                            .frame(minHeight: 44)
-                            .background(.black.opacity(0.72), in: Capsule())
-                    }
-                    .padding(12)
-                }
         } else if case let .image(image) = content {
             Image(uiImage: image).resizable().scaledToFit()
                 .accessibilityLabel("照片预览")
@@ -366,11 +339,8 @@ private struct UploadTaskMedia: View {
     private func stopPlayback() {
         playerStatus?.invalidate()
         playerStatus = nil
-        playbackStatus?.invalidate()
-        playbackStatus = nil
         player?.pause()
         player = nil
-        playing = false
     }
 }
 
