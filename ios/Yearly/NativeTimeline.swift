@@ -1813,7 +1813,12 @@ struct NativeMediaDetail: View {
     }
 
     private func startAutomaticPlaybackIfNeeded() {
-        guard !startedAutomaticPlayback, item.media_type == "live_photo", item.motion != nil else { return }
+        guard !startedAutomaticPlayback else { return }
+        switch item.media_type {
+        case "video": guard item.primary != nil else { return }
+        case "live_photo": guard item.motion != nil else { return }
+        default: return
+        }
         startedAutomaticPlayback = true
         play()
     }

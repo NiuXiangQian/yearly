@@ -562,7 +562,9 @@ internal fun MediaCanvas(
     val cachedThumbnail = remember(thumbnailKey, inTrash) {
         if (inTrash) null else context.imageLoader.memoryCache?.get(MemoryCache.Key(thumbnailKey))?.bitmap?.asImageBitmap()
     }
-    var play by remember(memory.id, active) { mutableStateOf(active && live && motionFile != null) }
+    var play by remember(memory.id, active, motionFile?.id) {
+        mutableStateOf(active && (video || live) && motionFile != null)
+    }
     var restart by remember(memory.id) { mutableIntStateOf(0) }
     var retryImage by remember(memory.id) { mutableIntStateOf(0) }
     var playbackError by remember(memory.id, active, restart) { mutableStateOf("") }
