@@ -1380,6 +1380,8 @@ private struct NativeTimelineMediaPager: View {
 struct NativeMediaDetail: View {
     private enum InfoAnchor { case preview, details }
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     private struct Playback {
         enum Phase { case preparing, transcoding, visible, ended }
 
@@ -1627,9 +1629,11 @@ struct NativeMediaDetail: View {
         .accessibilityValue(item.previewDateTime)
 
         if let pagePosition {
+            let stackDate = dynamicTypeSize >= .xxLarge
+            if stackDate { information.foregroundStyle(.white) }
             NativePreviewControls(previous: previous, next: next) {
                 VStack(spacing: 2) {
-                    information
+                    if !stackDate { information }
                     if let uploadDay = pagePosition.uploadDay { Text(uploadDay) }
                     if let withinDay = pagePosition.withinDay {
                         ViewThatFits(in: .horizontal) {

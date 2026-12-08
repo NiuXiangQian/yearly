@@ -36,9 +36,11 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -72,6 +74,7 @@ import okhttp3.Request
 
 @OptIn(
     androidx.compose.foundation.ExperimentalFoundationApi::class,
+    ExperimentalLayoutApi::class,
     ExperimentalMaterial3Api::class,
 )
 @Composable
@@ -171,25 +174,34 @@ fun MediaScreen(
         if (zoomed) { resetZoom++; zoomed = false }
         scope.launch { detailsScroll.animateScrollTo(target) }
     }
+    val canEdit = account?.canEdit(memory.raw) == true
+    val canShare = canEdit && !memory.sharingLocked
+    val edit = { navigate(Destination("media-edit", memory)) }
+    val share = { navigate(Destination("shares", ids = setOf(memory.id))) }
+    val compact = LocalConfiguration.current.screenWidthDp / density.fontScale.coerceAtLeast(1f) < 340f
     Column(Modifier.fillMaxSize().background(Color.Black)) {
         CompactPageBar(
                     memory.label,
                     close,
                     immersive = true,
                     actions = {
-                        if (account?.canEdit(memory.raw) == true) {
-                            IconButton({ navigate(Destination("media-edit", memory)) }) {
+                        if (!compact && canEdit) {
+                            IconButton(edit) {
                                 Icon(Icons.Outlined.Edit, "编辑影像")
                             }
-                            if (!memory.sharingLocked) IconButton({ navigate(Destination("shares", ids = setOf(memory.id))) }) {
+                            if (canShare) IconButton(share) {
                                 Icon(Icons.Outlined.Share, "分享这张影像")
                             }
-                        } else IconButton({ toggleDetails() }) { Icon(Icons.Outlined.Info, "影像信息") }
+                        } else if (!compact) IconButton(::toggleDetails) { Icon(Icons.Outlined.Info, "影像信息") }
                         Box {
                             IconButton({ menu = true }, enabled = !model.busy) {
                                 Icon(Icons.Outlined.MoreHoriz, "影像操作")
                             }
                             DropdownMenu(menu, { menu = false }) {
+                                if (compact && canEdit) {
+                                    DropdownMenuItem({ Text("编辑影像") }, { menu = false; edit() })
+                                    if (canShare) DropdownMenuItem({ Text("分享这张影像") }, { menu = false; share() })
+                                }
                                 DropdownMenuItem(
                                     { Text("保存原件到相册") },
                                     {
@@ -231,7 +243,7 @@ fun MediaScreen(
                                         },
                                     )
                                 }
-                                if (account?.canEdit(memory.raw) == true) {
+                                if (canEdit) {
                                     DropdownMenuItem(
                                         { Text("整理与移动") },
                                         {
@@ -315,6 +327,31 @@ fun MediaScreen(
         Surface(color = Color.Black, contentColor = Color.White) {
             val secondary = Color.White.copy(alpha = .85f)
             val position = memory.raw.optJSONObject("media_position")
+            val withinDay = if (position != null) "当天 ${position.optInt("day_index")} / ${position.optInt("day_total")}"
+                else if (fromTimeline && !model.filter.byUpload && memory.day != "日期未知") {
+                    val sameDay = dataset.filter { it.day == memory.day }
+                    val hasMoreInDay = (model.hasNewer && dataset.first().day == memory.day) ||
+                        (model.nextCursor != null && dataset.last().day == memory.day)
+                    val label = if (hasMoreInDay) "当天已加载" else "当天"
+                    "$label ${sameDay.indexOfFirst { it.id == memory.id } + 1} / ${sameDay.size}"
+                } else null
+            val overall = when {
+                mapPreview != null -> "全部 ${pager.currentPage + 1} / $mapTotal"
+                position != null -> "全部 ${position.optInt("index")} / ${position.optInt("total")}"
+                fromTimeline && (model.nextCursor != null || model.hasNewer) -> "已加载 ${pager.currentPage + 1} / ${dataset.size}"
+                else -> "全部 ${pager.currentPage + 1} / ${dataset.size}"
+            }
+            val detailsButton: @Composable () -> Unit = {
+                TextButton(::toggleDetails, Modifier.semantics {
+                    stateDescription = if (detailsVisible) "收起影像详情" else "查看影像详情"
+                }, colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
+                    contentPadding = PaddingValues(horizontal = 4.dp)) {
+                    Icon(Icons.Outlined.Info, null, Modifier.size(19.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(memory.previewDateTime, textAlign = TextAlign.Center,
+                        style = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.titleMedium)
+                }
+            }
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally) {
                 if (mapError) TextButton({ mapRetry++ }) { Text("重试读取后续影像") }
@@ -322,27 +359,19 @@ fun MediaScreen(
                 Row(Modifier.padding(top = 3.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(7.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Outlined.AccountCircle, null, Modifier.size(15.dp), tint = secondary)
-                    Text("上传人 · ${memory.uploader}", style = MaterialTheme.typography.bodySmall, color = secondary)
+                    Text("上传人 · ${memory.uploader}", style = MaterialTheme.typography.bodySmall, color = secondary,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+                if (compact) detailsButton()
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     IconButton({ scope.launch { pager.animateScrollToPage(pager.currentPage - 1) } },
                         enabled = !zoomed && pager.currentPage > 0) { Icon(Icons.Outlined.ChevronLeft, "上一项影像") }
                     Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                        TextButton({ toggleDetails() }, Modifier.semantics {
-                            stateDescription = if (detailsVisible) "收起影像详情" else "查看影像详情"
-                        }, colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
-                            contentPadding = PaddingValues(horizontal = 4.dp)) {
-                            Icon(Icons.Outlined.Info, null, Modifier.size(19.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(memory.previewDateTime, textAlign = TextAlign.Center,
-                                style = MaterialTheme.typography.titleMedium)
+                        if (!compact) detailsButton()
+                        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+                            if (withinDay != null) Text(withinDay, color = secondary, style = MaterialTheme.typography.bodySmall)
+                            Text(overall, color = secondary, style = MaterialTheme.typography.bodySmall)
                         }
-                        Text(
-                            if (mapPreview != null) "全部 ${pager.currentPage + 1} / $mapTotal"
-                            else if (position == null) "全部 ${pager.currentPage + 1} / ${dataset.size}"
-                            else "当天 ${position.optInt("day_index")} / ${position.optInt("day_total")}  ·  全部 ${position.optInt("index")} / ${position.optInt("total")}",
-                            color = secondary, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center,
-                        )
                     }
                     IconButton({ scope.launch { pager.animateScrollToPage(pager.currentPage + 1) } },
                         enabled = !zoomed && pager.currentPage < dataset.lastIndex) { Icon(Icons.Outlined.ChevronRight, "下一项影像") }
