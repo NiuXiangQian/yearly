@@ -17,11 +17,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+internal val TimelineRailWidth = 48.dp
 
 @Composable
 fun TimelineRail(
@@ -39,7 +42,7 @@ fun TimelineRail(
     val ratio = dragRatio ?: scale.ratio(current).toFloat()
     val day = scale.nearest(ratio.toDouble())
     Column(
-        Modifier.width(44.dp).fillMaxHeight().padding(vertical = 8.dp).zIndex(1f),
+        Modifier.width(TimelineRailWidth).fillMaxHeight().padding(vertical = 8.dp).zIndex(1f),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Box(Modifier.fillMaxWidth().height(24.dp)
@@ -82,7 +85,7 @@ fun TimelineRail(
                     }
                 },
             ) {
-                val x = 39.dp.toPx()
+                val x = size.width - 5.dp.toPx()
                 val top = 16.dp.toPx()
                 val height = trackHeight.toPx()
                 drawLine(secondary.copy(alpha = .25f), Offset(x, top), Offset(x, top + height), 1.5.dp.toPx())
@@ -97,19 +100,22 @@ fun TimelineRail(
             markers.forEachIndexed { index, marker ->
                 val y = 16.dp + trackHeight * scale.ratio(marker).toFloat()
                 if (abs((y - currentY).value) > 26f) {
-                    Column(Modifier.offset(y = y - 16.dp).width(32.dp).height(32.dp).clearAndSetSemantics {},
+                    Column(Modifier.offset(y = y - 16.dp).width(38.dp).height(32.dp).clearAndSetSemantics {},
                         verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.End) {
                         if (index == 0 || marker.take(4) != markers[index - 1].take(4)) {
-                            Text(marker.take(4), color = secondary, fontWeight = FontWeight.SemiBold, fontSize = 9.sp, lineHeight = 11.sp)
+                            Text(marker.take(4), color = secondary, fontWeight = FontWeight.SemiBold, fontSize = 9.sp,
+                                lineHeight = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        Text(marker.substring(5).replace('-', '.'), color = secondary, fontSize = 9.sp, lineHeight = 11.sp)
+                        Text(marker.substring(5).replace('-', '.'), color = secondary, fontSize = 9.sp,
+                            lineHeight = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
-            Box(Modifier.offset(y = currentY - 11.dp).size(width = 34.dp, height = 22.dp)
+            Box(Modifier.offset(y = currentY - 11.dp).size(width = 38.dp, height = 22.dp)
                 .background(primary.copy(alpha = .12f), RoundedCornerShape(5.dp)).clearAndSetSemantics {},
                 contentAlignment = Alignment.Center) {
-                Text(day.substring(5).replace('-', '.'), color = primary, fontWeight = FontWeight.SemiBold, fontSize = 9.sp, maxLines = 1)
+                Text(day.substring(5).replace('-', '.'), color = primary, fontWeight = FontWeight.SemiBold,
+                    fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (dragRatio != null) {
                 val top = (currentY - 44.dp).coerceIn(0.dp, (maxHeight - 32.dp).coerceAtLeast(0.dp))

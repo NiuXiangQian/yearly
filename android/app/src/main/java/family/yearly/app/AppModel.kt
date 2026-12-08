@@ -105,6 +105,8 @@ data class TimelineFilter(
     }
 }
 
+internal enum class TimelinePageEdge { START, END }
+
 class AppModel(application: Application) : AndroidViewModel(application) {
     private val yearlyApplication = application as YearlyApplication
     val api = yearlyApplication.api
@@ -129,6 +131,10 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         private set
 
     var loading by mutableStateOf(false)
+    internal var loadingPage by mutableStateOf<TimelinePageEdge?>(null)
+        private set
+    internal var pageErrors by mutableStateOf<Map<TimelinePageEdge, String>>(emptyMap())
+        private set
     var nextCursor by mutableStateOf<String?>(null)
     var previousCursor by mutableStateOf<String?>(null)
     var hasNewer by mutableStateOf(false)
@@ -172,6 +178,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                     nextCursor = null
                     previousCursor = null
                     hasNewer = false
+                    pageErrors = emptyMap()
                     loadJob?.cancel()
                     loadedFilter = null
                     filter = TimelineFilter()
@@ -256,6 +263,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         more: Boolean = false,
         newer: Boolean = false,
         preserveWindow: Boolean = !more,
+        showPageErrorInBanner: Boolean = true,
         beforeItemsChanged: ((List<Memory>) -> Unit)? = null,
     ) {
         if (more && (loading || loadedFilter != filter)) return
@@ -266,9 +274,14 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         val accountScope = api.scope
         if (api.account.value == null) return
         val preserve = preserveWindow && requested == loadedFilter
+        val edge = if (more) {
+            if (newer) TimelinePageEdge.START else TimelinePageEdge.END
+        } else null
         loadJob = viewModelScope.launch {
             loading = true
-            error = ""
+            loadingPage = edge
+            pageErrors = if (edge == null) emptyMap() else pageErrors - edge
+            if (edge == null || showPageErrorInBanner) error = ""
             try {
                 val params = requested.parameters() + ("include_media_visits" to "true")
                 suspend fun fetch(cursor: String?, before: Boolean, includeDates: Boolean): TimelinePage {
@@ -340,10 +353,16 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
-                if (ticket == loadGeneration && accountScope == api.scope)
-                    error = failure.message ?: "时间线加载失败"
+                if (ticket == loadGeneration && accountScope == api.scope) {
+                    val message = failure.message ?: "时间线加载失败"
+                    if (edge != null) pageErrors = pageErrors + (edge to message)
+                    if (edge == null || showPageErrorInBanner) error = message
+                }
             } finally {
-                if (ticket == loadGeneration) loading = false
+                if (ticket == loadGeneration) {
+                    loadingPage = null
+                    loading = false
+                }
             }
         }
     }

@@ -12,7 +12,7 @@ android {
         applicationId = "family.yearly.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 26120801
+        versionCode = 26120802
         versionName = "1.2.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
