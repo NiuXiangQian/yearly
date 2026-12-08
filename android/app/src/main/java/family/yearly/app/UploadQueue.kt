@@ -247,8 +247,11 @@ class UploadQueue(
         require(
             resource.path == File(resource.path).name && resource.path !in listOf("", ".", "..")
         )
-        return File(folder(id), resource.path)
+        return File(File(directory, id), resource.path)
     }
+
+    internal fun cachedOriginal(entry: UploadItem): File? = entry.resources.firstOrNull { it.role == "original" }
+        ?.let { resource -> runCatching { local(entry.id, resource) }.getOrNull() }
 
     internal fun select(uris: List<Uri>, source: UploadSelectionSource = UploadSelectionSource.DOCUMENT) {
         check(loadError.isBlank()) { loadError }

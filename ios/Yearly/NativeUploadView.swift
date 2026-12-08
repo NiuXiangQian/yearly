@@ -6,7 +6,7 @@ struct NativeUploadView: View {
 
     private enum Stage: String, CaseIterable {
         case selection = "待上传"
-        case transfers = "上传任务"
+        case transfers = "任务"
         case history = "已结束"
     }
 
@@ -52,7 +52,7 @@ struct NativeUploadView: View {
     private var batchName: String { draft.name }
     private var batchNameError: String? {
         batchName.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.count > 255
-            ? "批次名称最多 255 个字符，请缩短后上传。" : nil
+            ? "批次名称最多 255 个字符" : nil
     }
     private var batchNameHistory: NativeInputHistory.Key { .account(.batchName, scope: session.cacheScope) }
     private var batchSettingsSummary: String {
@@ -65,7 +65,8 @@ struct NativeUploadView: View {
         if draft.permissions.adminsOnly { details.insert("仅管理员可见", at: 0) }
         if !title.isEmpty { details.insert(title, at: 0) }
         if draft.uploadWhilePreparing { details.insert("边准备边上传", at: 0) }
-        return details.isEmpty ? "使用默认设置" : details.joined(separator: " · ")
+        if details.count > 2 { return "\(details[0]) · 另 \(details.count - 1) 项" }
+        return details.isEmpty ? "默认设置" : details.joined(separator: " · ")
     }
     private var items: [UploadItem] { queue.items(for: session) }
     private var pending: [UploadItem] { items.filter { !$0.isTerminal } }
@@ -116,10 +117,11 @@ struct NativeUploadView: View {
         else if !completed.isEmpty { title = "上传完成" }
         else if skipped > 0 { title = "本批已处理" }
         else { title = "本批已取消" }
-        var detail = ["\(completed.count) 项上传成功"]
-        if administratorsOnly > 0 { detail.append("\(administratorsOnly) 项仅管理员可见") }
-        if skipped > 0 { detail.append("\(skipped) 项重复已跳过") }
-        if cancelled > 0 { detail.append("\(cancelled) 项已取消") }
+        var detail: [String] = []
+        if !completed.isEmpty { detail.append("成功 \(completed.count)") }
+        if administratorsOnly > 0 { detail.append("仅管理员可见 \(administratorsOnly)") }
+        if skipped > 0 { detail.append("重复 \(skipped)") }
+        if cancelled > 0 { detail.append("取消 \(cancelled)") }
         return (title, detail.joined(separator: " · "), ids, failures == 0 && cancelled == 0)
     }
 
@@ -162,11 +164,11 @@ struct NativeUploadView: View {
                             Group {
                                 if allWaitingForSpace {
                                     if !activeTransfers.isEmpty {
-                                        Text("已排队的文件会继续上传。腾出空间后会自动准备原件。")
+                                        Text("排队文件照常上传，腾出空间后自动继续。")
                                     } else if !ready.isEmpty {
-                                        Text("先上传已就绪的文件可释放缓存。")
+                                        Text("先上传已就绪的文件，释放空间。")
                                     } else {
-                                        Text("腾出手机空间后会自动继续准备。")
+                                        Text("腾出空间后自动继续。")
                                     }
                                 }
                                 else if iCloud != nil { Text(summary) }
@@ -213,15 +215,15 @@ struct NativeUploadView: View {
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
             let waiting = active.count - sending - retrying
-            let status = [(sending, "进行中"), (waiting, "排队"), (retrying, "等待自动重试"),
-                          (preparing.count - waitingForSpace, "准备原件"), (paused, "已暂停"), (awaitingReview, "待确认原件")]
-                .filter { $0.0 > 0 }.map { "\($0.0) 项\($0.1)" }.joined(separator: "，")
-            Text(status.isEmpty ? "等待原件就绪" : status)
+            let status = [(sending, "上传中"), (waiting, "排队"), (retrying, "自动重试"),
+                          (preparing.count - waitingForSpace, "准备中"), (paused, "暂停"), (awaitingReview, "待确认")]
+                .filter { $0.0 > 0 }.map { "\($0.1) \($0.0)" }.joined(separator: " · ")
+            Text(status.isEmpty ? "等待准备" : status)
                 .font(.subheadline)
                 .foregroundStyle(NativeTheme.secondaryText)
                 .monospacedDigit()
             if let name = UploadItem.commonBatchName(in: active) {
-                Text("批次：\(name)").font(.subheadline)
+                Text("批次：\(name)").font(.subheadline).lineLimit(1)
             }
             if let fraction = progress.fraction {
                 ProgressView(value: fraction)
@@ -268,12 +270,20 @@ struct NativeUploadView: View {
                 Label(result.title, systemImage: result.success ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
                     .font(.title3.bold()).foregroundStyle(tint)
                     .accessibilityAddTraits(.isHeader)
-                Text(result.detail).font(.subheadline)
+                if !result.detail.isEmpty { Text(result.detail).font(.subheadline) }
+                if transfers.isEmpty {
+                    Button { Task { await choosePhotos() } } label: {
+                        Label("继续上传", systemImage: "plus")
+                    }
+                    .buttonStyle(NativeActionStyle(kind: .primary))
+                    .disabled(!canAdd)
+                    .accessibilityIdentifier("upload-continue")
+                }
                 if !result.ids.isEmpty {
                     Button {
                         onTimeline(result.ids.count <= 5 ? .batch(result.ids) : .recentUploads)
                     } label: {
-                        Label(result.ids.count <= 5 ? "查看刚上传的影像" : "按上传时间查看", systemImage: "photo.on.rectangle")
+                        Label(result.ids.count <= 5 ? "查看影像" : "查看最近上传", systemImage: "photo.on.rectangle")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(NativeActionStyle(kind: .secondary))
@@ -398,7 +408,7 @@ struct NativeUploadView: View {
             let failed = phase == .failed
             let preparing = currentStage == .selection
             let operation = preparing ? "准备" : "上传"
-            let status = failed ? "\(operation)失败" : "\(operation)已暂停"
+            let status = failed ? "失败" : "已暂停"
             let action = failed ? "重试\(operation)" : "继续\(operation)"
             let expanded = expandedInterruptions.contains(phase)
             Section {
@@ -470,9 +480,7 @@ struct NativeUploadView: View {
                 .font(.title2)
                 .foregroundStyle(NativeTheme.accent)
                 .accessibilityHidden(true)
-            Text("待上传的照片与视频").font(.title3.weight(.semibold))
-            Text("从系统相册选择文件，准备好后即可上传。")
-                .font(.subheadline).foregroundStyle(NativeTheme.secondaryText)
+            Text("还没选照片或视频").font(.title3.weight(.semibold))
             addMediaButton.buttonStyle(NativeActionStyle(kind: .primary))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -525,9 +533,8 @@ struct NativeUploadView: View {
                 .accessibilityIdentifier("upload-batch-settings")
                 if !uploadCandidates.isEmpty {
                     let count = selectedUploads.count
-                    let action = draft.uploadWhilePreparing ? "边准备边上传 \(count) 项" : "上传所选 \(count) 项"
                     Button { requestUpload() } label: {
-                        Text(count == 0 ? "请选择要上传的文件" : action)
+                        Text(count == 0 ? "请选择文件" : "上传 \(count) 项")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(NativeActionStyle(kind: .primary))
@@ -549,7 +556,7 @@ struct NativeUploadView: View {
                     Toggle("边准备边上传", isOn: draftBinding.uploadWhilePreparing)
                         .accessibilityIdentifier("upload-while-preparing")
                 } footer: {
-                    Text("点上传后，本批文件准备好就自动上传。有原件说明的文件需单独确认。")
+                    Text("原件就绪后自动上传。有说明的原件需确认。")
                 }
                 .listRowBackground(NativeTheme.surface)
                 Section {
@@ -642,10 +649,6 @@ struct NativeUploadView: View {
                             Text(detail.map { "\(status) · \($0)" } ?? status)
                                 .font(.caption)
                                 .foregroundStyle(statusColor)
-                            if item.phase == .failed && !expanded && !item.message.isEmpty {
-                                Text(item.message).font(.caption).foregroundStyle(NativeTheme.secondaryText)
-                                    .lineLimit(2)
-                            }
                             if let progress, isActive || expanded {
                                 ProgressView(value: iCloudFraction ?? progress.fraction)
                                     .progressViewStyle(.linear)
@@ -739,7 +742,7 @@ struct NativeUploadView: View {
                 }
             } else if !item.isTerminal {
                 if item.phase == .ready && item.requestStarted {
-                    Text("再次上传时沿用原归档设置、权限和已传分片。")
+                    Text("继续上传会沿用设置和已传分片。")
                         .font(.caption).foregroundStyle(NativeTheme.secondaryText)
                 }
                 UploadReplacementButton(item: item, queue: queue)
@@ -832,7 +835,7 @@ struct NativeUploadView: View {
                         Text("\(waitingCount) 项原件等待存储空间")
                             .font(.subheadline.weight(.semibold)).monospacedDigit()
                         if !active.isEmpty {
-                            Text("已排队的文件会继续上传。腾出空间后会自动准备原件。")
+                            Text("排队文件照常上传，腾出空间后自动继续。")
                                 .font(.caption).foregroundStyle(NativeTheme.secondaryText)
                         } else if !readyItems.isEmpty {
                             Button("查看 \(readyItems.count) 项已就绪文件") {
@@ -842,7 +845,7 @@ struct NativeUploadView: View {
                                 .buttonStyle(UploadTaskActionStyle(emphasized: true))
                                 .accessibilityIdentifier("upload-space-show-ready")
                         } else {
-                            Text(awaitingApproval.isEmpty ? "腾出手机空间后会自动继续准备。" : "下方的原件确认后可先上传。")
+                            Text(awaitingApproval.isEmpty ? "腾出空间后自动继续。" : "可先上传已确认的原件。")
                                 .font(.caption).foregroundStyle(NativeTheme.secondaryText)
                         }
                     }
@@ -863,13 +866,9 @@ struct NativeUploadView: View {
                 completionBanner
                     .listRowBackground(NativeTheme.background)
                     .listRowSeparator(.hidden)
-                if transfers.isEmpty {
+                if transfers.isEmpty, batchResult == nil {
                     VStack(alignment: .leading, spacing: 8) {
-                        if batchResult == nil {
-                            Text("暂无上传任务").font(.headline)
-                            Text("在待上传中选好文件并开始上传，就能在这里查看进度。")
-                                .font(.subheadline).foregroundStyle(NativeTheme.secondaryText)
-                        }
+                        Text("暂无上传任务").font(.headline)
                         Button("前往待上传") { showStage(.selection) }
                             .buttonStyle(NativeActionStyle(kind: .secondary))
                     }
@@ -880,7 +879,7 @@ struct NativeUploadView: View {
             case .history:
                 duplicateButton.listRowBackground(NativeTheme.background)
                 if finished.isEmpty {
-                    Text("暂无已结束的任务")
+                    Text("暂无记录")
                         .foregroundStyle(NativeTheme.secondaryText)
                         .listRowBackground(NativeTheme.background)
                 }
@@ -902,6 +901,7 @@ struct NativeUploadView: View {
                 taskFilters
                 taskList
             }
+            .navigationTitle("上传")
             .navigationBarTitleDisplayMode(.inline)
             .background(NativeTheme.background)
             .tint(NativeTheme.accent)
@@ -967,7 +967,7 @@ struct NativeUploadView: View {
                 Button("不关联，直接上传") { startUpload(confirmation.ids, includePreparing: confirmation.includePreparing) }
                 Button("返回选择", role: .cancel) { }
             } message: { _ in
-                Text("可以在待上传页面直接点选人物或宠物。")
+                Text("可返回待上传页选择关联档案。")
             }
             .alert("部分原件有说明", isPresented: Binding(
                 get: { warningConfirmation != nil },
@@ -979,8 +979,8 @@ struct NativeUploadView: View {
                 Button("返回检查", role: .cancel) { }
             } message: { _ in
                 Text(draft.profileIDs.isEmpty
-                    ? "部分文件包含编辑版本或元数据提示。本批尚未关联人物或宠物，可返回待上传页面查看文件或选择档案。"
-                    : "部分文件包含编辑版本或元数据提示。可返回任务列表，展开对应文件查看。")
+                    ? "可返回查看原件说明或关联档案。"
+                    : "可返回任务列表，展开文件查看说明。")
             }
         }
     }
@@ -1071,7 +1071,8 @@ struct NativeUploadView: View {
         defer { openingPicker = false }
         let status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
         guard status == .authorized || status == .limited else {
-            message = "读取未修改原件需要照片访问权限。请在设置 → Yearly → 照片中允许访问所选照片。"
+            if currentStage != .selection { showStage(.selection) }
+            message = "请在设置 → Yearly → 照片中允许访问相册。"
             return
         }
         showPicker = true
