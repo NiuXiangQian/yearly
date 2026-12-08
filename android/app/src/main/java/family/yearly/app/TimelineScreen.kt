@@ -166,6 +166,7 @@ private fun TimelineContent(
     val gridPadding = 16.dp
     val gridGap = 10.dp
     val density = LocalDensity.current
+    val stackMediaBadge = width < 360.dp && density.fontScale >= 1.3f
     val monthCounts = remember(groups) { groups.keys.groupingBy { it.take(7) }.eachCount() }
     var railDay by remember { mutableStateOf<String?>(null) }
     var railHeld by remember { mutableStateOf(false) }
@@ -686,6 +687,7 @@ private fun TimelineContent(
                                                 TimelineCard(model.api, memory, memory.id in selected, filter.byUpload,
                                                     model.visitCount(memory),
                                                     editLocked = !account.canEdit(memory.raw),
+                                                    stackMediaBadge = stackMediaBadge,
                                                     locateArchive = if (filter.byUpload && !selecting && memory.kind == "media")
                                                         ({ model.applyFilter(TimelineFilter(anchorMedia = memory.id)) }) else null)
                                             }
@@ -836,13 +838,16 @@ private fun TimelinePageStatus(loading: Boolean, error: String?, canRetry: Boole
 @Composable
 internal fun TimelineCard(
     api: YearlyApi, memory: Memory, selected: Boolean, byUpload: Boolean, visitCount: Long?,
-    details: Boolean = true, editLocked: Boolean = false, locateArchive: (() -> Unit)? = null,
+    details: Boolean = true, editLocked: Boolean = false, stackMediaBadge: Boolean = false,
+    locateArchive: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
     val live = memory.type == "live_photo"
     val video = memory.type == "video"
     val title = memory.title.trim()
+    val stackTitleAndBadge = stackMediaBadge && title.isNotEmpty() && (video || live)
+    val titleGradient = Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .7f)))
     Box(Modifier.fillMaxWidth().aspectRatio(4f / 3f).clip(RoundedCornerShape(14.dp))) {
         if (memory.kind == "event") {
             Column(
@@ -857,12 +862,21 @@ internal fun TimelineCard(
         } else {
             PreviewImage(api, memory, Modifier.matchParentSize(), showBadge = false, contentScale = ContentScale.Fit,
                 backdrop = thumbnailBackdrop())
-            if (title.isNotEmpty() || video) {
+            if (stackTitleAndBadge) {
+                Column(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(titleGradient)
+                        .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 7.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    if (video) VideoDurationBadge(memory.videoDuration, Modifier.align(Alignment.End))
+                    else LivePhotoBadge(Modifier.align(Alignment.Start))
+                    Text(title, Modifier.fillMaxWidth(), color = Color.White, style = typography.labelMedium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            } else if (title.isNotEmpty() || video) {
                 Row(
                     Modifier.align(Alignment.BottomCenter).fillMaxWidth().then(
-                        if (title.isNotEmpty()) Modifier.background(
-                            Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .7f))),
-                        ).padding(top = 24.dp) else Modifier
+                        if (title.isNotEmpty()) Modifier.background(titleGradient).padding(top = 24.dp) else Modifier
                     ).padding(start = if (live) 62.dp else 10.dp, end = 10.dp, bottom = if (video) 7.dp else 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -872,7 +886,7 @@ internal fun TimelineCard(
                     if (video) VideoDurationBadge(memory.videoDuration)
                 }
             }
-            if (live) LivePhotoBadge(Modifier.align(Alignment.BottomStart).padding(7.dp))
+            if (live && !stackTitleAndBadge) LivePhotoBadge(Modifier.align(Alignment.BottomStart).padding(7.dp))
             if (editLocked) Icon(Icons.Outlined.Lock, "已锁定编辑",
                 Modifier.align(Alignment.TopStart).padding(7.dp).size(25.dp)
                     .background(colors.surface.copy(alpha = .90f), CircleShape).padding(5.dp), tint = colors.onSurface)
@@ -918,8 +932,8 @@ internal fun TimelineCard(
 }
 
 @Composable
-private fun VideoDurationBadge(duration: String?) {
-    Row(Modifier.background(Color.Black.copy(alpha = .75f), CircleShape)
+private fun VideoDurationBadge(duration: String?, modifier: Modifier = Modifier) {
+    Row(modifier.background(Color.Black.copy(alpha = .75f), CircleShape)
         .padding(horizontal = 7.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Outlined.PlayArrow, "视频", Modifier.size(13.dp), tint = Color.White)
