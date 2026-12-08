@@ -730,19 +730,21 @@ private fun previewImageKey(api: YearlyApi, mediaId: Int, fileId: Int?, purpose:
     "${api.scope}|$mediaId|$fileId|$purpose"
 
 @Composable
-private fun NativePlayer(
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal fun NativePlayer(
     url: String, rendered: Boolean, onFirstFrame: () -> Unit, onEnd: () -> Unit, onError: (String) -> Unit, controls: Boolean,
+    autoPlay: Boolean = true,
 ) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val firstFrame by rememberUpdatedState(onFirstFrame)
     val currentEnd by rememberUpdatedState(onEnd)
     val currentError by rememberUpdatedState(onError)
-    val player = remember(url) {
+    val player = remember(url, autoPlay) {
         ExoPlayer.Builder(context).build().apply {
             setMediaItem(MediaItem.fromUri(url))
             prepare()
-            playWhenReady = true
+            playWhenReady = autoPlay
         }
     }
     DisposableEffect(player, lifecycle) {
@@ -768,7 +770,8 @@ private fun NativePlayer(
         factory = {
             (android.view.LayoutInflater.from(it).inflate(R.layout.media_preview_player, android.widget.FrameLayout(it), false) as PlayerView).apply {
                 this.player = player
-                useController = false
+                useController = controls && rendered
+                if (useController && !autoPlay) showController()
             }
         },
         update = { it.player = player; it.useController = controls && rendered },

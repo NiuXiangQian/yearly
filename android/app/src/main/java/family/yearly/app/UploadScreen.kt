@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
@@ -29,6 +30,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -99,6 +101,8 @@ fun UploadScreen(
     var menu by remember { mutableStateOf(false) }
     var expandedPhase by rememberSaveable(stage) { mutableStateOf("") }
     var expandedTask by rememberSaveable(stage) { mutableStateOf<String?>(null) }
+    var previewId by rememberSaveable(model.api.scope, account?.id) { mutableStateOf<String?>(null) }
+    var previewIds by rememberSaveable(model.api.scope, account?.id) { mutableStateOf(emptyList<String>()) }
     var cancelling by remember { mutableStateOf<UploadItem?>(null) }
     var confirmingWarning by remember { mutableStateOf(false) }
     var confirmingPeople by remember { mutableStateOf(false) }
@@ -174,6 +178,21 @@ fun UploadScreen(
     val pickFiles = { filesPicker.launch(arrayOf("image/*", "video/*")) }
     val tasks = if (stage == UploadStage.Selection) selections else transfers
     val toggleTask: (String) -> Unit = { id -> expandedTask = if (expandedTask == id) null else id }
+    val interruptions = tasks.filter { it.phase == expandedPhase }
+    val visibleTasks = when (stage) {
+        UploadStage.Selection -> interruptions + preparing + readyItems
+        UploadStage.Transfers -> active + interruptions
+        UploadStage.History -> history
+    }
+    fun openPreview(entry: UploadItem) {
+        previewIds = visibleTasks.map { it.id }
+        previewId = entry.id
+    }
+    previewId?.let { id ->
+        val byId = items.associateBy(UploadItem::id)
+        val pages = previewIds.mapNotNull(byId::get)
+        if (pages.any { it.id == id }) UploadTaskPreview(model.api, queue, pages, id) { previewId = null }
+    }
     Column(Modifier.fillMaxSize()) {
         PageBar(
             "上传",
@@ -364,7 +383,8 @@ fun UploadScreen(
                     }
                 }
                 items(active, key = { it.id }) {
-                    UploadRow(it, queue, { cancelling = it }, archiveAction(it), expandedTask == it.id, { toggleTask(it.id) })
+                    UploadRow(it, queue, { cancelling = it }, archiveAction(it), expandedTask == it.id, { toggleTask(it.id) },
+                        { openPreview(it) })
                 }
             }
             if (stage != UploadStage.History) {
@@ -401,6 +421,7 @@ fun UploadScreen(
                                 showUploaded = archiveAction(entry),
                                 expanded = expandedTask == entry.id,
                                 toggle = { toggleTask(entry.id) },
+                                preview = { openPreview(entry) },
                             )
                         }
                 }
@@ -408,7 +429,7 @@ fun UploadScreen(
             if (stage == UploadStage.Selection) {
                 items(preparing, key = { it.id }) { entry ->
                     UploadRow(entry, queue, { cancelling = entry }, archiveAction(entry), expandedTask == entry.id,
-                        { toggleTask(entry.id) }, entry.id !in excludedReady,
+                        { toggleTask(entry.id) }, { openPreview(entry) }, entry.id !in excludedReady,
                         include = if (uploadWhilePreparing) ({ included ->
                             excludedReady = if (included) excludedReady - entry.id else excludedReady + entry.id
                         }) else null,
@@ -419,7 +440,7 @@ fun UploadScreen(
                 }
                 items(readyItems, key = { it.id }) { entry ->
                     UploadRow(entry, queue, { cancelling = entry }, archiveAction(entry), expandedTask == entry.id,
-                        { toggleTask(entry.id) }, entry.id !in excludedReady) { included ->
+                        { toggleTask(entry.id) }, { openPreview(entry) }, entry.id !in excludedReady) { included ->
                         excludedReady = if (included) excludedReady - entry.id else excludedReady + entry.id
                     }
                 }
@@ -460,7 +481,8 @@ fun UploadScreen(
             if (stage == UploadStage.History) {
                 if (history.isEmpty()) item { EmptyState("暂无记录") }
                 items(history, key = { it.id }) {
-                    UploadRow(it, queue, { cancelling = it }, archiveAction(it), expandedTask == it.id, { toggleTask(it.id) })
+                    UploadRow(it, queue, { cancelling = it }, archiveAction(it), expandedTask == it.id, { toggleTask(it.id) },
+                        { openPreview(it) })
                 }
                 if (history.any { it.phase == "complete" })
                     item { TextButton(showRecent) { Text("查看最近上传") } }
@@ -670,6 +692,7 @@ private fun UploadRow(
     showUploaded: (() -> Unit)?,
     expanded: Boolean,
     toggle: () -> Unit,
+    preview: () -> Unit,
     included: Boolean = true,
     include: ((Boolean) -> Unit)? = null,
 ) {
@@ -680,6 +703,11 @@ private fun UploadRow(
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(48.dp).semantics { contentDescription = "预览 ${entry.name}" }
+                    .clickable(role = Role.Button, onClick = preview), contentAlignment = Alignment.Center) {
+                    UploadRowThumbnail(entry, queue.cachedOriginal(entry))
+                }
+                Spacer(Modifier.width(6.dp))
                 Row(
                     Modifier.weight(1f).heightIn(min = 48.dp).semantics {
                         stateDescription = if (expanded) "已展开" else "已收起"
@@ -687,7 +715,6 @@ private fun UploadRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    UploadRowThumbnail(entry, queue.cachedOriginal(entry))
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         val detail = when {
                             entry.phase == "uploading" && entry.size > 0 -> "${entry.uploaded * 100 / entry.size}%"
@@ -797,6 +824,13 @@ private fun UploadRowThumbnail(entry: UploadItem, file: File?) {
             }, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             if (video) thumbnail?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
             else if (file != null) AsyncImage(file, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            if (thumbnail != null || entry.type == "live_photo" && file != null) {
+                Surface(Modifier.align(Alignment.BottomEnd).padding(2.dp).size(16.dp), shape = CircleShape,
+                    color = Color.Black.copy(alpha = .68f), contentColor = Color.White) {
+                    Icon(if (video) Icons.Outlined.PlayArrow else Icons.Outlined.MotionPhotosOn, null,
+                        Modifier.padding(2.dp))
+                }
+            }
         }
     }
 }

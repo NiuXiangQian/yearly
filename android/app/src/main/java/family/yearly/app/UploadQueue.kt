@@ -254,8 +254,9 @@ class UploadQueue(
         return File(File(directory, id), resource.path)
     }
 
-    internal fun cachedOriginal(entry: UploadItem): File? = entry.resources.firstOrNull { it.role == "original" }
-        ?.let { resource -> runCatching { local(entry.id, resource) }.getOrNull() }
+    internal fun cachedOriginal(entry: UploadItem, role: String = "original"): File? =
+        entry.resources.firstOrNull { it.role == role }
+            ?.let { resource -> runCatching { local(entry.id, resource) }.getOrNull() }
 
     internal fun select(uris: List<Uri>, source: UploadSelectionSource = UploadSelectionSource.DOCUMENT) {
         check(loadError.isBlank()) { loadError }
