@@ -183,24 +183,21 @@ fun MediaScreen(
                     memory.label,
                     close,
                     immersive = true,
+                    compactTitle = compact && density.fontScale >= 1.3f,
                     actions = {
-                        if (!compact && canEdit) {
+                        if (canEdit) {
                             IconButton(edit) {
                                 Icon(Icons.Outlined.Edit, "编辑影像")
                             }
                             if (canShare) IconButton(share) {
-                                Icon(Icons.Outlined.Share, "分享这张影像")
+                                Icon(Icons.Outlined.IosShare, "分享这张影像")
                             }
-                        } else if (!compact) IconButton(::toggleDetails) { Icon(Icons.Outlined.Info, "影像信息") }
+                        } else IconButton(::toggleDetails) { Icon(Icons.Outlined.Info, "影像信息") }
                         Box {
                             IconButton({ menu = true }, enabled = !model.busy) {
                                 Icon(Icons.Outlined.MoreHoriz, "影像操作")
                             }
                             DropdownMenu(menu, { menu = false }) {
-                                if (compact && canEdit) {
-                                    DropdownMenuItem({ Text("编辑影像") }, { menu = false; edit() })
-                                    if (canShare) DropdownMenuItem({ Text("分享这张影像") }, { menu = false; share() })
-                                }
                                 DropdownMenuItem(
                                     { Text("保存原件到相册") },
                                     {
@@ -340,27 +337,27 @@ fun MediaScreen(
                 fromTimeline && (model.nextCursor != null || model.hasNewer) -> "已加载 ${pager.currentPage + 1} / ${dataset.size}"
                 else -> "全部 ${pager.currentPage + 1} / ${dataset.size}"
             }
-            val detailsButton: @Composable () -> Unit = {
-                TextButton(::toggleDetails, Modifier.semantics {
-                    stateDescription = if (detailsVisible) "收起影像详情" else "查看影像详情"
-                }, colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
-                    contentPadding = PaddingValues(horizontal = 4.dp)) {
-                    Icon(Icons.Outlined.Info, null, Modifier.size(19.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(memory.previewDateTime, textAlign = TextAlign.Center,
-                        style = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.titleMedium)
-                }
-            }
-            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 10.dp),
+            Column(Modifier.fillMaxWidth().padding(horizontal = if (compact) 8.dp else 16.dp).padding(bottom = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally) {
                 if (mapError) TextButton({ mapRetry++ }) { Text("重试读取后续影像") }
                 if (memory.sharingLocked) Text("禁止分享", style = MaterialTheme.typography.labelSmall)
-                if (compact) detailsButton()
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     IconButton({ scope.launch { pager.animateScrollToPage(pager.currentPage - 1) } },
                         enabled = !zoomed && pager.currentPage > 0) { Icon(Icons.Outlined.ChevronLeft, "上一项影像") }
                     Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                        if (!compact) detailsButton()
+                        TextButton(::toggleDetails, Modifier.semantics {
+                            stateDescription = if (detailsVisible) "收起影像详情" else "查看影像详情"
+                        }, colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
+                            contentPadding = PaddingValues(horizontal = 4.dp)) {
+                            Icon(Icons.Outlined.Info, null, Modifier.size(if (compact) 16.dp else 19.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(memory.previewDateTime, textAlign = TextAlign.Center,
+                                style = when {
+                                    compact && density.fontScale >= 1.3f -> MaterialTheme.typography.bodySmall
+                                    compact -> MaterialTheme.typography.bodyMedium
+                                    else -> MaterialTheme.typography.titleMedium
+                                })
+                        }
                         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
                             if (withinDay != null) Text(withinDay, color = secondary, style = MaterialTheme.typography.bodySmall)
                             Text(overall, color = secondary, style = MaterialTheme.typography.bodySmall)

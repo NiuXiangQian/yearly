@@ -444,6 +444,7 @@ internal fun CompactPageBar(
     back: (() -> Unit)? = null,
     immersive: Boolean = false,
     closeText: Boolean = immersive,
+    compactTitle: Boolean = false,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val tint = if (immersive) Color(0xFFA6CCF0) else MaterialTheme.colorScheme.primary
@@ -454,19 +455,25 @@ internal fun CompactPageBar(
     }
     CompositionLocalProvider(LocalContentColor provides tint) {
         Layout(
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = if (compactTitle) 8.dp else 12.dp),
             content = {
                 Box {
                     if (back != null && closeText) {
-                        TextButton(back, pill, colors = ButtonDefaults.textButtonColors(contentColor = tint)) { Text("关闭") }
+                        TextButton(back, pill, colors = ButtonDefaults.textButtonColors(contentColor = tint),
+                            contentPadding = if (compactTitle) PaddingValues(horizontal = 8.dp) else ButtonDefaults.TextButtonContentPadding) {
+                            Text("关闭")
+                        }
                     } else if (back != null) {
                         IconButton(back) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回") }
                     }
                 }
                 Row(pill, verticalAlignment = Alignment.CenterVertically, content = actions)
-                Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                Text(title, modifier = Modifier.padding(horizontal = if (immersive) 3.dp else 0.dp),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                     color = if (immersive) Color.White else MaterialTheme.colorScheme.onBackground,
-                    style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    style = if (compactTitle) MaterialTheme.typography.bodySmall else MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold)
             },
         ) { slots, constraints ->
             val loose = constraints.copy(minWidth = 0, minHeight = 0)
