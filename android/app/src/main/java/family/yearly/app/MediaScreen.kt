@@ -40,7 +40,6 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -356,12 +355,6 @@ fun MediaScreen(
                 horizontalAlignment = Alignment.CenterHorizontally) {
                 if (mapError) TextButton({ mapRetry++ }) { Text("重试读取后续影像") }
                 if (memory.sharingLocked) Text("禁止分享", style = MaterialTheme.typography.labelSmall)
-                Row(Modifier.padding(top = 3.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.AccountCircle, null, Modifier.size(15.dp), tint = secondary)
-                    Text("上传人 · ${memory.uploader}", style = MaterialTheme.typography.bodySmall, color = secondary,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
                 if (compact) detailsButton()
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     IconButton({ scope.launch { pager.animateScrollToPage(pager.currentPage - 1) } },

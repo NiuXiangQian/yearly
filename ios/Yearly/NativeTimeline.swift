@@ -1450,10 +1450,6 @@ struct NativeMediaDetail: View {
                         if !inTrash, let restriction = item.privacyRestriction {
                             NativeMediaPrivacyBadge(restriction: restriction)
                         }
-                        if item.kind == "media" {
-                            Label("上传人 · " + (item.owner_name ?? "未记录"), systemImage: "person.crop.circle")
-                                .font(.caption).foregroundStyle(.white.opacity(0.85))
-                        }
                         if inTrash, let filename = item.primary?.original_filename {
                             Text(filename).font(.caption).foregroundStyle(.white).padding(.horizontal)
                         }
