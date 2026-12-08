@@ -82,7 +82,7 @@ fun UploadScreen(
     var excludedReady by rememberSaveable { mutableStateOf<Set<String>>(emptySet()) }
     val ready = readyItems.filterNot { it.id in excludedReady }
     val preparing = selections.filter { it.preparing }
-    val active = transfers.filter { it.transferring }
+    val active = transfers.filter { it.transferring }.sortedBy { it.phase != "uploading" }
     var stageChoice by rememberSaveable { mutableStateOf<UploadStage?>(null) }
     val stage =
         stageChoice ?: if (transfers.isEmpty()) UploadStage.Selection else UploadStage.Transfers
@@ -356,14 +356,13 @@ fun UploadScreen(
                         }
                     }
                 }
-            if (stage == UploadStage.Transfers && active.isNotEmpty())
-                item {
-                    val batchItems = items.filter { it.id in uploadGroup && it.confirmed && it.phase !in listOf("skipped", "cancelled") }
-                    UploadProgressCard(active, batchItems.ifEmpty { active }, canWrite) {
+            if (stage == UploadStage.Transfers) {
+                val batchItems = items.filter { it.id in uploadGroup && it.confirmed && it.phase != "cancelled" }
+                if (active.isNotEmpty() || batchItems.any { it.phase == "paused" }) item {
+                    UploadProgressCard(active, batchItems.ifEmpty { transfers }, canWrite) {
                         active.forEach { queue.pause(it.id) }
                     }
                 }
-            if (stage == UploadStage.Transfers) {
                 items(active, key = { it.id }) {
                     UploadRow(it, queue, { cancelling = it }, archiveAction(it), expandedTask == it.id, { toggleTask(it.id) })
                 }
@@ -599,8 +598,10 @@ fun UploadScreen(
 @Composable
 private fun UploadProgressCard(active: List<UploadItem>, batch: List<UploadItem>, canPause: Boolean, onPause: () -> Unit) {
     val sending = active.firstOrNull { it.phase == "uploading" }
-    val sent = batch.sumOf { it.uploaded.coerceAtMost(it.size) }
-    val total = batch.sumOf { it.size }.takeIf { it > 0 && batch.none { item -> item.preparing } }
+    val processed = batch.count { it.phase == "complete" || it.phase == "skipped" }
+    val withBytes = batch.filter { it.phase != "skipped" }
+    val sent = withBytes.sumOf { it.uploaded.coerceAtMost(it.size) }
+    val total = withBytes.sumOf { it.size }.takeIf { it > 0 && withBytes.none { item -> item.preparing } }
     val fraction = total?.let { sent.toDouble() / it }
     val verify = sending != null && sending.size > 0 && sending.uploaded >= sending.size
     val sampledAt = sending?.speedUpdatedAt ?: 0L
@@ -615,8 +616,9 @@ private fun UploadProgressCard(active: List<UploadItem>, batch: List<UploadItem>
         active.count { it.phase == "queued" || it.phase == "ready" } to "排队",
         active.count { it.phase == "waiting" } to "等待网络",
         active.count { it.preparing } to "准备中",
+        batch.count { it.phase == "paused" } to "暂停",
     ).filter { it.first > 0 }.joinToString(" · ") { (count, label) -> "$label $count" }
-    val canEstimate = batch.all { it.phase in listOf("uploading", "queued", "ready", "complete") }
+    val canEstimate = withBytes.all { it.phase in listOf("uploading", "queued", "ready", "complete") }
     val remaining = if (rate != null && total != null && canEstimate) {
         val seconds = (total - sent + rate - 1) / rate
         when {
@@ -631,8 +633,9 @@ private fun UploadProgressCard(active: List<UploadItem>, batch: List<UploadItem>
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("上传进度", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Text(statuses, style = MaterialTheme.typography.bodySmall)
-            if (fraction == null) LinearProgressIndicator(Modifier.fillMaxWidth())
-            else LinearProgressIndicator(progress = { fraction.toFloat() }, modifier = Modifier.fillMaxWidth())
+            if (batch.size > 1) Text("已处理 $processed/${batch.size} 项", style = MaterialTheme.typography.bodySmall)
+            if (fraction != null) LinearProgressIndicator(progress = { fraction.toFloat() }, modifier = Modifier.fillMaxWidth())
+            else if (active.isNotEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (sent > 0 || total != null) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     val amount = if (total != null) "${byteLabel(sent)} / ${byteLabel(total)}" else byteLabel(sent)
@@ -647,10 +650,12 @@ private fun UploadProgressCard(active: List<UploadItem>, batch: List<UploadItem>
                     if (remaining != null) Text(remaining, style = MaterialTheme.typography.bodySmall)
                 }
             }
-            FilledTonalButton(onPause, Modifier.heightIn(min = 48.dp), enabled = canPause) {
-                Icon(Icons.Outlined.Pause, null, Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("暂停上传")
+            if (active.isNotEmpty()) {
+                FilledTonalButton(onPause, Modifier.heightIn(min = 48.dp), enabled = canPause) {
+                    Icon(Icons.Outlined.Pause, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("暂停上传")
+                }
             }
         }
     }

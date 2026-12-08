@@ -96,7 +96,7 @@ struct NativeUploadView: View {
         let interruptions = interruptionTasks.filter { expandedInterruptions.contains($0.phase) }
         switch currentStage {
         case .selection: return (showingPreparationTasks ? preparing : []) + interruptions + readyItems
-        case .transfers: return interruptions + activeTransfers + awaitingApproval + preparingTransfers
+        case .transfers: return activeTransfers + interruptions + awaitingApproval + preparingTransfers
         case .history: return Array(finished.reversed())
         }
     }
@@ -207,7 +207,7 @@ struct NativeUploadView: View {
     }
 
     private func uploadSummary(active: [UploadItem], preparing: [UploadItem], waitingForSpace: Int,
-                               paused: Int, awaitingReview: Int, batch: Set<UUID>, progress: ByteProgress) -> some View {
+                               paused: Int, awaitingReview: Int, batch: Set<UUID>, progress: UploadQueue.BatchProgress) -> some View {
         let sending = active.filter { $0.phase == .uploading }.count
         let retrying = active.filter { $0.phase == .queued && $0.retry != nil }.count
         return VStack(alignment: .leading, spacing: 8) {
@@ -222,15 +222,21 @@ struct NativeUploadView: View {
                 .font(.subheadline)
                 .foregroundStyle(NativeTheme.secondaryText)
                 .monospacedDigit()
+            if progress.total > 1 {
+                Text("已处理 \(progress.completed)/\(progress.total) 项")
+                    .font(.caption)
+                    .foregroundStyle(NativeTheme.secondaryText)
+                    .monospacedDigit()
+            }
             if let name = UploadItem.commonBatchName(in: active) {
                 Text("批次：\(name)").font(.subheadline).lineLimit(1)
             }
-            if let fraction = progress.fraction {
+            if let fraction = progress.bytes.fraction {
                 ProgressView(value: fraction)
                     .accessibilityLabel("上传进度")
                     .accessibilityIdentifier("upload-batch-progress")
             }
-            uploadProgressDetails("已发送 \(progress.byteCountText)", progress.percentageText)
+            uploadProgressDetails("已发送 \(progress.bytes.byteCountText)", progress.bytes.percentageText)
             if sending > 0 {
                 let activity = queue.uploadActivity(for: active)
                 TimelineView(.periodic(from: .now, by: 1)) { _ in
@@ -839,7 +845,7 @@ struct NativeUploadView: View {
                 let waitingCount = preparing.filter { queue.preparationsWaitingForSpace.contains($0.id) }.count
                 if !batch.isEmpty && (!active.isEmpty || !preparing.isEmpty || paused > 0 || awaitingReview > 0) {
                     uploadSummary(active: active, preparing: preparing, waitingForSpace: waitingCount, paused: paused,
-                                  awaitingReview: awaitingReview, batch: batch, progress: queue.batchProgress(for: batch).bytes)
+                                  awaitingReview: awaitingReview, batch: batch, progress: queue.batchProgress(for: batch))
                         .listRowBackground(NativeTheme.surface)
                         .listRowSeparator(.hidden)
                 }
