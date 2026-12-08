@@ -198,7 +198,7 @@ fun YearlyApp(model: AppModel) {
                                 if (activeAccount.canWrite) {
                                     repeat(routes.size) { close() }
                                     model.tab = 1
-                                    model.run { model.uploads.select(shared, fromShare = true) }
+                                    model.run { model.uploads.select(shared, UploadSelectionSource.SHARE) }
                                 } else model.error = "当前账号没有上传权限。"
                             }
                         }

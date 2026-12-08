@@ -25,6 +25,8 @@ import okio.BufferedSink
 import org.json.JSONArray
 import org.json.JSONObject
 
+internal enum class UploadSelectionSource { DOCUMENT, DEVICE_ALBUM, SHARE }
+
 /** Manifest contains source descriptions and server task IDs, with no session or signed URLs. */
 data class UploadResource(
     val path: String,
@@ -248,18 +250,23 @@ class UploadQueue(
         return File(folder(id), resource.path)
     }
 
-    fun select(uris: List<Uri>, fromShare: Boolean = false) {
+    internal fun select(uris: List<Uri>, source: UploadSelectionSource = UploadSelectionSource.DOCUMENT) {
         check(loadError.isBlank()) { loadError }
         val owner = requireNotNull(api.account.value).id
         val additions =
             uris.distinct().mapNotNull { uri ->
                 val type = context.contentResolver.getType(uri)
-                if (fromShare && type?.let { it.startsWith("image/") || it.startsWith("video/") } != true) return@mapNotNull null
-                try {
-                    context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                } catch (denied: SecurityException) {
-                    if (!fromShare) throw denied
-                    // Shared URIs can have a temporary read grant only.
+                if (source == UploadSelectionSource.SHARE &&
+                    type?.let { it.startsWith("image/") || it.startsWith("video/") } != true
+                ) return@mapNotNull null
+                // MediaStore album URIs stay readable through the runtime storage permission.
+                if (source != UploadSelectionSource.DEVICE_ALBUM) {
+                    try {
+                        context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    } catch (denied: SecurityException) {
+                        if (source != UploadSelectionSource.SHARE) throw denied
+                        // Shared URIs can have a temporary read grant only.
+                    }
                 }
                 val name =
                     context.contentResolver

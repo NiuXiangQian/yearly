@@ -7,6 +7,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <application android:name=".YearlyApplication" android:label="Yearly · 家庭时光"
         android:icon="@drawable/ic_yearly" android:theme="@style/Theme.Yearly"
         android:allowBackup="false" android:supportsRtl="true" android:usesCleartextTraffic="false">

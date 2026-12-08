@@ -1,5 +1,9 @@
 package family.yearly.app
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -18,6 +22,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -25,6 +30,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 private enum class UploadStage(val title: String) {
@@ -113,25 +119,37 @@ fun UploadScreen(
             uploadWhilePreparing = false
         }
     }
-    val filesPicker =
-        rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-            if (uris.isNotEmpty()) {
-                stageChoice = UploadStage.Selection
-                model.run { queue.select(uris) }
-            }
+    fun addPicked(uris: List<Uri>, source: UploadSelectionSource = UploadSelectionSource.DOCUMENT) {
+        if (uris.isNotEmpty()) {
+            stageChoice = UploadStage.Selection
+            model.run { queue.select(uris, source) }
         }
-    val photoPicker =
-        rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(100)) {
-            uris ->
-            if (uris.isNotEmpty()) {
-                stageChoice = UploadStage.Selection
-                model.run { queue.select(uris) }
-            }
+    }
+    val filesPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { addPicked(it) }
+    val photoContract = remember { ActivityResultContracts.PickMultipleVisualMedia(AlbumSelectionLimit) }
+    val photoPicker = rememberLauncherForActivityResult(photoContract) { addPicked(it) }
+    val context = LocalContext.current
+    var showDeviceAlbum by rememberSaveable(model.api.scope) { mutableStateOf(false) }
+    val albumPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) showDeviceAlbum = true
+        else model.error = "请在系统设置中允许 Yearly 读取相册，或使用「从文件导入原片」。"
+    }
+    val albumReadPermission = Manifest.permission.READ_EXTERNAL_STORAGE
+    val pickPhotos: () -> Unit = {
+        val request = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+        if (photoContract.createIntent(context, request).action != Intent.ACTION_OPEN_DOCUMENT) {
+            photoPicker.launch(request)
+        } else if (ContextCompat.checkSelfPermission(context, albumReadPermission) == PackageManager.PERMISSION_GRANTED) {
+            showDeviceAlbum = true
+        } else {
+            albumPermission.launch(albumReadPermission)
         }
-    val pickPhotos = {
-        photoPicker.launch(
-            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
-        )
+    }
+    if (canWrite && showDeviceAlbum) {
+        DeviceAlbumPicker(onDismiss = { showDeviceAlbum = false }) { selected ->
+            showDeviceAlbum = false
+            addPicked(selected, UploadSelectionSource.DEVICE_ALBUM)
+        }
     }
     val pickFiles = { filesPicker.launch(arrayOf("image/*", "video/*")) }
     val tasks = if (stage == UploadStage.Selection) selections else transfers
