@@ -96,6 +96,13 @@ private final class SessionHTTP: URLProtocol {
         case "/yearly/api/media/44": status = 404
         case "/yearly/api/media/42/files/1/url":
             body = #"{"url":"https://native.invalid/yearly/api/cached-preview?signature=test","status":"ready"}"#
+        case "/yearly/api/media/43/files/2/url":
+            Self.requestsLock.lock()
+            let count = Self.requests.filter { $0.url?.path == request.url?.path }.count
+            Self.requestsLock.unlock()
+            body = count == 1
+                ? #"{"status":"processing"}"#
+                : #"{"url":"https://native.invalid/yearly/api/cached-preview?signature=video","status":"ready"}"#
         case "/yearly/api/shares/42/link": body = #"{"token":"saved_share_token"}"#
         case "/yearly/api/shares/card-copy-options", "/yearly/api/shares/42/copy/card-copy-options":
             Self.lastCardOptionsBody = (try? JSONSerialization.jsonObject(with: Self.bodyData(request))) as? [String: Any] ?? [:]
@@ -287,6 +294,10 @@ private final class SessionHTTP: URLProtocol {
         let trashPreview = try await session.previewResource(mediaID: 42, fileID: 1, purpose: "preview", inTrash: true)
         precondition(trashPreview.url == thumbnail.url)
         precondition(SessionHTTP.requests.last?.url?.query == "purpose=preview&status=deleted")
+        let videoPreview = try await session.previewResource(mediaID: 43, fileID: 2, purpose: "preview", waitForReady: true)
+        precondition(videoPreview.status == "ready")
+        precondition(videoPreview.url == "https://native.invalid/yearly/api/cached-preview?signature=video")
+        precondition(SessionHTTP.requests.filter { $0.url?.path == "/yearly/api/media/43/files/2/url" }.count == 2)
         precondition(session.account?.id == 1 && session.canEdit)
         precondition(store.values.count == 1 && store.values[site.url.absoluteString]?.value == "test-native-session")
         let cookieExpiry = store.values[site.url.absoluteString]!.expires

@@ -184,8 +184,8 @@ fun UploadScreen(
         UploadStage.Transfers -> active + interruptions
         UploadStage.History -> history
     }
-    fun openPreview(entry: UploadItem) {
-        previewIds = visibleTasks.map { it.id }
+    fun openPreview(entry: UploadItem, pages: List<UploadItem> = visibleTasks) {
+        previewIds = pages.map { it.id }
         previewId = entry.id
     }
     previewId?.let { id ->
@@ -467,8 +467,11 @@ fun UploadScreen(
                                 )
                                 Text(countsByPhase.filter { it.first > 0 }.joinToString(" · ") { (count, label) -> "$label $count" })
                                 Button(pickPhotos) { Text("继续上传") }
-                                TextButton({ stageChoice = UploadStage.History }) {
-                                    Text("查看记录")
+                                val viewable = finished.filter { it.phase == "complete" && archiveAction(it) != null }
+                                when {
+                                    viewable.isEmpty() -> TextButton({ stageChoice = UploadStage.History }) { Text("查看记录") }
+                                    viewable.size <= 5 -> TextButton({ openPreview(viewable.first(), viewable) }) { Text("查看影像") }
+                                    else -> TextButton(showRecent) { Text("查看最近上传") }
                                 }
                             }
                         }

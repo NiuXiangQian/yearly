@@ -13,6 +13,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -570,6 +571,7 @@ fun TrashScreen(model: AppModel, close: () -> Unit) {
     var reading by remember { mutableStateOf(true) }
     var total by remember { mutableIntStateOf(0) }
     var preview by remember { mutableStateOf<Memory?>(null) }
+    val listState = rememberLazyListState()
     LaunchedEffect(cursor) {
         reading = true
         try {
@@ -622,7 +624,7 @@ fun TrashScreen(model: AppModel, close: () -> Unit) {
     }
     Column {
         PageBar("回收站 · $total 项", close)
-        LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        LazyColumn(state = listState, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (rows.isEmpty() && !reading) item { EmptyState("回收站是空的") }
             items(rows, key = { it.key }) { item ->
                 Surface(onClick = { preview = item }, shape = MaterialTheme.shapes.medium) {

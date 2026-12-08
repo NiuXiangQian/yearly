@@ -198,7 +198,9 @@ fun PhotoReviewScreen(
                         Modifier.fillMaxWidth().padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        MediaListRow(model.api, memory) { navigate(Destination("media", memory)) }
+                        MediaListRow(model.api, memory) {
+                            navigate(Destination("media", memory, collection = listOf(memory)))
+                        }
                         if (thumbnail.isNotBlank()) {
                             val art =
                                 remember(thumbnail) {
