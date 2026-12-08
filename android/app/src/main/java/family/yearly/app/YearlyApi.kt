@@ -141,7 +141,13 @@ class YearlyApi(private val context: Context, transport: OkHttpClient? = null) {
         }
         token = stored.getString("token")
         expires = stored.getLong("expires")
-        mutableAccount.value = Account.parse(getObject("/auth/me", refresh = true))
+        refreshAccount()
+    }
+
+    suspend fun refreshAccount() {
+        val activeToken = token ?: return
+        val updated = Account.parse(getObject("/auth/me", refresh = true))
+        if (token == activeToken) mutableAccount.value = updated
     }
 
     suspend fun captcha(): JSONObject =
@@ -240,9 +246,10 @@ class YearlyApi(private val context: Context, transport: OkHttpClient? = null) {
         method: String = "PUT",
         body: JSONObject = JSONObject(),
         key: String? = null,
+        invalidateLists: Boolean = true,
     ): JSONObject {
         val response = send(path, method, body, key).first
-        invalidate()
+        if (invalidateLists) invalidate()
         return if (response.isBlank()) JSONObject() else JSONObject(response)
     }
 
@@ -331,8 +338,10 @@ class YearlyApi(private val context: Context, transport: OkHttpClient? = null) {
         fileId: Int,
         purpose: String,
         waitForReady: Boolean,
+        inTrash: Boolean = false,
     ): MediaResource {
-        val path = "/media/$mediaId/files/$fileId/url?purpose=$purpose"
+        val status = if (inTrash) "&status=deleted" else ""
+        val path = "/media/$mediaId/files/$fileId/url?purpose=$purpose$status"
         var resource = MediaResource.parse(getObject(path, true))
         while (waitForReady && resource.url == null && resource.status in listOf("pending", "processing")) {
             delay(15_000)

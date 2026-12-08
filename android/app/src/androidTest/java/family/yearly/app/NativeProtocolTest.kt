@@ -7,6 +7,7 @@ import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -82,6 +83,7 @@ class NativeProtocolTest {
         val creates = AtomicInteger(0)
         val rejectCreation = AtomicBoolean(false)
         val completes = AtomicInteger(0)
+        val temporarilyUnavailableKey = AtomicReference<String?>(null)
         val data = "123456789-original".toByteArray()
         val fingerprint = data.inputStream().use { FileIntegrity.fingerprint(it) }
         val remote =
@@ -151,6 +153,7 @@ class NativeProtocolTest {
                                 lastKey = request.getHeader("Idempotency-Key")
                                 lastCreation = JSONObject(request.body.readUtf8())
                                 if (rejectCreation.get()) return MockResponse().setResponseCode(422)
+                                if (temporarilyUnavailableKey.get()?.let { it == lastKey } == true) return MockResponse().setResponseCode(503)
                                 response(
                                     json("media_id" to 9, "tasks" to JSONArray(listOf(remote)))
                                 )
@@ -336,6 +339,31 @@ class NativeProtocolTest {
             assertEquals("complete", reopened.items.value.single().phase)
             assertEquals(submitted.toString(), lastCreation.toString())
             assertEquals(id, lastKey)
+            val waitingId = "33333333-3333-4333-8333-333333333333"
+            val followingId = "44444444-4444-4444-8444-444444444444"
+            for (job in listOf(waitingId, followingId)) {
+                val directory = File(testDirectory, "original-queue/$job").apply { mkdirs() }
+                File(directory, "original").writeBytes(data)
+            }
+            val batch = listOf(entry.copy(id = waitingId), entry.copy(id = followingId))
+            File(testDirectory, "original-queue/queue.json")
+                .writeText(JSONArray(batch.map { it.serialize() }).toString())
+            val resilient = UploadQueue(queueContext, api, scope)
+            temporarilyUnavailableKey.set(waitingId)
+            withContext(Dispatchers.Main) {
+                resilient.confirm(setOf(waitingId, followingId), emptySet(), "弱网测试", "2026-12-08")
+            }
+            withTimeout(12_000) {
+                while (resilient.items.value.first { it.id == followingId }.phase != "complete") delay(50)
+            }
+            assertEquals("waiting", resilient.items.value.first { it.id == waitingId }.phase)
+            assertTrue(File(testDirectory, "original-queue/$waitingId/original").exists())
+            temporarilyUnavailableKey.set(null)
+            withContext(Dispatchers.Main) { resilient.resume(waitingId) }
+            withTimeout(12_000) {
+                while (resilient.items.value.first { it.id == waitingId }.phase != "complete") delay(50)
+            }
+            assertEquals(waitingId, lastKey)
             api.logout()
             assertNull(api.account.value)
             val loggedOut = YearlyApi(queueContext, transport)

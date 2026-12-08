@@ -31,7 +31,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 @Composable
-fun MediaEditor(model: AppModel, memory: Memory, close: () -> Unit) {
+fun MediaEditor(model: AppModel, memory: Memory, close: () -> Unit, locate: (Memory) -> Unit) {
     val account by model.api.account.collectAsStateWithLifecycle()
     var detail by remember { mutableStateOf<JSONObject?>(null) }
     LaunchedEffect(memory.id) {
@@ -81,8 +81,8 @@ fun MediaEditor(model: AppModel, memory: Memory, close: () -> Unit) {
                     "link_share_allowed" to share,
                     "child_ids" to children,
                 )
-            model.change("/media/${memory.id}", "PUT", body)
-            close()
+            val saved = Memory(model.change("/media/${memory.id}", "PUT", body))
+            if (saved.day != memory.day) locate(saved) else close()
         },
     ) {
         Field("标题", title) { title = it }
@@ -108,8 +108,7 @@ fun MediaEditor(model: AppModel, memory: Memory, close: () -> Unit) {
         } else if (!row.optBoolean("batch_share_allowed", true)) {
             Text("所属批次已关闭链接分享", style = MaterialTheme.typography.bodySmall)
         }
-        SectionTitle("关联人物与宠物")
-        PeoplePicker(model.profiles, children) { children = it }
+        PeoplePicker(model, children, title = "关联人物与宠物") { children = it }
         if (account?.admin == true) {
             FaceReview(model, memory.id, children, { children = it }, { faceBusy = it })
         }
@@ -188,11 +187,19 @@ private fun FaceReview(model: AppModel, mediaID: Int, linkedIDs: Set<Int>, onLin
             Column(Modifier.weight(1f)) {
                 Text("人脸 ${number + 1}")
                 if (!face.isNull("frame_seconds")) Text("视频 ${face.optDouble("frame_seconds")} 秒", style = MaterialTheme.typography.bodySmall)
-                Choice("人物", (choices[id] ?: 0).toString(), listOf("0" to "待确认") + model.profiles.filter { it.type != "pet" }.map { it.id.toString() to it.name } + listOf("-1" to "忽略这张脸"), enabled = !busy) {
-                    choices = choices + (id to it.toInt())
-                }
             }
         }
+        val current = choices[id] ?: 0
+        PeoplePicker(model, setOf(current).filter { it > 0 }.toSet(),
+            profiles = model.profiles.filter { it.type != "pet" }, single = true, title = "人物",
+            quickLimit = 4, enabled = !busy,
+            choices = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(current == 0, { choices = choices + (id to 0) }, label = { Text("待确认") }, enabled = !busy)
+                    FilterChip(current == -1, { choices = choices + (id to -1) }, label = { Text("忽略这张脸") }, enabled = !busy)
+                }
+            },
+        ) { choices = choices + (id to (it.firstOrNull() ?: 0)) }
         if (face.isNull("child_id") && !face.optBoolean("ignored") && face.objects("candidates").isEmpty()) Text("没有足够相似的已确认样本，请手动选择。", style = MaterialTheme.typography.bodySmall)
         face.objects("candidates").forEach { candidate ->
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -324,7 +331,7 @@ fun EventScreen(
         Field("结束时间，可留空", end) { end = it }
         ToggleRow("允许分享", share) { share = it }
         SectionTitle("人物与宠物")
-        PeoplePicker(model.profiles, children) { children = it }
+        PeoplePicker(model, children) { children = it }
         OutlinedButton({ chooser = true }) { Text("选择关联影像 · ${mediaIds.size} 项") }
         Choice(
             "封面影像",

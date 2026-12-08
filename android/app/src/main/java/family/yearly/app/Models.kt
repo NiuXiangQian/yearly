@@ -46,7 +46,16 @@ fun json(vararg fields: Pair<String, Any?>): JSONObject =
 class ApiFailure(val status: Int, message: String, val objectStore: Boolean = false) :
     Exception(message)
 
-data class Account(val id: Int, val username: String, val role: String, val csrf: String) {
+data class Account(
+    val id: Int,
+    val username: String,
+    val role: String,
+    val csrf: String,
+    val nickname: String = "",
+    val familyProfileId: Int? = null,
+) {
+    val displayName get() = nickname.ifBlank { username }
+
     val admin
         get() = role == "admin"
 
@@ -74,6 +83,8 @@ data class Account(val id: Int, val username: String, val role: String, val csrf
                 row.text("username"),
                 row.getString("role"),
                 row.getString("csrf_token"),
+                row.text("nickname"),
+                row.optionalInt("family_profile_id"),
             )
     }
 }
@@ -151,8 +162,8 @@ data class Memory(val raw: JSONObject) {
         if (seconds >= 3600) "%d:%02d:%02d".format(seconds / 3600, (seconds / 60) % 60, seconds % 60)
         else "%d:%02d".format(seconds / 60, seconds % 60)
     } else null
-    val sharingLocked = !raw.optBoolean("share_allowed", true) || !raw.optBoolean("link_share_allowed", true) ||
-        raw.optBoolean("batch_hidden") || !raw.optBoolean("batch_share_allowed", true)
+    val adminOnly = raw.optBoolean("admin_only") || !raw.optBoolean("share_allowed", true) || raw.optBoolean("batch_hidden")
+    val sharingLocked = adminOnly || !raw.optBoolean("link_share_allowed", true) || !raw.optBoolean("batch_share_allowed", true)
     val day =
         listOf("timeline_day", "timeline_date", "taken_at_local", "start_at")
             .firstNotNullOfOrNull { raw.text(it).takeIf(String::isNotBlank) }

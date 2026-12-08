@@ -87,7 +87,7 @@ fun OrganizeScreen(model: AppModel, ids: Set<Int>, close: () -> Unit) {
                 ) {
                     peopleMode = it
                 }
-                PeoplePicker(model.profiles, children) { children = it }
+                PeoplePicker(model, children) { children = it }
             }
             "folder" -> {
                 DateField("文件夹所属日期", day) {

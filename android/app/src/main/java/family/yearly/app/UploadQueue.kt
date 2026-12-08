@@ -93,6 +93,9 @@ data class UploadItem(
     val speed: Long = 0,
     val requestStarted: Boolean = false,
 ) {
+    val preparing get() = phase == "selected" || phase == "preparing"
+    val transferring get() = confirmed && (preparing || phase in listOf("ready", "queued", "uploading", "waiting"))
+
     val terminal
         get() = phase in listOf("complete", "cancelled", "skipped")
 
@@ -115,6 +118,7 @@ data class UploadItem(
                 "ready" -> "待确认上传"
                 "queued" -> "等待上传"
                 "uploading" -> "上传中"
+                "waiting" -> "等待网络恢复"
                 "paused" -> "已暂停"
                 "failed" -> "失败，可重试"
                 "complete" -> "已完成"
@@ -154,7 +158,7 @@ data class UploadItem(
                 row.text("source"),
                 row.getString("name"),
                 row.getString("mime"),
-                if (phase in listOf("selected", "preparing", "queued", "uploading")) "paused"
+                if (phase in listOf("selected", "preparing", "queued", "uploading", "waiting")) "paused"
                 else phase,
                 row.text("message"),
                 row.objects("resources").map(UploadResource::parse),
@@ -175,12 +179,15 @@ class UploadQueue(
     private val context: Context,
     private val api: YearlyApi,
     private val scope: CoroutineScope,
+    private val startTransferService: () -> Unit = {},
 ) {
     private val directory = File(context.noBackupFilesDir, "original-queue").apply { mkdirs() }
     private val manifest = AtomicFile(File(directory, "queue.json"))
     private val mutableItems = MutableStateFlow<List<UploadItem>>(emptyList())
     val items = mutableItems.asStateFlow()
     private val jobs = mutableMapOf<String, Job>()
+    private val retryJobs = mutableMapOf<String, Job>()
+    private val retryAttempts = mutableMapOf<String, Int>()
     private val activeCalls = java.util.concurrent.ConcurrentHashMap<String, okhttp3.Call>()
     private val preferences =
         context.getSharedPreferences("upload-preferences", Context.MODE_PRIVATE)
@@ -241,15 +248,19 @@ class UploadQueue(
         return File(folder(id), resource.path)
     }
 
-    fun select(uris: List<Uri>) {
+    fun select(uris: List<Uri>, fromShare: Boolean = false) {
         check(loadError.isBlank()) { loadError }
         val owner = requireNotNull(api.account.value).id
         val additions =
-            uris.map { uri ->
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                )
+            uris.distinct().mapNotNull { uri ->
+                val type = context.contentResolver.getType(uri)
+                if (fromShare && type?.let { it.startsWith("image/") || it.startsWith("video/") } != true) return@mapNotNull null
+                try {
+                    context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } catch (denied: SecurityException) {
+                    if (!fromShare) throw denied
+                    // Shared URIs can have a temporary read grant only.
+                }
                 val name =
                     context.contentResolver
                         .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
@@ -262,9 +273,10 @@ class UploadQueue(
                     owner,
                     uri.toString(),
                     safeName,
-                    context.contentResolver.getType(uri) ?: mimeFor(safeName),
+                    type ?: mimeFor(safeName),
                 )
             }
+        require(additions.isNotEmpty()) { "未收到可读取的照片或视频。" }
         mutableItems.value +=
             additions.filter { added ->
                 visible().none { !it.terminal && it.source == added.source }
@@ -274,8 +286,19 @@ class UploadQueue(
     }
 
     private fun prepareNext() {
-        if (visible().any { it.phase == "preparing" }) return
-        visible().firstOrNull { it.phase == "selected" }?.let { prepare(it.id) }
+        val current = visible()
+        val pending = current.any { it.preparing }
+        for (prepared in current.filter { it.confirmed && it.phase == "ready" }) {
+            if (!pending || prepared.contentId == null || prepared.resources.size > 1) {
+                update(prepared.id) {
+                    it.copy(phase = "queued", archive = it.archive.ifBlank {
+                        OriginalMetadata.archiveFallback(it.fields)?.first?.substringBefore('T').orEmpty()
+                    })
+                }
+            }
+        }
+        startNext()
+        if (current.none { it.phase == "preparing" }) current.firstOrNull { it.phase == "selected" }?.let { prepare(it.id) }
     }
 
     private fun prepare(id: String) {
@@ -386,16 +409,23 @@ class UploadQueue(
                     update(id) {
                         it.copy(
                             resources = result.first,
-                            fields = result.second,
+                            fields = JSONObject(result.second.toString()).apply {
+                                if (it.confirmed) listOf("share_allowed", "link_share_allowed").forEach { flag ->
+                                    if (it.fields.has(flag)) put(flag, it.fields.getBoolean(flag))
+                                }
+                            },
                             contentId = result.third,
                             phase = "ready",
                             preparedBytes = 0,
                         )
                     }
-                    context.contentResolver.releasePersistableUriPermission(
-                        Uri.parse(selected.source),
-                        android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                    )
+                    try {
+                        context.contentResolver.releasePersistableUriPermission(
+                            Uri.parse(selected.source), android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                        )
+                    } catch (_: SecurityException) {
+                        // Temporary share grants expire with the activity.
+                    }
                     pairOriginals()
                     if (items.value.none { it.id == id }) return@launch
                     val prepared = item(id)
@@ -424,6 +454,7 @@ class UploadQueue(
                         it.copy(phase = "failed", message = error.message ?: "原片读取失败，请重新选择。")
                     }
                 } finally {
+                    jobs.remove(id)
                     prepareNext()
                 }
             }
@@ -437,7 +468,10 @@ class UploadQueue(
         for (photo in ready.filter { !it.mime.startsWith("video/") }) {
             val video =
                 ready.firstOrNull {
-                    it.mime.startsWith("video/") && it.contentId == photo.contentId
+                    it.mime.startsWith("video/") && it.contentId == photo.contentId && it.confirmed == photo.confirmed &&
+                        (!it.confirmed || it.batch == photo.batch && it.children == photo.children && it.archive == photo.archive &&
+                            it.fields.optBoolean("share_allowed", true) == photo.fields.optBoolean("share_allowed", true) &&
+                            it.fields.optBoolean("link_share_allowed", true) == photo.fields.optBoolean("link_share_allowed", true))
                 } ?: continue
             val videoResource = video.resources.single()
             val destination = File(folder(photo.id), "motion")
@@ -454,11 +488,17 @@ class UploadQueue(
         }
     }
 
-    fun confirm(ids: Set<String>, children: Set<Int>, batch: String, archive: String, allowSharing: Boolean = true, adminsOnly: Boolean = false) {
+    fun confirm(
+        ids: Set<String>, children: Set<Int>, batch: String, archive: String,
+        allowSharing: Boolean = true, adminsOnly: Boolean = false, includePreparing: Boolean = false,
+    ) {
         check(api.account.value?.canWrite == true) { "此账户没有上传权限" }
         if (archive.isNotBlank()) java.time.LocalDate.parse(archive)
+        val candidates = visible().filter { it.id in ids && (it.phase == "ready" || includePreparing && it.preparing) }
+        if (candidates.isEmpty()) return
+        startTransferService()
         rememberChildren(children)
-        for (entry in visible().filter { it.id in ids && it.phase == "ready" }) {
+        for (entry in candidates) {
             update(entry.id) {
                 val configured = if (it.requestStarted) it else it.copy(
                     children = children, batch = batch,
@@ -472,10 +512,10 @@ class UploadQueue(
                         }
                     },
                 )
-                configured.copy(confirmed = true, phase = "queued", message = "")
+                configured.copy(confirmed = true, message = "")
             }
         }
-        startNext()
+        prepareNext()
     }
 
     private fun startNext() {
@@ -484,22 +524,41 @@ class UploadQueue(
     }
 
     fun pause(id: String) {
-        jobs[id]?.cancel()
-        activeCalls.remove(id)?.cancel()
+        cancelTransfer(id)
         update(id) { it.copy(phase = "paused", message = "任务保留在本机，可继续。", speed = 0) }
     }
 
     fun pauseAll() {
-        visible()
-            .filter { it.phase in listOf("selected", "preparing", "queued", "uploading") }
+        items.value.filter { it.transferring || it.phase in listOf("selected", "preparing") }
             .forEach { pause(it.id) }
+    }
+
+    private fun cancelTransfer(id: String) {
+        jobs[id]?.cancel()
+        retryJobs.remove(id)?.cancel()
+        retryAttempts.remove(id)
+        activeCalls.remove(id)?.cancel()
+    }
+
+    private fun waitForNetwork(id: String, error: Exception) {
+        val attempt = (retryAttempts[id] ?: 0) + 1
+        retryAttempts[id] = attempt
+        val wait = (15_000L shl (attempt - 1).coerceIn(0, 4)).coerceAtMost(120_000L)
+        update(id) { it.copy(phase = "waiting", message = error.message ?: "网络暂时不可用，将自动重试。", speed = 0) }
+        retryJobs[id] = scope.launch {
+            delay(wait)
+            retryJobs.remove(id)
+            if (visible().any { it.id == id && it.phase == "waiting" }) {
+                update(id) { it.copy(phase = "queued", message = "") }
+                startNext()
+            }
+        }
     }
 
     fun restoreSelection(ids: Set<String>) {
         for (entry in visible().filter { it.id in ids && it.confirmed && !it.terminal }) {
-            jobs[entry.id]?.cancel()
-            activeCalls.remove(entry.id)?.cancel()
-            update(entry.id) { it.copy(confirmed = false, phase = "ready", message = "", speed = 0) }
+            cancelTransfer(entry.id)
+            update(entry.id) { it.copy(confirmed = false, phase = if (it.resources.isEmpty()) "paused" else "ready", message = "", speed = 0) }
         }
         startNext()
     }
@@ -509,20 +568,29 @@ class UploadQueue(
         check(current.site == api.currentSite && current.owner == api.account.value?.id) {
             "请使用创建任务的账户登录"
         }
-        if (current.resources.isEmpty()) prepare(id)
-        else if (!current.confirmed) update(id) { it.copy(phase = "ready", message = "") }
+        if (current.resources.isEmpty()) {
+            if (current.confirmed) startTransferService()
+            update(id) { it.copy(phase = "selected", message = "") }
+            prepareNext()
+        } else if (!current.confirmed) update(id) { it.copy(phase = "ready", message = "") }
         else {
-            update(id) { it.copy(phase = "queued", message = "") }
+            startTransferService()
+            retryJobs.remove(id)?.cancel()
+            retryAttempts.remove(id)
+            update(id) {
+                it.copy(phase = "queued", message = "", archive = if (it.requestStarted) it.archive else it.archive.ifBlank {
+                    OriginalMetadata.archiveFallback(it.fields)?.first?.substringBefore('T').orEmpty()
+                })
+            }
             startNext()
         }
     }
 
     fun cancel(id: String) {
-        jobs[id]?.cancel()
-        activeCalls.remove(id)?.cancel()
+        cancelTransfer(id)
         update(id) { it.copy(phase = "cancelled", message = "已取消，释放本机原件缓存。", speed = 0) }
         folder(id).deleteRecursively()
-        startNext()
+        prepareNext()
     }
 
     fun clearFinished() {
@@ -597,13 +665,20 @@ class UploadQueue(
                     }
                     folder(id).deleteRecursively()
                     api.invalidate()
+                    retryAttempts.remove(id)
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
-                    update(id) {
-                        it.copy(phase = "failed", message = error.message ?: "上传失败，可重试。", speed = 0)
+                    currentCoroutineContext().ensureActive()
+                    if (error.isTransferFailure()) waitForNetwork(id, error)
+                    else {
+                        retryAttempts.remove(id)
+                        update(id) {
+                            it.copy(phase = "failed", message = error.message ?: "上传失败，可重试。", speed = 0)
+                        }
                     }
                 } finally {
+                    jobs.remove(id)
                     startNext()
                 }
             }
@@ -704,6 +779,7 @@ class UploadQueue(
                                             val speed =
                                                 (sent * 1_000_000_000.0 / (now - started)).toLong()
                                             scope.launch {
+                                                coroutine.ensureActive()
                                                 checkpoint(
                                                     completedBefore + bytes,
                                                     false,
@@ -777,15 +853,14 @@ suspend fun <T> retryUpload(operation: suspend () -> T): T {
         } catch (failure: CancellationException) {
             throw failure
         } catch (failure: Exception) {
-            val transient =
-                failure is java.io.IOException ||
-                    (failure is ApiFailure &&
-                        (failure.status >= 500 ||
-                            failure.status == 429 ||
-                            (failure.objectStore && failure.status in listOf(403, 409))))
-            if (!transient || attempt == 2) throw failure
+            if (!failure.isTransferFailure() || attempt == 2) throw failure
             delay(1000L shl attempt)
         }
     }
     error("上传重试未完成")
 }
+
+
+private fun Exception.isTransferFailure(): Boolean =
+    this is java.io.IOException || this is ApiFailure &&
+        (status >= 500 || status == 429 || (objectStore && status in listOf(403, 409)))

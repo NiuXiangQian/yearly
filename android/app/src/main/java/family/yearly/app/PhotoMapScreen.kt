@@ -150,7 +150,7 @@ private data class MapSelection(
 fun PhotoMapScreen(model: AppModel, close: () -> Unit, navigate: (Destination) -> Unit) {
     val account by model.api.account.collectAsStateWithLifecycle()
     var filter by rememberSaveable {
-        mutableStateOf(model.filter.copy(search = "", anchor = "", anchorMedia = null, byUpload = false, ascending = false))
+        mutableStateOf(model.filter.copy(batch = "", year = null, anchor = "", anchorMedia = null, byUpload = false, ascending = false))
     }
     val filters = remember(filter) {
         buildList {

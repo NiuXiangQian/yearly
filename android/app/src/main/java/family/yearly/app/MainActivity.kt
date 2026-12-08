@@ -1,5 +1,7 @@
 package family.yearly.app
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -31,9 +33,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -43,7 +42,26 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) receiveSharedMedia(intent)
         setContent { YearlyApp(model) }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        receiveSharedMedia(intent)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun receiveSharedMedia(intent: Intent) {
+        val type = intent.type.orEmpty()
+        if (!type.startsWith("image/") && !type.startsWith("video/") && type != "*/*") return
+        val streams = when (intent.action) {
+            Intent.ACTION_SEND -> listOfNotNull(intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
+            Intent.ACTION_SEND_MULTIPLE -> intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
+            else -> return
+        }
+        val images = streams.filter { it.scheme == "content" }.distinct().take(100)
+        if (images.isNotEmpty()) model.sharedMedia = (model.sharedMedia + images).distinct().take(100)
     }
 }
 
@@ -135,18 +153,9 @@ fun YearlyApp(model: AppModel) {
     val accountScope = model.api.scope
     val routes = remember(accountScope) { mutableStateListOf<Destination>() }
     var uploadDay by rememberSaveable(accountScope) { mutableStateOf("") }
-    var selectMedia by rememberSaveable(accountScope) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(model.filter, accountScope) {
         if (!model.filter.anchored) timelineState.scrollToItem(0)
-    }
-    val lifecycle = LocalLifecycleOwner.current
-    DisposableEffect(lifecycle) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) model.uploads.pauseAll()
-        }
-        lifecycle.lifecycle.addObserver(observer)
-        onDispose { lifecycle.lifecycle.removeObserver(observer) }
     }
     LaunchedEffect(accountScope) { model.tab = 0 }
     val backdrop = remember { MotionBackdrop() }
@@ -174,11 +183,6 @@ fun YearlyApp(model: AppModel) {
                                     uploadDay = next.day
                                     model.tab = 1
                                 }
-                                "select-media" -> {
-                                    repeat(routes.size) { close() }
-                                    model.tab = 0
-                                    selectMedia = true
-                                }
                                 else -> routes.add(next)
                             }
                         }
@@ -186,6 +190,17 @@ fun YearlyApp(model: AppModel) {
                             repeat(routes.size) { close() }
                             model.tab = 0
                             model.applyFilter(TimelineFilter(anchorMedia = memory.id))
+                        }
+                        LaunchedEffect(model.sharedMedia, activeAccount.id) {
+                            val shared = model.sharedMedia
+                            if (shared.isNotEmpty()) {
+                                model.sharedMedia = emptyList()
+                                if (activeAccount.canWrite) {
+                                    repeat(routes.size) { close() }
+                                    model.tab = 1
+                                    model.run { model.uploads.select(shared, fromShare = true) }
+                                } else model.error = "当前账号没有上传权限。"
+                            }
                         }
                         BackHandler(destination != null) { close() }
                         Scaffold(
@@ -225,14 +240,7 @@ fun YearlyApp(model: AppModel) {
                                     ) {
                                         when (model.tab) {
                                             0 ->
-                                                TimelineScreen(
-                                                    model,
-                                                    navigate,
-                                                    timelineState,
-                                                    selectMedia,
-                                                ) {
-                                                    selectMedia = false
-                                                }
+                                                TimelineScreen(model, navigate, timelineState)
                                             1 ->
                                                 UploadScreen(
                                                     model,
@@ -282,6 +290,7 @@ fun YearlyApp(model: AppModel) {
                                                     model,
                                                     requireNotNull(destination.item),
                                                     close,
+                                                    locate,
                                                 )
                                             "event",
                                             "event-edit" ->
@@ -336,8 +345,11 @@ fun YearlyApp(model: AppModel) {
                                                     navigate,
                                                 )
                                             "map" -> PhotoMapScreen(model, close, navigate)
+                                            "search" -> AISearchScreen(model, close, navigate, locate)
                                             "assistant" ->
                                                 PhotoAssistantScreen(model, navigate, close)
+                                            "duplicate-review" -> DuplicateReviewScreen(model, close, navigate)
+                                            "album-curation" -> AlbumCurationScreen(model, close, navigate)
                                             "face-review",
                                             "organization-review" ->
                                                 PhotoReviewScreen(

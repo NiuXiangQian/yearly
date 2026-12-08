@@ -1,5 +1,6 @@
 package family.yearly.app
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -18,6 +19,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -81,10 +83,13 @@ fun FamilyScreen(model: AppModel, navigate: (Destination) -> Unit) {
 }
 
 @Composable
-private fun FamilyPortrait(model: AppModel, profile: Profile, modifier: Modifier) {
-    Surface(modifier, shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.primaryContainer) {
+internal fun FamilyPortrait(
+    model: AppModel, profile: Profile, modifier: Modifier,
+    shape: androidx.compose.ui.graphics.Shape = MaterialTheme.shapes.medium,
+) {
+    Surface(modifier, shape = shape, color = MaterialTheme.colorScheme.primaryContainer) {
         Box(contentAlignment = Alignment.Center) {
-            Text(profile.label.take(1), style = MaterialTheme.typography.displaySmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
+            Text(profile.label.take(1), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onPrimaryContainer)
             profile.avatar?.let { id ->
                 val avatar by produceState<Memory?>(null, id, model.api.scope, model.revision) {
                     value = null
@@ -196,22 +201,29 @@ fun SettingsScreen(model: AppModel, theme: String, navigate: (Destination) -> Un
     val account = observed ?: return
     var logout by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
-        PageBar("账号")
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp)) {
             Surface(shape = MaterialTheme.shapes.medium) {
-                Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Surface(Modifier.size(64.dp), shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.background) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(account.username.take(1).ifEmpty { "家" }, style = MaterialTheme.typography.headlineMedium,
-                                fontFamily = FontFamily.Serif, color = MaterialTheme.colorScheme.primary)
+                Column {
+                    Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Surface(Modifier.size(64.dp), shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.background) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(account.displayName.take(1).ifEmpty { "家" }, style = MaterialTheme.typography.headlineMedium,
+                                    fontFamily = FontFamily.Serif, color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(account.displayName, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Serif)
+                            Text("${account.roleLabel} · ID ${account.id}", color = MaterialTheme.colorScheme.primary,
+                                style = MaterialTheme.typography.labelLarge)
                         }
                     }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(account.username, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Serif)
-                        Text("${account.roleLabel} · ID ${account.id}", color = MaterialTheme.colorScheme.primary,
-                            style = MaterialTheme.typography.labelLarge)
+                    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                    Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("关联家人档案", Modifier.weight(1f))
+                        Text(model.profiles.firstOrNull { it.id == account.familyProfileId }?.label ?: "未关联",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -275,7 +287,7 @@ fun AppearanceScreen(theme: String, close: () -> Unit, change: (String) -> Unit)
 @Composable
 fun SettingsGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(title, Modifier.padding(horizontal = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
+        if (title.isNotEmpty()) Text(title, Modifier.padding(horizontal = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.labelLarge)
         Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium) {
             Column(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), content = content)
@@ -319,7 +331,7 @@ fun AccountsScreen(model: AppModel, close: () -> Unit, navigate: (Destination) -
         ) {
             items(users, key = { it.getInt("id") }) { user ->
                 ListItem(
-                    headlineContent = { Text(user.text("username")) },
+                    headlineContent = { Text(user.text("nickname").ifBlank { user.text("username") }) },
                     supportingContent = {
                         Text(
                             "${when (user.text("role")) { "admin" -> "管理员"
@@ -341,40 +353,42 @@ fun AccountsScreen(model: AppModel, close: () -> Unit, navigate: (Destination) -
 fun AccountEditor(model: AppModel, existing: JSONObject?, close: () -> Unit) {
     val account by model.api.account.collectAsStateWithLifecycle()
     var username by remember { mutableStateOf(existing?.text("username").orEmpty()) }
+    var nickname by remember { mutableStateOf(existing?.text("nickname").orEmpty()) }
+    var profileId by remember { mutableStateOf(existing?.optionalInt("family_profile_id")) }
     var password by remember { mutableStateOf("") }
     var role by remember { mutableStateOf(existing?.text("role") ?: "member") }
     var active by remember { mutableStateOf(existing?.optBoolean("active") ?: true) }
     val self = existing?.getInt("id") == account?.id
     FormPage(
-        if (existing == null) "新建账户" else "管理账户",
+        if (existing == null) "新建账户" else "编辑账号",
         close,
-        enabled = username.isNotBlank(),
+        enabled = username.isNotBlank() && (existing != null && password.isEmpty() || password.length >= 12),
         onSave = {
-            if (existing == null)
-                model.change(
-                    "/users",
-                    "POST",
-                    json("username" to username, "password" to password, "role" to role),
-                )
-            else {
-                val result =
-                    model.change(
-                        "/users/${existing.getInt("id")}",
-                        "PUT",
-                        json(
-                            "username" to username,
-                            "password" to password.ifBlank { null },
-                            "role" to role,
-                            "active" to active,
-                        ),
-                    )
+            val body = json("username" to username, "nickname" to nickname.trim(),
+                "password" to password.ifBlank { null }, "role" to role)
+            if (existing == null) {
+                profileId?.let { body.put("family_profile_id", it) }
+                model.change("/users", "POST", body)
+            } else {
+                body.put("active", active)
+                if (profileId != existing.optionalInt("family_profile_id"))
+                    body.put("family_profile_id", profileId ?: JSONObject.NULL)
+                val result = model.change("/users/${existing.getInt("id")}", "PUT", body)
                 if (result.optBoolean("reauthenticate")) model.api.expire()
+                else if (self) model.api.refreshAccount()
             }
             password = ""
             close()
         },
     ) {
         Field("用户名", username) { username = it }
+        Field("昵称", nickname) { nickname = it }
+        PeoplePicker(model, setOfNotNull(profileId), profiles = model.profiles.filter { it.type != "pet" },
+            title = "关联家人档案", single = true, quickLimit = 4,
+            choices = {
+                FilterChip(profileId == null, { profileId = null }, label = { Text("不关联") })
+            },
+        ) { profileId = it.firstOrNull() }
         Field(if (existing == null) "密码（至少 12 位）" else "新密码（留空保留当前密码）", password, password = true) {
             password = it
         }
@@ -551,55 +565,79 @@ fun auditValue(value: Any?): String =
 fun TrashScreen(model: AppModel, close: () -> Unit) {
     val account by model.api.account.collectAsStateWithLifecycle()
     var rows by remember { mutableStateOf<List<Memory>>(emptyList()) }
+    var next by remember { mutableStateOf<String?>(null) }
     var cursor by remember { mutableStateOf<String?>(null) }
+    var reading by remember { mutableStateOf(true) }
     var total by remember { mutableIntStateOf(0) }
-    var page by remember { mutableIntStateOf(0) }
-    LaunchedEffect(page, model.revision) {
-        model.run {
-            val params = model.filter.copy(trash = true, anchor = "").parameters()
-            if (page > 0) cursor?.let { params += "cursor" to it }
-            val result =
-                TimelinePage.parse(model.api.getObject(YearlyApi.query("/timeline", params), true))
-            rows = if (page == 0) result.items else (rows + result.items).distinctBy { it.key }
-            cursor = result.next
+    var preview by remember { mutableStateOf<Memory?>(null) }
+    LaunchedEffect(cursor) {
+        reading = true
+        try {
+            val params = TimelineFilter(trash = true).parameters()
+            cursor?.let { params += "cursor" to it }
+            val result = TimelinePage.parse(model.api.getObject(YearlyApi.query("/timeline", params), true))
+            rows = if (cursor == null) result.items else (rows + result.items).distinctBy { it.key }
+            next = result.next
             total = result.total
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            model.error = failure.message ?: "无法读取回收站"
+        } finally {
+            reading = false
         }
+    }
+
+    val memory = preview
+    if (memory != null) {
+        androidx.activity.compose.BackHandler { preview = null }
+        Column(Modifier.fillMaxSize()) {
+            PageBar(memory.label, { preview = null }, closeLabel = "关闭")
+            if (memory.kind == "event") {
+                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(memory.day, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(memory.raw.text("content"), style = MaterialTheme.typography.bodyLarge)
+                }
+            } else {
+                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().background(Color.Black)) {
+                    MediaCanvas(model.api, memory, true, maxHeight, 0, inTrash = true) {}
+                }
+            }
+            if (account?.canEdit(memory.raw) == true) {
+                Button({
+                    model.run {
+                        val kind = if (memory.kind == "event") "events" else "media"
+                        model.change("/$kind/${memory.id}/restore", "POST")
+                        rows = rows.filter { it.key != memory.key }
+                        total--
+                        preview = null
+                    }
+                }, Modifier.fillMaxWidth().padding(16.dp), enabled = !model.busy) {
+                    Text(if (memory.kind == "event") "恢复日记" else "恢复影像")
+                }
+            }
+        }
+        return
     }
     Column {
         PageBar("回收站 · $total 项", close)
-        LazyColumn(
-            contentPadding = PaddingValues(20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            if (rows.isEmpty()) item { EmptyState("回收站是空的") }
-            items(rows, key = { it.key }) { memory ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(memory.label)
-                        Text(
-                            "${memory.day} · ${if (memory.kind == "event") "日记" else typeLabel(memory.type)}",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    if (account?.canEdit(memory.raw) == true)
-                        TextButton({
-                            model.run {
-                                model.api.write(
-                                    "/${if (memory.kind == "event") "events" else "media"}/${memory.id}/restore",
-                                    "POST",
-                                )
-                                rows = rows.filter { it.key != memory.key }
-                                total--
-                                model.load()
-                            }
-                        }) {
-                            Text("恢复")
+        LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (rows.isEmpty() && !reading) item { EmptyState("回收站是空的") }
+            items(rows, key = { it.key }) { item ->
+                Surface(onClick = { preview = item }, shape = MaterialTheme.shapes.medium) {
+                    Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(item.label, style = MaterialTheme.typography.titleMedium)
+                            Text("${item.day} · ${if (item.kind == "event") "日记" else typeLabel(item.type)}",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
+                        Icon(Icons.Outlined.ChevronRight, "预览")
+                    }
                 }
-                HorizontalDivider()
             }
-            if (cursor != null)
-                item { TextButton({ page++ }, enabled = !model.busy) { Text("加载更多") } }
+            if (reading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            else if (next != null) item { TextButton({ cursor = next }) { Text("加载更多") } }
         }
     }
 }

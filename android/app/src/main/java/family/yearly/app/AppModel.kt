@@ -1,6 +1,9 @@
 package family.yearly.app
 
 import android.app.Application
+import android.content.Intent
+import android.net.Uri
+import androidx.core.content.ContextCompat
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -11,11 +14,22 @@ import androidx.lifecycle.viewModelScope
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 class YearlyApplication : Application() {
+    val api by lazy { YearlyApi(this) }
+    private val uploadScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    val uploads by lazy {
+        UploadQueue(this, api, uploadScope) {
+            ContextCompat.startForegroundService(this, Intent(this, UploadService::class.java))
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         instance = this
@@ -33,7 +47,8 @@ enum class MediaRestriction(val parameter: String, val label: String) {
 }
 
 data class TimelineFilter(
-    val search: String = "",
+    val batch: String = "",
+    val year: Int? = null,
     val type: String = "",
     val restriction: MediaRestriction? = null,
     val people: Set<Int> = emptySet(),
@@ -48,6 +63,21 @@ data class TimelineFilter(
 ) : java.io.Serializable {
     val anchored get() = anchor.isNotEmpty() || anchorMedia != null
 
+    private val firstDay get() = listOfNotNull(start.ifBlank { null }, year?.let { "$it-01-01" }).maxOrNull()
+    private val lastDay get() = listOfNotNull(end.ifBlank { null }, year?.let { "$it-12-31" }).minOrNull()
+    val emptyRange get() = firstDay?.let { first -> lastDay?.let { first > it } } == true
+
+    fun dateParameters(upload: Boolean = byUpload): List<Pair<String, String>> = buildList {
+        fun boundary(value: String, following: Boolean): String {
+            val day = LocalDate.parse(value).plusDays(if (following) 1 else 0)
+            return if (upload)
+                day.atStartOfDay(ZoneId.systemDefault()).toInstant().toString().removeSuffix("Z")
+            else "${day}T00:00:00"
+        }
+        firstDay?.let { add("start" to boundary(it, false)) }
+        lastDay?.let { add("end" to boundary(it, true)) }
+    }
+
     fun parameters(): MutableList<Pair<String, String>> {
         val values =
             mutableListOf(
@@ -57,19 +87,12 @@ data class TimelineFilter(
                 "media_positions" to "true",
                 "status" to if (trash) "deleted" else "active",
             )
-        if (search.isNotBlank()) values += "q" to search.trim().take(200)
+        if (batch.isNotBlank()) values += "batch_name" to batch
         if (type.isNotBlank()) values += "media_type" to type
         restriction?.let { values += "restriction" to it.parameter }
         uploader?.let { values += "owner_id" to it.toString() }
         people.sorted().forEach { values += "child_id" to it.toString() }
-        fun boundary(value: String, following: Boolean): String {
-            val day = LocalDate.parse(value).plusDays(if (following) 1 else 0)
-            return if (byUpload)
-                day.atStartOfDay(ZoneId.systemDefault()).toInstant().toString().removeSuffix("Z")
-            else "${day}T00:00:00"
-        }
-        if (start.isNotBlank()) values += "start" to boundary(start, false)
-        if (end.isNotBlank()) values += "end" to boundary(end, true)
+        values += dateParameters()
         if (byUpload) {
             values += "date_basis" to "upload"
             values +=
@@ -83,8 +106,9 @@ data class TimelineFilter(
 }
 
 class AppModel(application: Application) : AndroidViewModel(application) {
-    val api = YearlyApi(application)
-    val uploads = UploadQueue(application, api, viewModelScope)
+    private val yearlyApplication = application as YearlyApplication
+    val api = yearlyApplication.api
+    val uploads = yearlyApplication.uploads
     var restoring by mutableStateOf(true)
     private var operations by mutableIntStateOf(0)
     val busy: Boolean
@@ -92,11 +116,14 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     var error by mutableStateOf("")
     var tab by mutableStateOf(0)
+    var sharedMedia by mutableStateOf<List<Uri>>(emptyList())
     var memories by mutableStateOf<List<Memory>>(emptyList())
     var profiles by mutableStateOf<List<Profile>>(emptyList())
     var uploaders by mutableStateOf<List<JSONObject>>(emptyList())
     var total by mutableStateOf(0)
     var dates by mutableStateOf<List<String>>(emptyList())
+    var availableYears by mutableStateOf<List<Int>?>(null)
+        private set
     var sharing by mutableStateOf<Map<String, Boolean>>(emptyMap())
     var filter by mutableStateOf(TimelineFilter())
         private set
@@ -108,12 +135,15 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     var revision by mutableStateOf(0)
     private var loadJob: Job? = null
     private var loadGeneration = 0
+    private var loadedFilter: TimelineFilter? = null
+    private var olderPages = 0
+    private var newerPages = 0
     private val recordedMediaVisits = mutableStateMapOf<Int, Long>()
 
     init {
         viewModelScope.launch {
             try {
-                if (api.savedSite.isNotBlank()) {
+                if (api.account.value == null && api.savedSite.isNotBlank()) {
                     api.configure(api.savedSite)
                     api.restore()
                 }
@@ -136,11 +166,14 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                     uploaders = emptyList()
                     total = 0
                     dates = emptyList()
+                    availableYears = null
+                    yearRequest++
                     sharing = emptyMap()
                     nextCursor = null
                     previousCursor = null
                     hasNewer = false
                     loadJob?.cancel()
+                    loadedFilter = null
                     filter = TimelineFilter()
                 }
                 previous = account?.id
@@ -165,74 +198,154 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     }
 
     suspend fun reload() {
-        profiles = api.getArray("/children").map(::Profile)
-        uploaders = api.getArray("/uploaders")
-        load()
+        val accountScope = api.scope
+        val profiles = api.getArray("/children").map(::Profile)
+        val uploaders = api.getArray("/uploaders")
+        if (accountScope != api.scope) return
+        this.profiles = profiles
+        this.uploaders = uploaders
+        load(preserveWindow = true)
     }
 
     fun applyFilter(value: TimelineFilter) {
+        if (filter.byUpload != value.byUpload) {
+            availableYears = null
+            yearRequest++
+        }
         filter = value
         load()
     }
 
-    fun refresh() {
+    fun refresh(beforeItemsChanged: ((List<Memory>) -> Unit)? = null) {
         api.invalidate()
-        run { reload() }
+        load(beforeItemsChanged = beforeItemsChanged)
+        val session = api.scope
+        viewModelScope.launch {
+            try {
+                val refreshedProfiles = api.getArray("/children").map(::Profile)
+                val refreshedUploaders = api.getArray("/uploaders")
+                if (session == api.scope) {
+                    profiles = refreshedProfiles
+                    uploaders = refreshedUploaders
+                    loadYears(refresh = true)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // The timeline reload reports its own failures. Keep the existing filter options.
+            }
+        }
     }
 
-    fun load(more: Boolean = false, newer: Boolean = false) {
-        if (more && loading) return
-        if (more && !newer && nextCursor == null) return
+    private var yearRequest = 0
+    suspend fun loadYears(refresh: Boolean = false) {
+        if (!refresh && availableYears != null) return
+        val ticket = ++yearRequest
+        val accountScope = api.scope
+        val byUpload = filter.byUpload
+        val params = TimelineFilter(byUpload = byUpload).parameters().filter {
+            it.first !in setOf("page_size", "media_positions")
+        } + listOf("page_size" to "1", "include_dates" to "true")
+        val page = api.getObject(YearlyApi.query("/timeline", params), refresh)
+        if (ticket == yearRequest && accountScope == api.scope && byUpload == filter.byUpload) {
+            availableYears = page.strings("dates").mapNotNull { it.take(4).toIntOrNull() }.distinct().sortedDescending()
+        }
+    }
+
+    fun load(
+        more: Boolean = false,
+        newer: Boolean = false,
+        preserveWindow: Boolean = !more,
+        beforeItemsChanged: ((List<Memory>) -> Unit)? = null,
+    ) {
+        if (more && (loading || loadedFilter != filter)) return
+        if (more && !(if (newer) hasNewer else nextCursor != null)) return
         if (!more) loadJob?.cancel()
         val ticket = ++loadGeneration
         val requested = filter
-        val account = api.account.value?.id ?: return
-        loadJob =
-            viewModelScope.launch {
-                loading = true
-                error = ""
-                try {
-                    val params = requested.parameters()
-                    params += "include_media_visits" to "true"
-                    if (more) {
-                        (if (newer) previousCursor else nextCursor)?.let {
-                            params += "cursor" to it
-                        }
-                        if (newer) params += "before" to "true"
-                    } else params += "include_dates" to "true"
-                    val page =
-                        TimelinePage.parse(api.getObject(YearlyApi.query("/timeline", params)))
-                    if (
-                        ticket != loadGeneration ||
-                            requested != filter ||
-                            account != api.account.value?.id
-                    )
-                        return@launch
-                    memories =
-                        when {
-                            !more -> page.items
-                            newer -> (page.items + memories).distinctBy { it.key }
-                            else -> (memories + page.items).distinctBy { it.key }
-                        }
+        val accountScope = api.scope
+        if (api.account.value == null) return
+        val preserve = preserveWindow && requested == loadedFilter
+        loadJob = viewModelScope.launch {
+            loading = true
+            error = ""
+            try {
+                val params = requested.parameters() + ("include_media_visits" to "true")
+                suspend fun fetch(cursor: String?, before: Boolean, includeDates: Boolean): TimelinePage {
+                    if (requested.emptyRange) return TimelinePage(emptyList(), 0, null, null, emptyList(), emptyMap())
+                    val query = buildList {
+                        addAll(params)
+                        cursor?.let { add("cursor" to it) }
+                        if (before) add("before" to "true")
+                        if (includeDates) add("include_dates" to "true")
+                    }
+                    return TimelinePage.parse(api.getObject(YearlyApi.query("/timeline", query)))
+                }
+                if (more) {
+                    val page = fetch(if (newer) previousCursor else nextCursor, newer, false)
+                    if (ticket != loadGeneration || accountScope != api.scope) return@launch
+                    val updated = (if (newer) page.items + memories else memories + page.items).distinctBy { it.key }
+                    beforeItemsChanged?.invoke(updated)
+                    memories = updated
                     total = page.total
-                    sharing = if (more) sharing + page.sharing else page.sharing
-                    if (!more) {
-                        dates = page.dates
-                        nextCursor = page.next
-                        previousCursor = null
-                        hasNewer = requested.anchored
-                    } else if (newer) {
+                    sharing += page.sharing
+                    if (newer) {
                         previousCursor = page.previous
                         hasNewer = page.previous != null
-                    } else nextCursor = page.next
-                } catch (failure: CancellationException) {
-                    throw failure
-                } catch (failure: Exception) {
-                    error = failure.message ?: "时间线加载失败"
-                } finally {
-                    if (ticket == loadGeneration) loading = false
+                        newerPages++
+                    } else {
+                        nextCursor = page.next
+                        olderPages++
+                    }
+                    return@launch
                 }
+
+                val first = fetch(null, false, true)
+                var older = first
+                var newerCursor: String? = null
+                val loaded = first.items.toMutableList()
+                val rules = first.sharing.toMutableMap()
+                val previousOlderCount = if (preserve) olderPages else 0
+                val previousNewerCount = if (preserve) newerPages else 0
+                var restoredOlder = 0
+                var restoredNewer = 0
+                repeat(previousOlderCount) {
+                    val cursor = older.next ?: return@repeat
+                    older = fetch(cursor, false, false)
+                    loaded += older.items
+                    rules += older.sharing
+                    restoredOlder++
+                }
+                if (first.items.isNotEmpty()) repeat(previousNewerCount) {
+                    if (it > 0 && newerCursor == null) return@repeat
+                    val recent = fetch(newerCursor, true, false)
+                    loaded.addAll(0, recent.items)
+                    rules += recent.sharing
+                    newerCursor = recent.previous
+                    restoredNewer++
+                }
+                if (ticket != loadGeneration || accountScope != api.scope) return@launch
+                val updated = loaded.distinctBy { it.key }
+                beforeItemsChanged?.invoke(updated)
+                memories = updated
+                total = first.total
+                dates = first.dates
+                sharing = rules
+                nextCursor = older.next
+                previousCursor = newerCursor
+                hasNewer = if (restoredNewer > 0) newerCursor != null else requested.anchored && first.items.isNotEmpty()
+                olderPages = restoredOlder
+                newerPages = restoredNewer
+                loadedFilter = requested
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                if (ticket == loadGeneration && accountScope == api.scope)
+                    error = failure.message ?: "时间线加载失败"
+            } finally {
+                if (ticket == loadGeneration) loading = false
             }
+        }
     }
 
     fun visitCount(memory: Memory): Long? =

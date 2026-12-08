@@ -59,8 +59,8 @@ fun UploadScreen(
     val readyItems = selections.filter { it.phase == "ready" }
     var excludedReady by rememberSaveable { mutableStateOf<Set<String>>(emptySet()) }
     val ready = readyItems.filterNot { it.id in excludedReady }
-    val preparing = selections.filter { it.phase == "preparing" || it.phase == "selected" }
-    val active = transfers.filter { it.phase == "uploading" || it.phase == "queued" }
+    val preparing = selections.filter { it.preparing }
+    val active = transfers.filter { it.transferring }
     var stageChoice by rememberSaveable { mutableStateOf<UploadStage?>(null) }
     val stage =
         stageChoice ?: if (transfers.isEmpty()) UploadStage.Selection else UploadStage.Transfers
@@ -69,12 +69,18 @@ fun UploadScreen(
     var people by rememberSaveable { mutableStateOf(queue.rememberedChildren()) }
     var allowSharing by rememberSaveable { mutableStateOf(true) }
     var adminsOnly by rememberSaveable { mutableStateOf(false) }
+    var uploadWhilePreparing by rememberSaveable { mutableStateOf(false) }
+    val pendingSelection = if (uploadWhilePreparing) preparing.filterNot { it.id in excludedReady } else emptyList()
+    val candidates = ready + pendingSelection
     var settings by rememberSaveable { mutableStateOf(false) }
     var choosingBatch by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var expandedPhase by rememberSaveable(stage) { mutableStateOf("") }
     var cancelling by remember { mutableStateOf<UploadItem?>(null) }
     var confirmingWarning by remember { mutableStateOf(false) }
+    var confirmingPeople by remember { mutableStateOf(false) }
+    val uploadPreferences = model.getApplication<YearlyApplication>().getSharedPreferences("upload-preferences", 0)
+    val notificationRequest = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     var clearHistory by remember { mutableStateOf(false) }
     var uploadGroup by rememberSaveable { mutableStateOf<Set<String>>(emptySet()) }
     val batchName = batch.trim()
@@ -90,12 +96,21 @@ fun UploadScreen(
         }
     }
     fun startUpload() {
-        val ids = ready.map { it.id }.toSet()
+        val ids = candidates.map { it.id }.toSet()
         if (ids.isEmpty() || batchError.isNotEmpty()) return
         model.run {
-            queue.confirm(ids, people, batchName, archive, allowSharing, adminsOnly)
+            queue.confirm(ids, people, batchName, archive, allowSharing, adminsOnly, includePreparing = uploadWhilePreparing)
             uploadGroup = if (transfers.isEmpty()) ids else uploadGroup + ids
             stageChoice = UploadStage.Transfers
+            if (android.os.Build.VERSION.SDK_INT >= 33 && !uploadPreferences.getBoolean("asked_for_notifications", false)) {
+                uploadPreferences.edit().putBoolean("asked_for_notifications", true).apply()
+                notificationRequest.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            }
+            batch = ""
+            archive = ""
+            allowSharing = true
+            adminsOnly = false
+            uploadWhilePreparing = false
         }
     }
     val filesPicker =
@@ -334,7 +349,9 @@ fun UploadScreen(
                             Text(
                                 "已发送 ${byteLabel(sent)} / ${byteLabel(total)} · ${(fraction * 100).toInt()}%"
                             )
-                            if (sent >= total && total > 0) Text("正在等待服务端校验原件")
+                            val preparingCount = active.count { it.preparing }
+                            if (preparingCount > 0) Text("$preparingCount 项正在准备原片")
+                            if (sent >= total && total > 0 && preparingCount == 0) Text("正在等待服务端校验原件")
                             else if (currentSpeed > 0)
                                 Text(
                                     "${byteLabel(currentSpeed)}/s · 按当前速率约需 ${(total - sent + currentSpeed - 1) / currentSpeed} 秒传输",
@@ -380,36 +397,31 @@ fun UploadScreen(
                         }
                 }
             }
-            if (stage == UploadStage.Selection && readyItems.isNotEmpty()) {
-                items(preparing, key = { it.id }) {
-                    UploadRow(it, queue, { cancelling = it }, archiveAction(it))
+            if (stage == UploadStage.Selection) {
+                items(preparing, key = { it.id }) { entry ->
+                    UploadRow(entry, queue, { cancelling = entry }, archiveAction(entry),
+                        entry.id !in excludedReady,
+                        include = if (uploadWhilePreparing) ({ included ->
+                            excludedReady = if (included) excludedReady - entry.id else excludedReady + entry.id
+                        }) else null,
+                    )
                 }
-                item("ready") {
+                if (readyItems.isNotEmpty()) item("ready") {
                     Text("已就绪 ${readyItems.size} 项", style = MaterialTheme.typography.titleMedium)
                 }
                 items(readyItems, key = { it.id }) { entry ->
-                    UploadRow(
-                        entry,
-                        queue,
-                        { cancelling = entry },
-                        archiveAction(entry),
-                        entry.id !in excludedReady,
-                    ) { included ->
-                        excludedReady =
-                            if (included) excludedReady - entry.id else excludedReady + entry.id
+                    UploadRow(entry, queue, { cancelling = entry }, archiveAction(entry), entry.id !in excludedReady) { included ->
+                        excludedReady = if (included) excludedReady - entry.id else excludedReady + entry.id
                     }
-                }
-            } else if (stage == UploadStage.Selection) {
-                items(preparing, key = { it.id }) {
-                    UploadRow(it, queue, { cancelling = it }, archiveAction(it))
                 }
             }
             if (stage == UploadStage.Transfers) {
                 items(active, key = { it.id }) {
                     UploadRow(it, queue, { cancelling = it }, archiveAction(it))
                 }
-                val finished = history.filter { it.id in uploadGroup }
-                if (finished.isNotEmpty() && finished.size == uploadGroup.size) {
+                val existingGroup = uploadGroup.intersect(items.map { it.id }.toSet())
+                val finished = history.filter { it.id in existingGroup }
+                if (finished.isNotEmpty() && finished.size == existingGroup.size) {
                     item {
                         val completed = finished.count { it.phase == "complete" }
                         Surface(shape = MaterialTheme.shapes.medium) {
@@ -464,14 +476,16 @@ fun UploadScreen(
                                             OriginalMetadata.archiveFallback(it.fields) == null
                                     }
                                 if (archive.isEmpty() && missingDate) confirmingWarning = true
+                                else if (people.isEmpty()) confirmingPeople = true
                                 else startUpload()
                             },
                             Modifier.weight(1.4f).heightIn(min = 48.dp),
                             shape = MaterialTheme.shapes.small,
-                            enabled = ready.isNotEmpty() && batchError.isEmpty(),
+                            enabled = candidates.isNotEmpty() && batchError.isEmpty(),
                         ) {
                             Text(
                                 when {
+                                    uploadWhilePreparing && candidates.isNotEmpty() -> "边准备边上传 ${candidates.size} 项"
                                     ready.isNotEmpty() -> "上传 ${ready.size} 项"
                                     readyItems.isNotEmpty() -> "请选择原片"
                                     else -> "等待原片就绪"
@@ -516,6 +530,7 @@ fun UploadScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    ToggleRow("边准备边上传", uploadWhilePreparing) { uploadWhilePreparing = it }
                     ToggleRow("允许分享", allowSharing) { allowSharing = it }
                     ToggleRow("仅管理员可见", adminsOnly) { adminsOnly = it }
                     Text(
@@ -523,8 +538,7 @@ fun UploadScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Text("关联人物与宠物", style = MaterialTheme.typography.titleMedium)
-                    PeoplePicker(model.profiles, people) {
+                    PeoplePicker(model, people, title = "关联人物与宠物", currentProfileId = account?.familyProfileId) {
                         people = it
                         queue.rememberChildren(it)
                     }
@@ -552,8 +566,24 @@ fun UploadScreen(
             { confirmingWarning = false },
         ) {
             confirmingWarning = false
-            startUpload()
+            if (people.isEmpty()) confirmingPeople = true else startUpload()
         }
+    if (confirmingPeople) MotionBottomSheet(onDismissRequest = { confirmingPeople = false }) { dismiss ->
+        LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            item {
+                PeoplePicker(model, people, title = "关联人物与宠物", currentProfileId = account?.familyProfileId) {
+                    people = it
+                }
+            }
+            item {
+                Button({
+                    dismiss { startUpload() }
+                }, Modifier.fillMaxWidth()) {
+                    Text(if (people.isEmpty()) "不关联，直接上传" else "关联并上传")
+                }
+            }
+        }
+    }
     if (clearHistory)
         ConfirmDialog("清除已结束记录", "清除本机任务记录。已归档的影像仍可在时间线中查看。", "清除记录", { clearHistory = false }) {
             clearHistory = false
@@ -641,9 +671,9 @@ private fun UploadRow(
             if (entry.message.isNotBlank())
                 Text(entry.message, style = MaterialTheme.typography.bodySmall)
             FlowRow {
-                if (entry.phase in listOf("selected", "preparing", "queued", "uploading"))
+                if (entry.transferring || entry.phase in listOf("selected", "preparing"))
                     TextButton({ queue.pause(entry.id) }) { Text("暂停$operation") }
-                if (entry.phase in listOf("paused", "failed"))
+                if (entry.phase in listOf("paused", "failed", "waiting"))
                     TextButton({ queue.resume(entry.id) }) {
                         Text(if (entry.phase == "failed") "重试$operation" else "继续$operation")
                     }

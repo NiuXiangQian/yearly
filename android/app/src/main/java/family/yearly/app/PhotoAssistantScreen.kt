@@ -28,15 +28,19 @@ fun PhotoAssistantScreen(
 ) {
     val account by model.api.account.collectAsStateWithLifecycle()
     Column(Modifier.fillMaxSize()) {
-        PageBar("照片助手", close)
+        if (close != null) PageBar("照片助手", close)
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            if (account?.canWrite == true)
-                SettingsGroup("家人相册") {
+            if (account?.admin == true)
+                SettingsGroup("") {
                     SettingsAction("整理到家人相册", "选择影像，再关联家人或宠物", Icons.Outlined.Collections) {
-                        navigate(Destination("select-media"))
+                        navigate(Destination("album-curation"))
+                    }
+                    HorizontalDivider()
+                    SettingsAction("疑似重复", "对比系统发现的相似照片和视频", Icons.Outlined.Compare) {
+                        navigate(Destination("duplicate-review"))
                     }
                 }
             if (account?.admin == true) {
@@ -226,15 +230,9 @@ fun PhotoReviewScreen(
                         if (tags.isNotEmpty()) Text("建议标签 · ${tags.joinToString("、")}")
                         if (pending) {
                             if (tags.isEmpty())
-                                Choice(
-                                    "关联档案",
-                                    person,
-                                    listOf("" to "选择档案") +
-                                        reviewProfiles.map { it.id.toString() to it.label },
-                                    enabled = !model.busy,
-                                ) {
-                                    person = it
-                                }
+                                PeoplePicker(model, setOfNotNull(person.toIntOrNull()), profiles = reviewProfiles,
+                                    title = "关联档案", single = true, quickLimit = 4, enabled = !model.busy,
+                                ) { person = it.firstOrNull()?.toString().orEmpty() }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 FilledTonalButton(
                                     { applyReview(true) },
@@ -317,8 +315,9 @@ fun PhotoOrganizationSettings(model: AppModel, close: () -> Unit) {
             ToggleRow("自动整理人物与宠物", people) { people = it }
             Text("排除人脸自动匹配", style = MaterialTheme.typography.titleMedium)
             PeoplePicker(
-                model.profiles.filter { it.type != "pet" && it.raw.text("status") == "active" },
+                model,
                 excluded,
+                profiles = model.profiles.filter { it.type != "pet" && it.raw.text("status") == "active" },
             ) {
                 excluded = it
             }

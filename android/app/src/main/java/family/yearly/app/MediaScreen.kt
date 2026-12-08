@@ -549,15 +549,18 @@ private fun CaptureDetails(api: YearlyApi, memory: Memory, modifier: Modifier, e
 }
 
 @Composable
-private fun MediaCanvas(api: YearlyApi, memory: Memory, active: Boolean, height: Dp, resetZoom: Int, onZoom: (Boolean) -> Unit) {
+internal fun MediaCanvas(
+    api: YearlyApi, memory: Memory, active: Boolean, height: Dp, resetZoom: Int,
+    inTrash: Boolean = false, onZoom: (Boolean) -> Unit,
+) {
     val video = memory.type == "video"
     val live = memory.type == "live_photo"
     val file = memory.primary
     val motionFile = if (live) memory.motion else file
     val context = LocalContext.current
     val thumbnailKey = previewImageKey(api, memory.id, file?.id, "thumbnail")
-    val cachedThumbnail = remember(thumbnailKey) {
-        context.imageLoader.memoryCache?.get(MemoryCache.Key(thumbnailKey))?.bitmap?.asImageBitmap()
+    val cachedThumbnail = remember(thumbnailKey, inTrash) {
+        if (inTrash) null else context.imageLoader.memoryCache?.get(MemoryCache.Key(thumbnailKey))?.bitmap?.asImageBitmap()
     }
     var play by remember(memory.id, active) { mutableStateOf(active && live && motionFile != null) }
     var restart by remember(memory.id) { mutableIntStateOf(0) }
@@ -567,9 +570,9 @@ private fun MediaCanvas(api: YearlyApi, memory: Memory, active: Boolean, height:
     var ended by remember(memory.id, active, restart) { mutableStateOf(false) }
     var zoom by remember(memory.id, active, resetZoom) { mutableFloatStateOf(1f) }
     var offset by remember(memory.id, active, resetZoom) { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
-    val thumbnail by rememberPreviewResource(api, memory.id, file?.id, "thumbnail", retryImage)
-    val preview by rememberPreviewResource(api, memory.id, file?.id, "preview", retryImage, active && !video)
-    val motion by rememberPreviewResource(api, memory.id, motionFile?.id, "preview", restart, active && play)
+    val thumbnail by rememberPreviewResource(api, memory.id, file?.id, "thumbnail", retryImage, inTrash = inTrash)
+    val preview by rememberPreviewResource(api, memory.id, file?.id, "preview", retryImage, active && !video, inTrash)
+    val motion by rememberPreviewResource(api, memory.id, motionFile?.id, "preview", restart, active && play, inTrash)
     var thumbnailReady by remember(memory.id, retryImage) { mutableStateOf(false) }
     var thumbnailFailed by remember(memory.id, retryImage) { mutableStateOf(false) }
     var previewReady by remember(memory.id, retryImage, active) { mutableStateOf(false) }
@@ -629,13 +632,13 @@ private fun MediaCanvas(api: YearlyApi, memory: Memory, active: Boolean, height:
                 Image(cachedThumbnail, "影像预览", Modifier.matchParentSize(), contentScale = ContentScale.Fit)
             }
             thumbnail?.url?.let { url ->
-                AsyncImage(rememberPreviewImageRequest(api, memory.id, file?.id, url, "thumbnail"), if (previewReady) null else "影像预览",
+                AsyncImage(rememberPreviewImageRequest(api, memory.id, file?.id, url, "thumbnail", inTrash), if (previewReady) null else "影像预览",
                     Modifier.matchParentSize().graphicsLayer { alpha = if (previewReady) 0f else 1f },
                     contentScale = ContentScale.Fit,
                     onSuccess = { thumbnailReady = true }, onError = { thumbnailFailed = true })
             }
             preview?.url?.let { url ->
-                AsyncImage(rememberPreviewImageRequest(api, memory.id, file?.id, url, "preview"), if (previewReady) "影像预览" else null,
+                AsyncImage(rememberPreviewImageRequest(api, memory.id, file?.id, url, "preview", inTrash), if (previewReady) "影像预览" else null,
                     Modifier.matchParentSize().graphicsLayer { alpha = if (previewReady) 1f else 0f },
                     contentScale = ContentScale.Fit,
                     onSuccess = { previewReady = true }, onError = { previewFailed = true })
@@ -683,12 +686,13 @@ private fun MediaCanvas(api: YearlyApi, memory: Memory, active: Boolean, height:
 
 @Composable
 internal fun rememberPreviewResource(
-    api: YearlyApi, mediaId: Int, fileId: Int?, purpose: String, attempt: Int, enabled: Boolean = true,
-): State<MediaResource?> = key(api.scope, mediaId, fileId, purpose, attempt, enabled) {
+    api: YearlyApi, mediaId: Int, fileId: Int?, purpose: String, attempt: Int,
+    enabled: Boolean = true, inTrash: Boolean = false,
+): State<MediaResource?> = key(api.scope, mediaId, fileId, purpose, attempt, enabled, inTrash) {
     produceState<MediaResource?>(null) {
         if (enabled && fileId != null) {
             value = try {
-                api.resource(mediaId, fileId, purpose, waitForReady = true).let { resource ->
+                api.resource(mediaId, fileId, purpose, waitForReady = true, inTrash = inTrash).let { resource ->
                     if (resource.url == null && resource.message.isBlank()) resource.copy(message = "预览暂时不可用")
                     else resource
                 }
@@ -702,11 +706,21 @@ internal fun rememberPreviewResource(
 }
 
 @Composable
-internal fun rememberPreviewImageRequest(api: YearlyApi, mediaId: Int, fileId: Int?, url: String, purpose: String): ImageRequest {
+internal fun rememberPreviewImageRequest(
+    api: YearlyApi, mediaId: Int, fileId: Int?, url: String, purpose: String, inTrash: Boolean = false,
+): ImageRequest {
     val context = LocalContext.current
     val source = previewImageKey(api, mediaId, fileId, purpose)
-    return remember(context, url, source) {
-        ImageRequest.Builder(context).data(url).diskCacheKey(source).memoryCacheKey(source).build()
+    return remember(context, url, source, inTrash) {
+        ImageRequest.Builder(context).data(url).apply {
+            if (inTrash) {
+                diskCachePolicy(coil.request.CachePolicy.DISABLED)
+                memoryCachePolicy(coil.request.CachePolicy.DISABLED)
+            } else {
+                diskCacheKey(source)
+                memoryCacheKey(source)
+            }
+        }.build()
     }
 }
 

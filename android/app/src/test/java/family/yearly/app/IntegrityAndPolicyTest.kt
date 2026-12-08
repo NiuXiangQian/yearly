@@ -162,6 +162,20 @@ class IntegrityAndPolicyTest {
     }
 
     @Test
+    fun timelineYearIntersectsDateRangeAndKeepsOtherFilters() {
+        val filter = TimelineFilter(year = 2025, start = "2024-12-31", end = "2025-02-03",
+            batch = "家庭周末", people = setOf(5, 3), uploader = 7)
+        val parameters = filter.parameters()
+        assertTrue("start" to "2025-01-01T00:00:00" in parameters)
+        assertTrue("end" to "2025-02-04T00:00:00" in parameters)
+        assertTrue("batch_name" to "家庭周末" in parameters)
+        assertTrue("owner_id" to "7" in parameters)
+        assertEquals(listOf("3", "5"), parameters.filter { it.first == "child_id" }.map { it.second })
+        assertFalse(filter.emptyRange)
+        assertTrue(filter.copy(year = 2026).emptyRange)
+    }
+
+    @Test
     fun queueRoundTripRestoresInterruptedWorkAsPaused() {
         val original =
             UploadItem(
