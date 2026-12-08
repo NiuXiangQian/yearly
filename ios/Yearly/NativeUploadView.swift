@@ -230,20 +230,14 @@ struct NativeUploadView: View {
                     .accessibilityLabel("上传进度")
                     .accessibilityIdentifier("upload-batch-progress")
             }
-            let sent = "已发送 \(progress.byteCountText)"
-            Text(progress.percentageText.map { "\(sent) · \($0)" } ?? sent).monospacedDigit()
-                .font(.caption).foregroundStyle(NativeTheme.secondaryText)
+            uploadProgressDetails("已发送 \(progress.byteCountText)", progress.percentageText)
             if sending > 0 {
                 let activity = queue.uploadActivity(for: active)
                 TimelineView(.periodic(from: .now, by: 1)) { _ in
                     let rate = activity == .transferring ? queue.uploadRate.map { "\(bytesLabel(Int64($0)))/秒" } : nil
                     let estimate = queue.uploadEstimate(for: batch)
-                    let stage = rate == nil ? (activity?.rawValue ?? "正在启动上传任务") : nil
-                    Text([rate, stage, estimate].compactMap { $0 }.joined(separator: " · "))
-                        .monospacedDigit()
+                    uploadProgressDetails(rate ?? activity?.rawValue ?? "正在启动上传任务", estimate)
                 }
-                .font(.caption)
-                .foregroundStyle(NativeTheme.secondaryText)
             }
             if !active.isEmpty || !preparing.isEmpty {
                 Button { queue.pauseUploads() } label: {
@@ -256,6 +250,25 @@ struct NativeUploadView: View {
             }
         }
         .padding(.vertical, 8)
+    }
+
+    @ViewBuilder private func uploadProgressDetails(_ detail: String, _ secondary: String?) -> some View {
+        Group {
+            if let secondary {
+                ViewThatFits(in: .horizontal) {
+                    Text("\(detail) · \(secondary)").fixedSize(horizontal: true, vertical: false)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(detail)
+                        Text(secondary)
+                    }
+                }
+            } else {
+                Text(detail)
+            }
+        }
+        .font(.caption)
+        .monospacedDigit()
+        .foregroundStyle(NativeTheme.secondaryText)
     }
 
     private var uploadActionLayout: AnyLayout {
@@ -852,9 +865,9 @@ struct NativeUploadView: View {
                     .padding(.vertical, 8)
                     .listRowBackground(NativeTheme.background)
                 }
+                ForEach(active) { taskRow($0) }
                 interruptionSection(.failed)
                 interruptionSection(.paused)
-                ForEach(active) { taskRow($0) }
                 if !awaitingApproval.isEmpty {
                     Section {
                         ForEach(awaitingApproval) { taskRow($0) }

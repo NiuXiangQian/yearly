@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.media.ThumbnailUtils
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.util.Size
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -45,6 +46,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 private enum class UploadStage(val title: String) {
@@ -104,6 +106,9 @@ fun UploadScreen(
     val notificationRequest = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     var clearHistory by remember { mutableStateOf(false) }
     var uploadGroup by rememberSaveable { mutableStateOf<Set<String>>(emptySet()) }
+    LaunchedEffect(transfers.isNotEmpty(), uploadGroup.isEmpty()) {
+        if (uploadGroup.isEmpty() && transfers.isNotEmpty()) uploadGroup = transfers.map { it.id }.toSet()
+    }
     val batchName = batch.trim()
     val batchError =
         if (batchName.codePointCount(0, batchName.length) > 255) "批次名称最多 255 个字符" else ""
@@ -206,14 +211,6 @@ fun UploadScreen(
                                         )
                                 }
                                 UploadStage.Transfers -> {
-                                    if (active.isNotEmpty())
-                                        DropdownMenuItem(
-                                            { Text("暂停上传") },
-                                            {
-                                                menu = false
-                                                active.forEach { queue.pause(it.id) }
-                                            },
-                                        )
                                     if (transfers.isNotEmpty())
                                         DropdownMenuItem(
                                             { Text("退回 ${transfers.size} 项到待上传") },
@@ -361,42 +358,16 @@ fun UploadScreen(
                 }
             if (stage == UploadStage.Transfers && active.isNotEmpty())
                 item {
-                    val total = active.sumOf { it.size }
-                    val sent = active.sumOf { it.uploaded }
-                    val currentSpeed = active.sumOf { it.speed }
-                    val fraction =
-                        if (total > 0L) (sent.toDouble() / total).coerceIn(0.0, 1.0) else 0.0
-                    Surface(shape = MaterialTheme.shapes.medium) {
-                        Column(
-                            Modifier.fillMaxWidth().padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                "上传进度",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            if (total > 0L) {
-                                LinearProgressIndicator(progress = { fraction.toFloat() }, modifier = Modifier.fillMaxWidth())
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text("已发送 ${byteLabel(sent)} / ${byteLabel(total)}", style = MaterialTheme.typography.bodySmall)
-                                    Text("${(fraction * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
-                                }
-                            } else LinearProgressIndicator(Modifier.fillMaxWidth())
-                            val preparingCount = active.count { it.preparing }
-                            val waiting = active.count { it.phase == "waiting" }
-                            val status = when {
-                                sent >= total && total > 0 && preparingCount == 0 -> "正在校验原件"
-                                currentSpeed > 0 && sent < total -> "${byteLabel(currentSpeed)}/秒 · 约剩 ${(total - sent + currentSpeed - 1) / currentSpeed} 秒"
-                                preparingCount > 0 -> "$preparingCount 项准备中"
-                                waiting > 0 -> "$waiting 项等待网络"
-                                active.any { it.phase == "uploading" } -> "上传中"
-                                else -> "等待上传"
-                            }
-                            Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
+                    val batchItems = items.filter { it.id in uploadGroup && it.confirmed && it.phase !in listOf("skipped", "cancelled") }
+                    UploadProgressCard(active, batchItems.ifEmpty { active }, canWrite) {
+                        active.forEach { queue.pause(it.id) }
                     }
                 }
+            if (stage == UploadStage.Transfers) {
+                items(active, key = { it.id }) {
+                    UploadRow(it, queue, { cancelling = it }, archiveAction(it), expandedTask == it.id, { toggleTask(it.id) })
+                }
+            }
             if (stage != UploadStage.History) {
                 val operation = if (stage == UploadStage.Selection) "准备" else "上传"
                 for (phase in listOf("failed", "paused")) {
@@ -455,9 +426,6 @@ fun UploadScreen(
                 }
             }
             if (stage == UploadStage.Transfers) {
-                items(active, key = { it.id }) {
-                    UploadRow(it, queue, { cancelling = it }, archiveAction(it), expandedTask == it.id, { toggleTask(it.id) })
-                }
                 val existingGroup = uploadGroup.intersect(items.map { it.id }.toSet())
                 val finished = history.filter { it.id in existingGroup }
                 if (finished.isNotEmpty() && finished.size == existingGroup.size) {
@@ -625,6 +593,67 @@ fun UploadScreen(
             clearHistory = false
             queue.clearFinished()
         }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun UploadProgressCard(active: List<UploadItem>, batch: List<UploadItem>, canPause: Boolean, onPause: () -> Unit) {
+    val sending = active.firstOrNull { it.phase == "uploading" }
+    val sent = batch.sumOf { it.uploaded.coerceAtMost(it.size) }
+    val total = batch.sumOf { it.size }.takeIf { it > 0 && batch.none { item -> item.preparing } }
+    val fraction = total?.let { sent.toDouble() / it }
+    val verify = sending != null && sending.size > 0 && sending.uploaded >= sending.size
+    val sampledAt = sending?.speedUpdatedAt ?: 0L
+    var freshSpeed by remember(sampledAt) { mutableStateOf(SystemClock.elapsedRealtime() - sampledAt < 3_000) }
+    LaunchedEffect(sampledAt) {
+        delay((3_000 - (SystemClock.elapsedRealtime() - sampledAt)).coerceAtLeast(0))
+        freshSpeed = false
+    }
+    val rate = sending?.speed?.takeIf { it > 0 && freshSpeed && !verify }
+    val statuses = listOf(
+        active.count { it.phase == "uploading" } to "上传中",
+        active.count { it.phase == "queued" || it.phase == "ready" } to "排队",
+        active.count { it.phase == "waiting" } to "等待网络",
+        active.count { it.preparing } to "准备中",
+    ).filter { it.first > 0 }.joinToString(" · ") { (count, label) -> "$label $count" }
+    val canEstimate = batch.all { it.phase in listOf("uploading", "queued", "ready", "complete") }
+    val remaining = if (rate != null && total != null && canEstimate) {
+        val seconds = (total - sent + rate - 1) / rate
+        when {
+            seconds <= 0 -> null
+            seconds < 60 -> "约剩 $seconds 秒"
+            seconds < 3_600 -> "约剩 ${(seconds + 59) / 60} 分钟"
+            seconds < 86_400 -> "约剩 ${(seconds + 3_599) / 3_600} 小时"
+            else -> "约剩超过 1 天"
+        }
+    } else null
+    Surface(shape = MaterialTheme.shapes.medium) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("上传进度", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(statuses, style = MaterialTheme.typography.bodySmall)
+            if (fraction == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+            else LinearProgressIndicator(progress = { fraction.toFloat() }, modifier = Modifier.fillMaxWidth())
+            if (sent > 0 || total != null) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val amount = if (total != null) "${byteLabel(sent)} / ${byteLabel(total)}" else byteLabel(sent)
+                    Text("已发送 $amount", style = MaterialTheme.typography.bodySmall)
+                    if (fraction != null) Text("${(fraction * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            if (verify) Text("正在校验原件", style = MaterialTheme.typography.bodySmall)
+            else if (rate != null) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("${byteLabel(rate)}/秒", style = MaterialTheme.typography.bodySmall)
+                    if (remaining != null) Text(remaining, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            FilledTonalButton(onPause, Modifier.heightIn(min = 48.dp), enabled = canPause) {
+                Icon(Icons.Outlined.Pause, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("暂停上传")
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)

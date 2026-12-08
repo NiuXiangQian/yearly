@@ -2,6 +2,7 @@ package family.yearly.app
 
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.util.AtomicFile
 import java.io.File
@@ -93,6 +94,7 @@ data class UploadItem(
     val contentId: String? = null,
     val preparedBytes: Long = 0,
     val speed: Long = 0,
+    val speedUpdatedAt: Long = 0,
     val requestStarted: Boolean = false,
 ) {
     val preparing get() = phase == "selected" || phase == "preparing"
@@ -716,6 +718,7 @@ class UploadQueue(
                             else old
                         },
                     speed = speed,
+                    speedUpdatedAt = if (speed > 0) SystemClock.elapsedRealtime() else 0,
                 )
             }
         }
@@ -786,8 +789,10 @@ class UploadQueue(
                                         val now = System.nanoTime()
                                         if (now - lastReport > 250_000_000) {
                                             val bytes = sent
-                                            val speed =
-                                                (sent * 1_000_000_000.0 / (now - started)).toLong()
+                                            val elapsed = now - started
+                                            val speed = if (elapsed >= 750_000_000L) {
+                                                (sent * 1_000_000_000.0 / elapsed).toLong()
+                                            } else 0L
                                             scope.launch {
                                                 coroutine.ensureActive()
                                                 checkpoint(
