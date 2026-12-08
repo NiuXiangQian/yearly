@@ -616,6 +616,7 @@ internal fun MediaCanvas(
     val failed = playbackError.ifBlank { motion?.takeIf { it.url == null }?.message.orEmpty() }
     val preparing = play && !rendered && failed.isEmpty()
     val showPlayer = active && play && !(live && ended && stillReady)
+    val showPoster = !showPlayer || !rendered
     fun replay() {
         if (motionFile == null) {
             playbackError = if (live) "实况照片缺少配对资源。" else "影像原件不可用。"
@@ -659,18 +660,20 @@ internal fun MediaCanvas(
             }
         }
         Box(frame) {
-            if (cachedThumbnail != null && !thumbnailReady && !previewReady) {
+            if (showPoster && cachedThumbnail != null && !thumbnailReady && !previewReady) {
                 Image(cachedThumbnail, "影像预览", Modifier.matchParentSize(), contentScale = ContentScale.Fit)
             }
             thumbnail?.url?.let { url ->
-                AsyncImage(rememberPreviewImageRequest(api, memory.id, file?.id, url, "thumbnail", inTrash), if (previewReady) null else "影像预览",
-                    Modifier.matchParentSize().graphicsLayer { alpha = if (previewReady) 0f else 1f },
+                val showThumbnail = showPoster && !previewReady
+                AsyncImage(rememberPreviewImageRequest(api, memory.id, file?.id, url, "thumbnail", inTrash), if (showThumbnail) "影像预览" else null,
+                    Modifier.matchParentSize().graphicsLayer { alpha = if (showThumbnail) 1f else 0f },
                     contentScale = ContentScale.Fit,
                     onSuccess = { thumbnailReady = true }, onError = { thumbnailFailed = true })
             }
             preview?.url?.let { url ->
-                AsyncImage(rememberPreviewImageRequest(api, memory.id, file?.id, url, "preview", inTrash), if (previewReady) "影像预览" else null,
-                    Modifier.matchParentSize().graphicsLayer { alpha = if (previewReady) 1f else 0f },
+                val showPreview = showPoster && previewReady
+                AsyncImage(rememberPreviewImageRequest(api, memory.id, file?.id, url, "preview", inTrash), if (showPreview) "影像预览" else null,
+                    Modifier.matchParentSize().graphicsLayer { alpha = if (showPreview) 1f else 0f },
                     contentScale = ContentScale.Fit,
                     onSuccess = { previewReady = true }, onError = { previewFailed = true })
             }
