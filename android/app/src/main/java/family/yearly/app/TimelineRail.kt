@@ -24,8 +24,6 @@ import androidx.compose.ui.zIndex
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-internal val TimelineRailWidth = 48.dp
-
 @Composable
 fun TimelineRail(
     days: List<String>,
@@ -42,7 +40,7 @@ fun TimelineRail(
     val ratio = dragRatio ?: scale.ratio(current).toFloat()
     val day = scale.nearest(ratio.toDouble())
     Column(
-        Modifier.width(TimelineRailWidth).fillMaxHeight().padding(vertical = 8.dp).zIndex(1f),
+        Modifier.width(48.dp).fillMaxHeight().padding(vertical = 8.dp).zIndex(1f),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Box(Modifier.fillMaxWidth().height(24.dp)

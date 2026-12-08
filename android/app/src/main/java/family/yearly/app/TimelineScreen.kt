@@ -31,7 +31,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -163,14 +162,10 @@ private fun TimelineContent(
                 if (model.filter.ascending) it else it.reversed()
             }
         }
-    val railWidth = if (railDays.size > 1) TimelineRailWidth else 0.dp
-    val gridPadding = 8.dp
-    val gridGap = 8.dp
-    val gridWidth = width - railWidth - gridPadding * 2
+    val columns = 2
+    val gridPadding = 16.dp
+    val gridGap = 10.dp
     val density = LocalDensity.current
-    val minCardWidth = if (filter.byUpload || density.fontScale >= 1.6f) 124.dp else 80.dp
-    val columns = ((gridWidth + gridGap) / (minCardWidth + gridGap)).toInt().coerceAtLeast(1)
-    val compactCards = (gridWidth - gridGap * (columns - 1)) / columns < 104.dp
     val monthCounts = remember(groups) { groups.keys.groupingBy { it.take(7) }.eachCount() }
     var railDay by remember { mutableStateOf<String?>(null) }
     var railHeld by remember { mutableStateOf(false) }
@@ -511,9 +506,9 @@ private fun TimelineContent(
                     contentPadding =
                         PaddingValues(
                             horizontal = gridPadding,
-                            vertical = 8.dp,
+                            vertical = 12.dp,
                         ),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     item("timeline-summary") {
                         if (!model.loading || groups.isNotEmpty()) {
@@ -690,7 +685,6 @@ private fun TimelineContent(
                                             ) {
                                                 TimelineCard(model.api, memory, memory.id in selected, filter.byUpload,
                                                     model.visitCount(memory),
-                                                    compact = compactCards,
                                                     editLocked = !account.canEdit(memory.raw),
                                                     locateArchive = if (filter.byUpload && !selecting && memory.kind == "media")
                                                         ({ model.applyFilter(TimelineFilter(anchorMedia = memory.id)) }) else null)
@@ -842,42 +836,34 @@ private fun TimelinePageStatus(loading: Boolean, error: String?, canRetry: Boole
 @Composable
 internal fun TimelineCard(
     api: YearlyApi, memory: Memory, selected: Boolean, byUpload: Boolean, visitCount: Long?,
-    details: Boolean = true, compact: Boolean = false, editLocked: Boolean = false, locateArchive: (() -> Unit)? = null,
+    details: Boolean = true, editLocked: Boolean = false, locateArchive: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
     val live = memory.type == "live_photo"
     val video = memory.type == "video"
     val title = memory.title.trim()
-    val titleBackdrop = Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .70f)))
-    Box(Modifier.fillMaxWidth().aspectRatio(if (compact) 1.15f else 4f / 3f).clip(RoundedCornerShape(14.dp))) {
+    Box(Modifier.fillMaxWidth().aspectRatio(4f / 3f).clip(RoundedCornerShape(14.dp))) {
         if (memory.kind == "event") {
             Column(
-                Modifier.fillMaxSize().background(colors.primary.copy(alpha = .07f)).padding(if (compact) 6.dp else 12.dp),
-                verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 5.dp),
+                Modifier.fillMaxSize().background(colors.primary.copy(alpha = .07f)).padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 Text("成长日记", color = colors.primary, style = typography.labelSmall)
-                Text(memory.label, style = if (compact) typography.labelMedium else typography.titleSmall,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (!compact) Text(memory.raw.text("content"), color = colors.onSurfaceVariant, style = typography.bodySmall,
+                Text(memory.label, style = typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(memory.raw.text("content"), color = colors.onSurfaceVariant, style = typography.bodySmall,
                     maxLines = 3, overflow = TextOverflow.Ellipsis)
             }
         } else {
             PreviewImage(api, memory, Modifier.matchParentSize(), showBadge = false, contentScale = ContentScale.Fit,
                 backdrop = thumbnailBackdrop())
-            if (compact) {
-                Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = 4.dp)) {
-                    if (video) VideoDurationBadge(memory.videoDuration, Modifier.align(Alignment.End).padding(end = 4.dp))
-                    if (live) LivePhotoBadge(Modifier.padding(start = 4.dp))
-                    if (title.isNotEmpty()) Text(title,
-                        Modifier.fillMaxWidth().background(Color.Black.copy(alpha = .7f)).padding(horizontal = 5.dp),
-                        color = Color.White, style = typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            } else if (title.isNotEmpty() || video) {
+            if (title.isNotEmpty() || video) {
                 Row(
                     Modifier.align(Alignment.BottomCenter).fillMaxWidth().then(
-                        if (title.isNotEmpty()) Modifier.background(titleBackdrop).padding(top = 20.dp) else Modifier
-                    ).padding(start = if (live) 62.dp else 9.dp, end = 8.dp, bottom = 7.dp),
+                        if (title.isNotEmpty()) Modifier.background(
+                            Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .7f))),
+                        ).padding(top = 24.dp) else Modifier
+                    ).padding(start = if (live) 62.dp else 10.dp, end = 10.dp, bottom = if (video) 7.dp else 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -886,7 +872,7 @@ internal fun TimelineCard(
                     if (video) VideoDurationBadge(memory.videoDuration)
                 }
             }
-            if (live && !compact) LivePhotoBadge(Modifier.align(Alignment.BottomStart).padding(7.dp))
+            if (live) LivePhotoBadge(Modifier.align(Alignment.BottomStart).padding(7.dp))
             if (editLocked) Icon(Icons.Outlined.Lock, "已锁定编辑",
                 Modifier.align(Alignment.TopStart).padding(7.dp).size(25.dp)
                     .background(colors.surface.copy(alpha = .90f), CircleShape).padding(5.dp), tint = colors.onSurface)
@@ -904,18 +890,9 @@ internal fun TimelineCard(
         }
     }
     if (memory.kind == "media" && details) {
-        Column(Modifier.padding(top = if (compact) 3.dp else 5.dp),
-            verticalArrangement = Arrangement.spacedBy(if (compact) 0.dp else 2.dp)) {
+        Column(Modifier.padding(top = 5.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             visitCount?.let { count ->
-                val visits = "浏览 $count 次"
-                if (compact) {
-                    Row(Modifier.clearAndSetSemantics { contentDescription = visits },
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Icon(Icons.Outlined.Visibility, null, Modifier.size(13.dp), tint = colors.onSurfaceVariant)
-                        Text(count.toString(), style = typography.labelSmall, color = colors.onSurfaceVariant,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                } else Text(visits, style = typography.bodySmall, color = colors.onSurfaceVariant)
+                Text("浏览 $count 次", style = typography.bodySmall, color = colors.onSurfaceVariant)
             }
             memory.children.filter { it.type == "child" }.forEach { child ->
                 val age = child.raw.text("age")
@@ -923,11 +900,9 @@ internal fun TimelineCard(
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Icon(Icons.Outlined.AccountCircle, null, Modifier.size(13.dp), tint = colors.onSurfaceVariant)
-                val uploader = "上传人 · ${memory.uploader}"
-                Text(if (compact) memory.uploader else uploader,
-                    modifier = if (compact) Modifier.clearAndSetSemantics { contentDescription = uploader } else Modifier,
+                Text("上传人 · ${memory.uploader}",
                     style = typography.labelSmall, color = colors.onSurfaceVariant,
-                    maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis)
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             if (byUpload && locateArchive != null) {
                 memory.uploadedAt?.let {
@@ -943,8 +918,8 @@ internal fun TimelineCard(
 }
 
 @Composable
-private fun VideoDurationBadge(duration: String?, modifier: Modifier = Modifier) {
-    Row(modifier.background(Color.Black.copy(alpha = .75f), CircleShape)
+private fun VideoDurationBadge(duration: String?) {
+    Row(Modifier.background(Color.Black.copy(alpha = .75f), CircleShape)
         .padding(horizontal = 7.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Outlined.PlayArrow, "视频", Modifier.size(13.dp), tint = Color.White)
