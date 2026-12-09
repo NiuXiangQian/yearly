@@ -84,6 +84,7 @@ enum NativeTheme {
         : UIColor(red: 0.67, green: 0.17, blue: 0.20, alpha: 1) })
     static let display = Font.system(.largeTitle, design: .serif).weight(.semibold)
     static let line = Color(UIColor.separator).opacity(0.35)
+    static let timelineBadgeBackground = Color.white.opacity(0.88)
 
     static func inputPrompt(_ label: String) -> Text {
         Text(label).foregroundColor(inputSecondaryText)

@@ -4,20 +4,20 @@ import UniformTypeIdentifiers
 
 struct NativeVideoBadge: View {
     let duration: String?
-    var compact = false
+    var usesLightPalette = false
 
     var body: some View {
-        HStack(spacing: compact ? 2 : 4) {
+        HStack(spacing: 4) {
             Image(systemName: "play.fill")
             if let duration {
                 Text(duration).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
             }
         }
         .font(.caption2.weight(.semibold))
-        .foregroundStyle(.white)
-        .padding(.horizontal, compact ? 4 : 7)
-        .padding(.vertical, compact ? 2 : 5)
-        .background(.black.opacity(compact ? 0.84 : 0.75), in: Capsule())
+        .foregroundStyle(usesLightPalette ? Color.black : Color.white)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 5)
+        .background(usesLightPalette ? NativeTheme.timelineBadgeBackground : Color.black.opacity(0.75), in: Capsule())
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
@@ -150,7 +150,7 @@ struct NativeTimelineThumbnail: View {
     let item: NativeTimelineItem
     let file: NativeMediaFile?
     var showsStatus = false
-    var isTimelineCover = false
+    var usesLightBadges = false
 
     var body: some View {
         let title = item.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -158,7 +158,7 @@ struct NativeTimelineThumbnail: View {
         let isLive = item.media_type == "live_photo"
 
         Color.clear
-            .aspectRatio(isTimelineCover ? 1 : Self.aspectRatio, contentMode: .fit)
+            .aspectRatio(Self.aspectRatio, contentMode: .fit)
             .overlay {
                 if let file {
                     NativeMediaImage(session: session, mediaID: item.id, fileID: file.id, showsStatus: showsStatus)
@@ -171,7 +171,7 @@ struct NativeTimelineThumbnail: View {
             }
             .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius))
             .overlay(alignment: .bottom) {
-                if !isTimelineCover && (!title.isEmpty || isVideo) {
+                if !title.isEmpty || isVideo {
                     HStack(spacing: 6) {
                         if !title.isEmpty {
                             Text(title).font(.caption).foregroundStyle(.white).lineLimit(1)
@@ -181,7 +181,7 @@ struct NativeTimelineThumbnail: View {
                             Spacer(minLength: 0)
                         }
                         if isVideo {
-                            NativeVideoBadge(duration: item.videoDuration).layoutPriority(1)
+                            NativeVideoBadge(duration: item.videoDuration, usesLightPalette: usesLightBadges).layoutPriority(1)
                         }
                     }
                     .padding(.horizontal, 10)
@@ -195,26 +195,16 @@ struct NativeTimelineThumbnail: View {
                     .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius))
                 }
             }
-            .overlay(alignment: .bottomTrailing) {
-                if isTimelineCover && isVideo {
-                    NativeVideoBadge(duration: item.videoDuration, compact: true)
-                        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-                        .padding(5)
-                }
-            }
             .overlay(alignment: .bottomLeading) {
                 if isLive {
-                    if isTimelineCover {
-                        Label("LIVE", systemImage: "livephoto")
-                            .font(.caption2.bold()).foregroundStyle(.white)
-                            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-                            .padding(.horizontal, 4).padding(.vertical, 2)
-                            .background(.black.opacity(0.84), in: Capsule()).padding(5)
-                            .allowsHitTesting(false).accessibilityHidden(true)
-                    } else {
-                        Label("LIVE", systemImage: "livephoto").font(.caption2.bold())
-                            .padding(5).background(.regularMaterial, in: Capsule()).padding(7)
-                    }
+                    Label("LIVE", systemImage: "livephoto").font(.caption2.bold())
+                        .foregroundStyle(usesLightBadges ? Color.black : Color.primary)
+                        .padding(5)
+                        .background(
+                            usesLightBadges ? AnyShapeStyle(NativeTheme.timelineBadgeBackground) : AnyShapeStyle(.regularMaterial),
+                            in: Capsule()
+                        )
+                        .padding(7)
                 }
             }
             .contentShape(Rectangle())
@@ -568,7 +558,7 @@ struct NativeTimelineView: View {
                 }
             }
 
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 120, maximum: 240), spacing: 8)], spacing: 12) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 120, maximum: 240), spacing: 10)], spacing: 12) {
                 ForEach(visibleItems, id: \.stableID) { item in
                     let canSelect = selecting && isSelectableMedia(item)
                     let selected = canSelect && chosen.contains { $0.id == item.id }
@@ -579,10 +569,7 @@ struct NativeTimelineView: View {
                         } label: {
                             VStack(alignment: .leading, spacing: 7) {
                                 if let file = item.primary {
-                                    NativeTimelineThumbnail(session: store.session, item: item, file: file, isTimelineCover: true)
-                                    if let title = item.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
-                                        Text(title).font(.caption.weight(.medium)).foregroundStyle(.primary).lineLimit(1)
-                                    }
+                                    NativeTimelineThumbnail(session: store.session, item: item, file: file, usesLightBadges: true)
                                 } else {
                                     VStack(alignment: .leading, spacing: 6) {
                                         Text("成长日记").font(.caption2).foregroundStyle(.tint)
@@ -613,28 +600,26 @@ struct NativeTimelineView: View {
                         }
                         .overlay(alignment: .topTrailing) {
                             if item.kind == "media" {
-                                VStack(alignment: .trailing, spacing: 3) {
+                                VStack(alignment: .trailing, spacing: 4) {
                                     if let restriction = item.privacyRestriction {
-                                        NativeMediaPrivacyBadge(restriction: restriction, compact: true).accessibilityHidden(true)
+                                        NativeMediaPrivacyBadge(restriction: restriction, usesLightPalette: true).accessibilityHidden(true)
                                     }
                                     if canSelect {
                                         Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                                            .font(.system(size: 14, weight: .semibold)).foregroundStyle(.tint)
-                                            .frame(width: 20, height: 20)
-                                            .background(NativeTheme.surface.opacity(0.92), in: Circle())
+                                            .font(.title2).foregroundStyle(.tint).padding(7).background(.regularMaterial, in: Circle())
                                             .accessibilityHidden(true)
                                     }
                                 }
-                                .padding(5)
+                                .padding(7)
                                 .allowsHitTesting(false)
                             }
                         }
                         .overlay(alignment: .topLeading) {
                             if !item.editable(by: store.session.account) {
                                 Label("已锁定", systemImage: "lock.fill")
-                                    .labelStyle(.iconOnly).font(.system(size: 10, weight: .semibold)).foregroundStyle(.white)
-                                    .frame(width: 18, height: 18)
-                                    .background(.black.opacity(0.92), in: Circle()).padding(5).allowsHitTesting(false)
+                                    .labelStyle(.iconOnly).font(.caption2).foregroundStyle(.black)
+                                    .padding(6).background(NativeTheme.timelineBadgeBackground, in: Capsule())
+                                    .padding(7).allowsHitTesting(false)
                             }
                         }
                         .modifier(MediaReorderGesture(enabled: item.editable(by: store.session.account) && !selecting && !store.isFocused && !store.usesUploadOrder && item.kind == "media", token: dragToken, item: item, store: store))
