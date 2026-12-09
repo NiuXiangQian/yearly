@@ -117,7 +117,7 @@ class YearlyApi(private val context: Context, transport: OkHttpClient? = null) {
         get() = "$currentSite|${account.value?.id ?: 0}"
 
     val savedSite: String
-        get() = preferences.getString("site", "").orEmpty()
+        get() = preferences.getString("site", null).orEmpty().ifBlank { BuildConfig.DEFAULT_SITE_URL }
 
     fun configure(value: String) {
         val url = parseSite(value, BuildConfig.DEBUG)

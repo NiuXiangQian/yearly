@@ -61,7 +61,7 @@ Release APK 位于 `.local/android/Yearly-android.apk`。脚本首次运行会�
 
 Debug APK 可通过 `./scripts/android.sh debug` 复制到 `.local/android/Yearly-debug.apk`。Debug 与 Release 签名不同，使用同一包名，实际使用请选择稳定的 Release 签名。
 
-普通安装请输入证书有效的 HTTPS 家庭站点，例如 `https://example.com/yearly/`。Debug 构建额外允许模拟器回环地址 `10.0.2.2` 和本机回环地址进行虚拟接口验收。Release 使用 HTTPS。
+首次启动默认使用 `https://refblogs.com/yearly/`，登录页的「修改家庭站点地址」可换成其他证书有效的 HTTPS 站点。升级会沿用已保存的站点。Debug 构建额外允许模拟器回环地址 `10.0.2.2` 和本机回环地址进行虚拟接口验收。
 
 服务器应部署当前仓库版本，并完成账户审计、分享访问、预览归档相关迁移 `0013`～`0015`。客户端直接使用当前上传协议及幂等键，不再探测旧服务器能力。权限、分享范围、原件可用状态与上传完整性最终由服务端核验。
 
