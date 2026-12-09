@@ -878,30 +878,11 @@ internal fun TimelineCard(
                     if (video) VideoDurationBadge(memory.videoDuration)
                 }
             }
-            if (showMediaCaption && (title.isNotEmpty() || video || live)) {
-                Row(
-                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(cornerInset),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (live) LivePhotoBadge(Modifier, compact = true)
-                    Box(Modifier.weight(1f)) {
-                        if (title.isNotEmpty()) {
-                            Text(
-                                title,
-                                Modifier.background(Color.Black.copy(alpha = .84f), CircleShape)
-                                    .padding(horizontal = 4.dp, vertical = 1.dp),
-                                color = Color.White,
-                                style = typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 12.sp),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                    if (video) VideoDurationBadge(memory.videoDuration, compact = true)
-                }
-            } else if (live) {
-                LivePhotoBadge(Modifier.align(Alignment.BottomStart).padding(cornerInset))
+            if (video && showMediaCaption) {
+                VideoDurationBadge(memory.videoDuration, Modifier.align(Alignment.BottomEnd).padding(cornerInset), compact = true)
+            }
+            if (live) {
+                LivePhotoBadge(Modifier.align(Alignment.BottomStart).padding(cornerInset), compact = showMediaCaption)
             }
             if (editLocked) Icon(Icons.Outlined.Lock, "已锁定编辑",
                 Modifier.align(Alignment.TopStart).padding(cornerInset).size(statusSize)
@@ -923,6 +904,10 @@ internal fun TimelineCard(
     }
     if (showMediaCaption) {
         Column(Modifier.padding(top = 5.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            if (title.isNotEmpty()) {
+                Text(title, color = colors.onSurface, style = typography.labelMedium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
             memory.children.filter { it.type == "child" }.forEach { child ->
                 val age = child.raw.text("age")
                 if (age.isNotEmpty()) Text("${child.label} · $age", style = typography.bodySmall, color = colors.onSurfaceVariant)
