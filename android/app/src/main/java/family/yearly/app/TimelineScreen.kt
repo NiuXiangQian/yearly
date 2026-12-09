@@ -45,6 +45,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
@@ -163,8 +164,8 @@ private fun TimelineContent(
             }
         }
     val columns = 2
-    val gridPadding = 16.dp
-    val gridGap = 10.dp
+    val gridPadding = 12.dp
+    val gridGap = 8.dp
     val density = LocalDensity.current
     val stackMediaBadge = width < 360.dp && density.fontScale >= 1.3f
     val monthCounts = remember(groups) { groups.keys.groupingBy { it.take(7) }.eachCount() }
@@ -685,7 +686,6 @@ private fun TimelineContent(
                                                     )
                                             ) {
                                                 TimelineCard(model.api, memory, memory.id in selected, filter.byUpload,
-                                                    model.visitCount(memory),
                                                     editLocked = !account.canEdit(memory.raw),
                                                     stackMediaBadge = stackMediaBadge,
                                                     locateArchive = if (filter.byUpload && !selecting && memory.kind == "media")
@@ -837,7 +837,7 @@ private fun TimelinePageStatus(loading: Boolean, error: String?, canRetry: Boole
 
 @Composable
 internal fun TimelineCard(
-    api: YearlyApi, memory: Memory, selected: Boolean, byUpload: Boolean, visitCount: Long?,
+    api: YearlyApi, memory: Memory, selected: Boolean, byUpload: Boolean,
     details: Boolean = true, editLocked: Boolean = false, stackMediaBadge: Boolean = false,
     locateArchive: (() -> Unit)? = null,
 ) {
@@ -846,9 +846,12 @@ internal fun TimelineCard(
     val live = memory.type == "live_photo"
     val video = memory.type == "video"
     val title = memory.title.trim()
-    val stackTitleAndBadge = stackMediaBadge && title.isNotEmpty() && (video || live)
-    val titleGradient = Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .7f)))
-    Box(Modifier.fillMaxWidth().aspectRatio(4f / 3f).clip(RoundedCornerShape(14.dp))) {
+    val showMediaCaption = memory.kind == "media" && details
+    val coverRatio = if (showMediaCaption) 6f / 5f else 4f / 3f
+    val cornerInset = if (showMediaCaption) 4.dp else 7.dp
+    val statusSize = if (showMediaCaption) 18.dp else 25.dp
+    val statusPadding = if (showMediaCaption) 3.dp else 5.dp
+    Box(Modifier.fillMaxWidth().aspectRatio(coverRatio).clip(RoundedCornerShape(14.dp))) {
         if (memory.kind == "event") {
             Column(
                 Modifier.fillMaxSize().background(colors.primary.copy(alpha = .07f)).padding(12.dp),
@@ -862,18 +865,8 @@ internal fun TimelineCard(
         } else {
             PreviewImage(api, memory, Modifier.matchParentSize(), showBadge = false, contentScale = ContentScale.Fit,
                 backdrop = thumbnailBackdrop())
-            if (stackTitleAndBadge) {
-                Column(
-                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(titleGradient)
-                        .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 7.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    if (video) VideoDurationBadge(memory.videoDuration, Modifier.align(Alignment.End))
-                    else LivePhotoBadge(Modifier.align(Alignment.Start))
-                    Text(title, Modifier.fillMaxWidth(), color = Color.White, style = typography.labelMedium,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            } else if (title.isNotEmpty() || video) {
+            if (!showMediaCaption && (title.isNotEmpty() || video)) {
+                val titleGradient = Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .7f)))
                 Row(
                     Modifier.align(Alignment.BottomCenter).fillMaxWidth().then(
                         if (title.isNotEmpty()) Modifier.background(titleGradient).padding(top = 24.dp) else Modifier
@@ -886,27 +879,29 @@ internal fun TimelineCard(
                     if (video) VideoDurationBadge(memory.videoDuration)
                 }
             }
-            if (live && !stackTitleAndBadge) LivePhotoBadge(Modifier.align(Alignment.BottomStart).padding(7.dp))
+            if (live && !showMediaCaption) LivePhotoBadge(Modifier.align(Alignment.BottomStart).padding(7.dp))
             if (editLocked) Icon(Icons.Outlined.Lock, "已锁定编辑",
-                Modifier.align(Alignment.TopStart).padding(7.dp).size(25.dp)
-                    .background(colors.surface.copy(alpha = .90f), CircleShape).padding(5.dp), tint = colors.onSurface)
+                Modifier.align(Alignment.TopStart).padding(cornerInset).size(statusSize)
+                    .background(colors.surface.copy(alpha = .90f), CircleShape).padding(statusPadding), tint = colors.onSurface)
             if (selected || memory.sharingLocked) {
-                Column(Modifier.align(Alignment.TopEnd).padding(7.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(Modifier.align(Alignment.TopEnd).padding(cornerInset),
+                    horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     if (memory.sharingLocked) Icon(
                         if (memory.adminOnly) Icons.Outlined.AdminPanelSettings else Icons.Outlined.LinkOff,
                         if (memory.adminOnly) "仅管理员可见" else "禁止分享",
-                        Modifier.size(25.dp).background(colors.surface.copy(alpha = .90f), CircleShape).padding(5.dp),
+                        Modifier.size(statusSize).background(colors.surface.copy(alpha = .90f), CircleShape).padding(statusPadding),
                         tint = colors.onSurface)
                     if (selected) Icon(Icons.Outlined.CheckCircle, "已选择",
-                        Modifier.size(28.dp).background(colors.surface, CircleShape).padding(3.dp), tint = colors.primary)
+                        Modifier.size(if (showMediaCaption) 22.dp else 28.dp)
+                            .background(colors.surface, CircleShape).padding(3.dp), tint = colors.primary)
                 }
             }
         }
     }
-    if (memory.kind == "media" && details) {
+    if (showMediaCaption) {
         Column(Modifier.padding(top = 5.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            visitCount?.let { count ->
-                Text("浏览 $count 次", style = typography.bodySmall, color = colors.onSurfaceVariant)
+            if (title.isNotEmpty() || video || live) {
+                TimelineMediaCaption(memory, title, stackMediaBadge)
             }
             memory.children.filter { it.type == "child" }.forEach { child ->
                 val age = child.raw.text("age")
@@ -914,7 +909,7 @@ internal fun TimelineCard(
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Icon(Icons.Outlined.AccountCircle, null, Modifier.size(13.dp), tint = colors.onSurfaceVariant)
-                Text("上传人 · ${memory.uploader}",
+                Text(memory.uploader,
                     style = typography.labelSmall, color = colors.onSurfaceVariant,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
@@ -932,22 +927,56 @@ internal fun TimelineCard(
 }
 
 @Composable
-private fun VideoDurationBadge(duration: String?, modifier: Modifier = Modifier) {
-    Row(modifier.background(Color.Black.copy(alpha = .75f), CircleShape)
-        .padding(horizontal = 7.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(Icons.Outlined.PlayArrow, "视频", Modifier.size(13.dp), tint = Color.White)
-        duration?.let { Text(it, color = Color.White, style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+private fun TimelineMediaCaption(memory: Memory, title: String, stackMediaBadge: Boolean) {
+    val titleText: @Composable (Modifier) -> Unit = { modifier ->
+        Text(title, modifier, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.labelMedium,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+    val mediaBadge: @Composable (Modifier) -> Unit = { modifier ->
+        when (memory.type) {
+            "video" -> VideoDurationBadge(memory.videoDuration, modifier, compact = true)
+            "live_photo" -> LivePhotoBadge(modifier, compact = true)
+        }
+    }
+    if (stackMediaBadge && title.isNotEmpty() && (memory.type == "video" || memory.type == "live_photo")) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            titleText(Modifier.fillMaxWidth())
+            mediaBadge(Modifier.align(Alignment.End))
+        }
+    } else {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) {
+                if (title.isNotEmpty()) titleText(Modifier)
+            }
+            mediaBadge(Modifier)
+        }
     }
 }
 
 @Composable
-private fun LivePhotoBadge(modifier: Modifier) {
+private fun VideoDurationBadge(duration: String?, modifier: Modifier = Modifier, compact: Boolean = false) {
+    val textStyle = MaterialTheme.typography.labelSmall
+    Row(modifier.background(Color.Black.copy(alpha = .75f), CircleShape)
+        .padding(horizontal = if (compact) 4.dp else 7.dp, vertical = if (compact) 1.dp else 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Outlined.PlayArrow, "视频", Modifier.size(if (compact) 10.dp else 13.dp), tint = Color.White)
+        duration?.let { Text(it, color = Color.White, style = if (compact) textStyle.copy(fontSize = 10.sp, lineHeight = 12.sp) else textStyle,
+            maxLines = 1) }
+    }
+}
+
+@Composable
+private fun LivePhotoBadge(modifier: Modifier, compact: Boolean = false) {
     val colors = MaterialTheme.colorScheme
-    Row(modifier.background(colors.surface.copy(alpha = .90f), CircleShape).padding(horizontal = 5.dp, vertical = 3.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(Icons.Outlined.MotionPhotosOn, null, Modifier.size(12.dp), tint = colors.onSurface)
-        Text("LIVE", style = MaterialTheme.typography.labelSmall, color = colors.onSurface, maxLines = 1)
+    val textStyle = MaterialTheme.typography.labelSmall
+    val background = if (compact) colors.surfaceVariant else colors.surface.copy(alpha = .90f)
+    Row(modifier.background(background, CircleShape)
+        .padding(horizontal = if (compact) 4.dp else 5.dp, vertical = if (compact) 1.dp else 3.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 3.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Outlined.MotionPhotosOn, null, Modifier.size(if (compact) 10.dp else 12.dp), tint = colors.onSurface)
+        Text("LIVE", style = if (compact) textStyle.copy(fontSize = 10.sp, lineHeight = 12.sp) else textStyle,
+            color = colors.onSurface, maxLines = 1)
     }
 }
 

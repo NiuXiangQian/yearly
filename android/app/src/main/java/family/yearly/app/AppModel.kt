@@ -6,7 +6,6 @@ import android.net.Uri
 import androidx.core.content.ContextCompat
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
@@ -144,7 +143,6 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     private var loadedFilter: TimelineFilter? = null
     private var olderPages = 0
     private var newerPages = 0
-    private val recordedMediaVisits = mutableStateMapOf<Int, Long>()
 
     init {
         viewModelScope.launch {
@@ -167,7 +165,6 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                     if (api.sessionMessage.isNotBlank()) error = api.sessionMessage
                     uploads.pauseAll()
                     memories = emptyList()
-                    recordedMediaVisits.clear()
                     profiles = emptyList()
                     uploaders = emptyList()
                     total = 0
@@ -283,7 +280,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             pageErrors = if (edge == null) emptyMap() else pageErrors - edge
             if (edge == null || showPageErrorInBanner) error = ""
             try {
-                val params = requested.parameters() + ("include_media_visits" to "true")
+                val params = requested.parameters()
                 suspend fun fetch(cursor: String?, before: Boolean, includeDates: Boolean): TimelinePage {
                     if (requested.emptyRange) return TimelinePage(emptyList(), 0, null, null, emptyList(), emptyMap())
                     val query = buildList {
@@ -367,17 +364,10 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun visitCount(memory: Memory): Long? =
-        recordedMediaVisits[memory.id]?.let { maxOf(it, memory.visitCount ?: 0L) } ?: memory.visitCount
-
     fun recordMediaVisit(id: Int) {
-        val scope = api.scope
         viewModelScope.launch {
             try {
-                val count = api.recordMediaVisit(id)
-                if (scope == api.scope && count > (recordedMediaVisits[id] ?: 0L)) {
-                    recordedMediaVisits[id] = count
-                }
+                api.recordMediaVisit(id)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {

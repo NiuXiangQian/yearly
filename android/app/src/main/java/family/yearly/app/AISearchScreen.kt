@@ -211,7 +211,7 @@ fun AISearchScreen(model: AppModel, close: () -> Unit, navigate: (Destination) -
                             row.forEach { memory ->
                                 Column(Modifier.weight(1f)) {
                                     Box(Modifier.clickable { preview = memory }) {
-                                        TimelineCard(model.api, memory, false, false, null, details = false)
+                                        TimelineCard(model.api, memory, false, false, details = false)
                                     }
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Column(Modifier.weight(1f)) {

@@ -155,7 +155,6 @@ data class Memory(val raw: JSONObject) {
     val title = raw.text("title")
     val label = title.ifBlank { raw.text("batch_name").ifBlank { "珍藏的瞬间" } }
     val uploader = raw.text("owner_name").ifBlank { "未记录" }
-    val visitCount = if (raw.isNull("visit_count")) null else raw.getLong("visit_count")
     val type = raw.text("media_type", "photo")
     val videoDuration = if (type == "video" && !raw.isNull("duration_ms")) {
         val seconds = raw.getLong("duration_ms") / 1000
