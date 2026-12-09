@@ -9,13 +9,14 @@ struct NativeShareRequest: Identifiable {
 
 struct NativeMediaPrivacyBadge: View {
     let restriction: NativeMediaRestriction
+    var compact = false
 
     var body: some View {
         Image(systemName: restriction.symbol)
-            .font(.system(size: 12, weight: .semibold))
+            .font(.system(size: compact ? 10 : 12, weight: .semibold))
             .foregroundStyle(.white)
-            .frame(width: 26, height: 24)
-            .background(.black.opacity(0.75), in: Capsule())
+            .frame(width: compact ? 18 : 26, height: compact ? 18 : 24)
+            .background(.black.opacity(compact ? 0.92 : 0.75), in: Capsule())
             .allowsHitTesting(false)
             .accessibilityLabel(restriction.label)
     }

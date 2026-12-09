@@ -164,10 +164,9 @@ private fun TimelineContent(
             }
         }
     val columns = 2
-    val gridPadding = 12.dp
+    val gridPadding = 8.dp
     val gridGap = 8.dp
     val density = LocalDensity.current
-    val stackMediaBadge = width < 360.dp && density.fontScale >= 1.3f
     val monthCounts = remember(groups) { groups.keys.groupingBy { it.take(7) }.eachCount() }
     var railDay by remember { mutableStateOf<String?>(null) }
     var railHeld by remember { mutableStateOf(false) }
@@ -687,7 +686,6 @@ private fun TimelineContent(
                                             ) {
                                                 TimelineCard(model.api, memory, memory.id in selected, filter.byUpload,
                                                     editLocked = !account.canEdit(memory.raw),
-                                                    stackMediaBadge = stackMediaBadge,
                                                     locateArchive = if (filter.byUpload && !selecting && memory.kind == "media")
                                                         ({ model.applyFilter(TimelineFilter(anchorMedia = memory.id)) }) else null)
                                             }
@@ -838,7 +836,7 @@ private fun TimelinePageStatus(loading: Boolean, error: String?, canRetry: Boole
 @Composable
 internal fun TimelineCard(
     api: YearlyApi, memory: Memory, selected: Boolean, byUpload: Boolean,
-    details: Boolean = true, editLocked: Boolean = false, stackMediaBadge: Boolean = false,
+    details: Boolean = true, editLocked: Boolean = false,
     locateArchive: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -847,10 +845,11 @@ internal fun TimelineCard(
     val video = memory.type == "video"
     val title = memory.title.trim()
     val showMediaCaption = memory.kind == "media" && details
-    val coverRatio = if (showMediaCaption) 6f / 5f else 4f / 3f
-    val cornerInset = if (showMediaCaption) 4.dp else 7.dp
+    val coverRatio = if (showMediaCaption) 1f else 4f / 3f
+    val cornerInset = if (showMediaCaption) 5.dp else 7.dp
     val statusSize = if (showMediaCaption) 18.dp else 25.dp
     val statusPadding = if (showMediaCaption) 3.dp else 5.dp
+    val statusBackground = colors.surface.copy(alpha = if (showMediaCaption) .92f else .90f)
     Box(Modifier.fillMaxWidth().aspectRatio(coverRatio).clip(RoundedCornerShape(14.dp))) {
         if (memory.kind == "event") {
             Column(
@@ -879,17 +878,22 @@ internal fun TimelineCard(
                     if (video) VideoDurationBadge(memory.videoDuration)
                 }
             }
-            if (live && !showMediaCaption) LivePhotoBadge(Modifier.align(Alignment.BottomStart).padding(7.dp))
+            if (video && showMediaCaption) {
+                VideoDurationBadge(memory.videoDuration, Modifier.align(Alignment.BottomEnd).padding(cornerInset), compact = true)
+            }
+            if (live) {
+                LivePhotoBadge(Modifier.align(Alignment.BottomStart).padding(cornerInset), compact = showMediaCaption)
+            }
             if (editLocked) Icon(Icons.Outlined.Lock, "已锁定编辑",
                 Modifier.align(Alignment.TopStart).padding(cornerInset).size(statusSize)
-                    .background(colors.surface.copy(alpha = .90f), CircleShape).padding(statusPadding), tint = colors.onSurface)
+                    .background(statusBackground, CircleShape).padding(statusPadding), tint = colors.onSurface)
             if (selected || memory.sharingLocked) {
                 Column(Modifier.align(Alignment.TopEnd).padding(cornerInset),
                     horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     if (memory.sharingLocked) Icon(
                         if (memory.adminOnly) Icons.Outlined.AdminPanelSettings else Icons.Outlined.LinkOff,
                         if (memory.adminOnly) "仅管理员可见" else "禁止分享",
-                        Modifier.size(statusSize).background(colors.surface.copy(alpha = .90f), CircleShape).padding(statusPadding),
+                        Modifier.size(statusSize).background(statusBackground, CircleShape).padding(statusPadding),
                         tint = colors.onSurface)
                     if (selected) Icon(Icons.Outlined.CheckCircle, "已选择",
                         Modifier.size(if (showMediaCaption) 22.dp else 28.dp)
@@ -900,8 +904,9 @@ internal fun TimelineCard(
     }
     if (showMediaCaption) {
         Column(Modifier.padding(top = 5.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            if (title.isNotEmpty() || video || live) {
-                TimelineMediaCaption(memory, title, stackMediaBadge)
+            if (title.isNotEmpty()) {
+                Text(title, color = colors.onSurface, style = typography.labelMedium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             memory.children.filter { it.type == "child" }.forEach { child ->
                 val age = child.raw.text("age")
@@ -927,37 +932,9 @@ internal fun TimelineCard(
 }
 
 @Composable
-private fun TimelineMediaCaption(memory: Memory, title: String, stackMediaBadge: Boolean) {
-    val titleText: @Composable (Modifier) -> Unit = { modifier ->
-        Text(title, modifier, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.labelMedium,
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
-    val mediaBadge: @Composable (Modifier) -> Unit = { modifier ->
-        when (memory.type) {
-            "video" -> VideoDurationBadge(memory.videoDuration, modifier, compact = true)
-            "live_photo" -> LivePhotoBadge(modifier, compact = true)
-        }
-    }
-    if (stackMediaBadge && title.isNotEmpty() && (memory.type == "video" || memory.type == "live_photo")) {
-        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            titleText(Modifier.fillMaxWidth())
-            mediaBadge(Modifier.align(Alignment.End))
-        }
-    } else {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) {
-                if (title.isNotEmpty()) titleText(Modifier)
-            }
-            mediaBadge(Modifier)
-        }
-    }
-}
-
-@Composable
 private fun VideoDurationBadge(duration: String?, modifier: Modifier = Modifier, compact: Boolean = false) {
     val textStyle = MaterialTheme.typography.labelSmall
-    Row(modifier.background(Color.Black.copy(alpha = .75f), CircleShape)
+    Row(modifier.background(Color.Black.copy(alpha = if (compact) .84f else .75f), CircleShape)
         .padding(horizontal = if (compact) 4.dp else 7.dp, vertical = if (compact) 1.dp else 4.dp),
         horizontalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Outlined.PlayArrow, "视频", Modifier.size(if (compact) 10.dp else 13.dp), tint = Color.White)
@@ -970,13 +947,14 @@ private fun VideoDurationBadge(duration: String?, modifier: Modifier = Modifier,
 private fun LivePhotoBadge(modifier: Modifier, compact: Boolean = false) {
     val colors = MaterialTheme.colorScheme
     val textStyle = MaterialTheme.typography.labelSmall
-    val background = if (compact) colors.surfaceVariant else colors.surface.copy(alpha = .90f)
+    val background = if (compact) Color.Black.copy(alpha = .84f) else colors.surface.copy(alpha = .90f)
+    val foreground = if (compact) Color.White else colors.onSurface
     Row(modifier.background(background, CircleShape)
         .padding(horizontal = if (compact) 4.dp else 5.dp, vertical = if (compact) 1.dp else 3.dp),
         horizontalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 3.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(Icons.Outlined.MotionPhotosOn, null, Modifier.size(if (compact) 10.dp else 12.dp), tint = colors.onSurface)
+        Icon(Icons.Outlined.MotionPhotosOn, null, Modifier.size(if (compact) 10.dp else 12.dp), tint = foreground)
         Text("LIVE", style = if (compact) textStyle.copy(fontSize = 10.sp, lineHeight = 12.sp) else textStyle,
-            color = colors.onSurface, maxLines = 1)
+            color = foreground, maxLines = 1)
     }
 }
 
