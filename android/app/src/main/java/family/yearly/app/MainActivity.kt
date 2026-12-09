@@ -302,6 +302,9 @@ fun YearlyApp(model: AppModel) {
                                                     close,
                                                     navigate,
                                                 )
+                                            "own-family-avatar" -> OwnFamilyAvatarEditor(
+                                                model, Profile(requireNotNull(destination.raw)), close,
+                                            )
                                             "profile-detail" ->
                                                 FamilyDetailScreen(
                                                     model,

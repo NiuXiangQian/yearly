@@ -1,7 +1,10 @@
 package family.yearly.app
 
+import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
+import android.net.Uri
 import android.os.Build
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -15,6 +18,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -458,40 +463,7 @@ fun ProfileEditor(
         rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
             if (uri != null)
                 model.run {
-                    avatarBytes =
-                        withContext(Dispatchers.IO) {
-                            val bitmap =
-                                if (Build.VERSION.SDK_INT >= 28)
-                                    ImageDecoder.decodeBitmap(
-                                        ImageDecoder.createSource(context.contentResolver, uri)
-                                    ) { decoder, info, _ ->
-                                        val ratio = maxOf(info.size.width, info.size.height) / 1024f
-                                        if (ratio > 1)
-                                            decoder.setTargetSize(
-                                                (info.size.width / ratio).toInt(),
-                                                (info.size.height / ratio).toInt(),
-                                            )
-                                        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                                    }
-                                else
-                                    context.contentResolver.openInputStream(uri)!!.use {
-                                        android.graphics.BitmapFactory.decodeStream(it)
-                                    }
-                            val size = minOf(bitmap.width, bitmap.height)
-                            val cropped =
-                                Bitmap.createBitmap(
-                                    bitmap,
-                                    (bitmap.width - size) / 2,
-                                    (bitmap.height - size) / 2,
-                                    size,
-                                    size,
-                                )
-                            val scaled = Bitmap.createScaledBitmap(cropped, 512, 512, true)
-                            ByteArrayOutputStream().use { output ->
-                                scaled.compress(Bitmap.CompressFormat.JPEG, 90, output)
-                                output.toByteArray()
-                            }
-                        }
+                    avatarBytes = prepareAvatar(context, uri)
                 }
         }
     FormPage(
@@ -578,7 +550,108 @@ fun ProfileEditor(
         }
 }
 
-suspend fun uploadAvatar(api: YearlyApi, bytes: ByteArray): Int =
+@Composable
+fun OwnFamilyAvatarEditor(model: AppModel, profile: Profile, close: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val account by model.api.account.collectAsStateWithLifecycle()
+    var portrait by remember { mutableStateOf<ByteArray?>(null) }
+    var uploadKey by remember { mutableStateOf(UUID.randomUUID()) }
+    var removed by remember { mutableStateOf(false) }
+    var preparing by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var photoError by remember { mutableStateOf("") }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            preparing = true
+            photoError = ""
+            scope.launch {
+                try {
+                    portrait = prepareAvatar(context, uri)
+                    uploadKey = UUID.randomUUID()
+                    removed = false
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    photoError = "无法读取这张照片，请换一张。"
+                } finally {
+                    preparing = false
+                }
+            }
+        }
+    }
+    val changed = portrait != null || removed
+    FormPage(
+        "更换家人头像", close,
+        enabled = changed && !preparing && account?.familyProfileId == profile.id,
+        onSave = {
+            val accountScope = model.api.scope
+            photoError = ""
+            saving = true
+            try {
+                val avatarId = portrait?.let { uploadAvatar(model.api, it, uploadKey) }
+                check(model.api.scope == accountScope) { "登录状态已变化，请重新打开档案。" }
+                val updated = Profile(model.api.write("/children/${profile.id}/avatar", body = json("avatar_media_id" to avatarId)))
+                if (model.api.scope == accountScope) {
+                    model.profiles = model.profiles.map { if (it.id == updated.id) updated else it }
+                }
+                close()
+            } finally {
+                saving = false
+            }
+        },
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            val shape = MaterialTheme.shapes.medium
+            val draft = portrait
+            if (draft != null) {
+                coil.compose.AsyncImage(draft, "新头像预览", Modifier.size(72.dp).clip(shape), contentScale = ContentScale.Crop)
+            } else {
+                FamilyPortrait(model, profile, Modifier.size(72.dp), shape, avatarId = profile.avatar.takeUnless { removed })
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(profile.label, style = MaterialTheme.typography.titleMedium)
+                Text(if (changed) "头像改动待保存" else "头像预览", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        TextButton({ picker.launch("image/*") }, enabled = !preparing && !saving) { Text("从手机相册选头像") }
+        if (portrait != null || (profile.avatar != null && !removed)) {
+            TextButton({
+                portrait = null
+                removed = profile.avatar != null
+                photoError = ""
+            }, enabled = !preparing && !saving) { Text("移除头像") }
+        }
+        if (preparing) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (photoError.isNotEmpty()) ErrorBanner(photoError)
+    }
+}
+
+private suspend fun prepareAvatar(context: Context, uri: Uri): ByteArray = withContext(Dispatchers.IO) {
+    val bitmap = if (Build.VERSION.SDK_INT >= 28) {
+        ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
+            val ratio = maxOf(info.size.width, info.size.height) / 1024f
+            if (ratio > 1) {
+                decoder.setTargetSize(
+                    (info.size.width / ratio).toInt().coerceAtLeast(1),
+                    (info.size.height / ratio).toInt().coerceAtLeast(1),
+                )
+            }
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        }
+    } else {
+        context.contentResolver.openInputStream(uri)?.use(BitmapFactory::decodeStream)
+    } ?: error("无法读取这张照片，请换一张。")
+    val size = minOf(bitmap.width, bitmap.height)
+    val cropped = Bitmap.createBitmap(bitmap, (bitmap.width - size) / 2, (bitmap.height - size) / 2, size, size)
+    val scaled = Bitmap.createScaledBitmap(cropped, 512, 512, true)
+    ByteArrayOutputStream().use { output ->
+        check(scaled.compress(Bitmap.CompressFormat.JPEG, 90, output)) { "无法生成头像。" }
+        output.toByteArray()
+    }
+}
+
+private suspend fun uploadAvatar(api: YearlyApi, bytes: ByteArray, key: UUID = UUID.randomUUID()): Int =
     withContext(Dispatchers.IO) {
         val fingerprint = bytes.inputStream().use { FileIntegrity.fingerprint(it) }
         val file =
@@ -590,7 +663,6 @@ suspend fun uploadAvatar(api: YearlyApi, bytes: ByteArray): Int =
                 "sha256" to fingerprint.sha256,
                 "crc64" to fingerprint.crc64,
             )
-        api.getArray("/uploads", true)
         val created =
             api.write(
                 "/uploads",
@@ -600,18 +672,22 @@ suspend fun uploadAvatar(api: YearlyApi, bytes: ByteArray): Int =
                     "media_type" to "photo",
                     "files" to JSONArray(listOf(file)),
                 ),
-                UUID.randomUUID().toString(),
+                key.toString(),
             )
         for (task in created.objects("tasks")) {
             val id = task.getString("id")
             val status = api.getObject("/uploads/$id", true)
             if (status.text("status") == "complete") continue
-            val signed = api.write("/uploads/$id/sign?number=1", "POST").getString("url")
-            val url = signed.toHttpUrl()
-            check(url.isHttps) { "头像上传地址必须使用 HTTPS" }
-            val body = bytes.toRequestBody()
-            api.client.newCall(okhttp3.Request.Builder().url(url).put(body).build()).execute().use {
-                check(it.isSuccessful) { "头像上传失败" }
+            if (!status.optBoolean("uploaded")) {
+                val signed = api.write("/uploads/$id/sign?number=1", "POST")
+                val url = signed.getString("url").toHttpUrl()
+                check(url.isHttps) { "头像上传地址必须使用 HTTPS" }
+                val request = okhttp3.Request.Builder().url(url).put(bytes.toRequestBody())
+                val headers = signed.getJSONObject("headers")
+                for (header in headers.keys()) request.header(header, headers.getString(header))
+                api.client.newCall(request.build()).execute().use {
+                    check(it.isSuccessful) { "头像上传失败" }
+                }
             }
             check(api.write("/uploads/$id/complete", "POST").text("status") == "complete") {
                 "服务端尚未确认头像完整性"

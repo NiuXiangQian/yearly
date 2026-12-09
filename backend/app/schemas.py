@@ -1,6 +1,6 @@
 from datetime import date, datetime, time
 from typing import Annotated, Literal
-from pydantic import BaseModel, Field, StringConstraints, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 
 class ChildIn(BaseModel):
@@ -32,6 +32,11 @@ class ChildIn(BaseModel):
         if self.profile_type == "child" and self.birthday is None:
             raise ValueError("孩子档案需要填写出生日期")
         return self
+
+
+class FamilyAvatarIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    avatar_media_id: int | None = Field(strict=True, ge=1)
 
 
 class MediaEdit(BaseModel):

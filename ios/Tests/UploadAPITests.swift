@@ -20,7 +20,7 @@ private final class MockHTTP: URLProtocol {
         switch request.url!.path {
         case "/yearly/api/auth/me":
             status = authenticated ? 200 : 401
-            body = "{\"id\":1,\"role\":\"\(role)\",\"csrf_token\":\"synthetic-csrf\"}"
+            body = "{\"id\":1,\"role\":\"\(role)\",\"csrf_token\":\"synthetic-csrf\",\"family_profile_id\":17}"
         case "/yearly/api/uploads":
             if request.httpMethod == "GET" {
                 body = "[]"
@@ -134,6 +134,15 @@ private final class MockHTTP: URLProtocol {
             do { _ = try await api.create(body: Data("{}".utf8), key: key); fatalError("Must reject before create") }
             catch { precondition(!MockHTTP.captured().contains { $0.httpMethod == "POST" }) }
         }
+        MockHTTP.reset(role: "viewer")
+        let avatar = UploadAPI(site: site, ownerID: 1, avatarProfileID: 17, cookieProvider: { [cookie] }, session: session)
+        let avatarBody = Data(#"{"purpose":"avatar"}"#.utf8)
+        let avatarResult = try await avatar.create(body: avatarBody, key: key)
+        precondition(avatarResult.media_id == 42)
+        MockHTTP.reset(role: "viewer")
+        let relinked = UploadAPI(site: site, ownerID: 1, avatarProfileID: 18, cookieProvider: { [cookie] }, session: session)
+        do { _ = try await relinked.create(body: avatarBody, key: key); fatalError("Must reject changed profile link") }
+        catch let error as UploadHTTPError { precondition(error.status == 403 && MockHTTP.captured().count == 1) }
         precondition(rejectedCookies == ["yearly_session=synthetic-session"])
         MockHTTP.reset()
         let switched = UploadAPI(site: site, ownerID: 2, cookieProvider: { [cookie] }, session: session)

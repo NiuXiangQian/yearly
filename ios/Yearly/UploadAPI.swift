@@ -110,6 +110,7 @@ final class UploadRedirectPolicy: NSObject, URLSessionTaskDelegate {
 @MainActor final class UploadAPI: UploadService {
     let site: SiteOrigin
     let ownerID: Int?
+    private let avatarProfileID: Int?
     private let cookieProvider: () async -> [HTTPCookie]
     private let session: URLSession
     private let unauthorized: ((String) -> Void)?
@@ -125,10 +126,11 @@ final class UploadRedirectPolicy: NSObject, URLSessionTaskDelegate {
     }
 
     // Injectable boundaries let tests prove credential isolation without a real account or network.
-    init(site: SiteOrigin, ownerID: Int? = nil, cookieProvider: @escaping () async -> [HTTPCookie], session: URLSession? = nil, backgroundTransport: BackgroundUploadTransport? = nil, unauthorized: ((String) -> Void)? = nil) {
+    init(site: SiteOrigin, ownerID: Int? = nil, avatarProfileID: Int? = nil, cookieProvider: @escaping () async -> [HTTPCookie], session: URLSession? = nil, backgroundTransport: BackgroundUploadTransport? = nil, unauthorized: ((String) -> Void)? = nil) {
         self.site = site
         self.cookieProvider = cookieProvider
         self.ownerID = ownerID
+        self.avatarProfileID = avatarProfileID
         self.unauthorized = unauthorized
         self.backgroundTransport = backgroundTransport
         let configuration = URLSessionConfiguration.ephemeral
@@ -180,7 +182,9 @@ final class UploadRedirectPolicy: NSObject, URLSessionTaskDelegate {
 
     private func authenticate(cookie: String) async throws -> UploadAccount {
         let account = try JSONDecoder().decode(UploadAccount.self, from: await send("/auth/me", cookie: cookie))
-        guard ["admin", "member"].contains(account.role), ownerID == nil || account.id == ownerID else {
+        let allowed = avatarProfileID.map { account.family_profile_id == $0 }
+            ?? ["admin", "member"].contains(account.role)
+        guard allowed, ownerID == nil || account.id == ownerID else {
             throw UploadHTTPError(status: 403, isCloudPart: false)
         }
         return account

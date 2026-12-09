@@ -86,11 +86,12 @@ fun FamilyScreen(model: AppModel, navigate: (Destination) -> Unit) {
 internal fun FamilyPortrait(
     model: AppModel, profile: Profile, modifier: Modifier,
     shape: androidx.compose.ui.graphics.Shape = MaterialTheme.shapes.medium,
+    avatarId: Int? = profile.avatar,
 ) {
     Surface(modifier, shape = shape, color = MaterialTheme.colorScheme.primaryContainer) {
         Box(contentAlignment = Alignment.Center) {
             Text(profile.label.take(1), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onPrimaryContainer)
-            profile.avatar?.let { id ->
+            avatarId?.let { id ->
                 val avatar by produceState<Memory?>(null, id, model.api.scope, model.revision) {
                     value = null
                     try {
@@ -199,7 +200,22 @@ private fun MilestoneDialog(model: AppModel, profile: Profile, close: () -> Unit
 fun SettingsScreen(model: AppModel, theme: String, navigate: (Destination) -> Unit) {
     val observed by model.api.account.collectAsStateWithLifecycle()
     val account = observed ?: return
+    val profile = model.profiles.firstOrNull { it.id == account.familyProfileId && it.type != "pet" }
     var logout by remember { mutableStateOf(false) }
+    val accountScope = model.api.scope
+    LaunchedEffect(accountScope) {
+        try {
+            model.api.refreshAccount()
+            if (model.api.account.value?.familyProfileId != null) {
+                val profiles = model.api.getArray("/children", refresh = true).map(::Profile)
+                if (model.api.scope == accountScope) model.profiles = profiles
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Cached account information is still useful when the site is unreachable.
+        }
+    }
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp)) {
@@ -207,10 +223,14 @@ fun SettingsScreen(model: AppModel, theme: String, navigate: (Destination) -> Un
                 Column {
                     Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        Surface(Modifier.size(64.dp), shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.background) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(account.displayName.take(1).ifEmpty { "家" }, style = MaterialTheme.typography.headlineMedium,
-                                    fontFamily = FontFamily.Serif, color = MaterialTheme.colorScheme.primary)
+                        if (profile != null) {
+                            FamilyPortrait(model, profile, Modifier.size(64.dp))
+                        } else {
+                            Surface(Modifier.size(64.dp), shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.background) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(account.displayName.take(1).ifEmpty { "家" }, style = MaterialTheme.typography.headlineMedium,
+                                        fontFamily = FontFamily.Serif, color = MaterialTheme.colorScheme.primary)
+                                }
                             }
                         }
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -222,8 +242,14 @@ fun SettingsScreen(model: AppModel, theme: String, navigate: (Destination) -> Un
                     HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                     Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("关联家人档案", Modifier.weight(1f))
-                        Text(model.profiles.firstOrNull { it.id == account.familyProfileId }?.label ?: "未关联",
+                        Text(profile?.label ?: if (account.familyProfileId == null) "未关联" else "已关联",
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (profile != null) {
+                        HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                        SettingsAction("更换家人头像", "", Icons.Outlined.AccountCircle) {
+                            navigate(Destination("own-family-avatar", raw = profile.raw))
+                        }
                     }
                 }
             }

@@ -142,6 +142,8 @@ Child profiles can upload JPG, PNG, WebP, or HEIC / HEIF images up to 20 MB. The
 
 Avatars use private COS, whole-file integrity checks, and short-lived signed reads, isolated from regular media by `purpose=avatar`. They do not appear in media lists, calendar / age timelines, or memory counts. Objects are stored under `avatars/`, count toward actual storage, and are included in full backup / restore. An existing photo can also be used as an avatar. Replacing or clearing an avatar changes the profile reference without deleting family originals.
 
+On iOS and Android, any account linked to a family profile can change or remove its own avatar in Account, including read-only accounts. The app uploads a photo with `purpose=avatar` using `POST /api/uploads`, then calls `PUT /api/children/{id}/avatar` with the completed avatar media ID, or with `{"avatar_media_id": null}` to remove it. The endpoint checks the current account's profile link and records the change in the audit log.
+
 ## Drag-and-drop organization and default ordering
 
 In the calendar timeline, drag photos or videos to reorder them within a day. Dropping at the center of a same-day folder moves them inside; the left/right edges insert items in the root order. Dragging a selection moves selected media from that day. Drag a folder by its title or right-side handle to place it between photos and videos. Inside folders, multiple selected items can be reordered or dragged to the top drop area to return them to the day's root timeline. Cross-date drops do not move items; use the existing date controls to change dates.

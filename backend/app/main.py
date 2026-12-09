@@ -40,6 +40,7 @@ from .models import (
 )
 from .schemas import (
     ChildIn,
+    FamilyAvatarIn,
     MediaEdit,
     EventIn,
     BatchChildren,
@@ -527,6 +528,26 @@ def update_child(cid: int, data: ChildIn, db=Depends(get_db), user=Depends(edito
         detach_pet_profile(db, cid)
     for key, value in data.model_dump().items():
         setattr(child, key, value)
+    db.commit()
+    return child_data(child)
+
+
+@app.put("/api/children/{cid}/avatar")
+def update_own_family_avatar(cid: int, data: FamilyAvatarIn, db=Depends(get_db), user=Depends(current_user)):
+    if user.family_profile_id != cid:
+        raise HTTPException(403, "只能更换自己关联的家人头像")
+    child = lock_family_profile(db, cid)
+    if child is None or child.status == "deleted" or child.profile_type == "pet":
+        raise HTTPException(404, "家人档案已不可用")
+    # Recheck under the same locks used for changing or removing an account link.
+    linked = family_profile_account(db, cid)
+    if linked is None or linked.id != user.id or not linked.active:
+        raise HTTPException(403, "只能更换自己关联的家人头像")
+    if data.avatar_media_id is not None:
+        avatar = require_avatar_image(db, data.avatar_media_id, user)
+        if avatar.purpose != "avatar":
+            raise HTTPException(422, "请选择已上传的头像图片")
+    child.avatar_media_id = data.avatar_media_id
     db.commit()
     return child_data(child)
 

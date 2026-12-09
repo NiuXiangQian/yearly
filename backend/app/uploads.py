@@ -9,7 +9,7 @@ from sqlalchemy import select
 from .db import get_db, now
 from .models import Media, MediaFile, MediaMetadata, UploadTask, User
 from .schemas import UploadIn
-from .security import editor
+from .security import current_user, editor
 from .accounts import require_editable, can_edit
 from .services import pin_manual_people, require_row, set_children, apply_time, validate_children
 from .models import MediaChild
@@ -61,9 +61,13 @@ def check_upload_expiration(task):
 
 
 def owned_task(db, tid, user):
+    if user.role == "viewer" and not user.family_profile_id:
+        raise HTTPException(403, "需要家庭编辑权限或关联家人档案")
     task = require_row(db, UploadTask, tid)
     if task.owner_id != user.id and user.role != "admin":
         raise HTTPException(403, "只能管理自己的上传任务")
+    if user.role == "viewer" and db.scalar(select(Media.purpose).where(Media.id == task.media_id)) != "avatar":
+        raise HTTPException(403, "只读账户只能上传自己的头像")
     check_upload_expiration(task)
     return task, require_row(db, MediaFile, task.file_id)
 
@@ -74,9 +78,14 @@ def create_upload(
     data: UploadIn,
     idempotency_key: str | None = Header(default=None, max_length=36),
     db=Depends(get_db),
-    user=Depends(editor),
+    user=Depends(current_user),
     storage=Depends(get_storage),
 ):
+    if user.role == "viewer" and (
+        not user.family_profile_id or data.purpose != "avatar"
+        or data.model_fields_set - {"purpose", "media_type", "files"}
+    ):
+        raise HTTPException(403, "只读账户只能为关联的家人档案上传头像")
     cfg = settings()
     permission_fields = {"share_allowed", "link_share_allowed"}
     permissions = data.model_dump(include=permission_fields, exclude_none=True)
@@ -345,7 +354,7 @@ def list_uploads(db=Depends(get_db), user=Depends(editor)):
 
 @router.get("/{tid}")
 def upload_status(
-    tid: str, db=Depends(get_db), user=Depends(editor), storage=Depends(get_storage)
+    tid: str, db=Depends(get_db), user=Depends(current_user), storage=Depends(get_storage)
 ):
     task, file = owned_task(db, tid, user)
     parts = (
@@ -365,7 +374,7 @@ def sign_part(
     tid: str,
     number: int = Query(ge=1, le=10000),
     db=Depends(get_db),
-    user=Depends(editor),
+    user=Depends(current_user),
     storage=Depends(get_storage),
 ):
     task, file = owned_task(db, tid, user)
@@ -399,7 +408,7 @@ def sign_part(
 
 @router.post("/{tid}/complete")
 def complete_upload(
-    tid: str, db=Depends(get_db), user=Depends(editor), storage=Depends(get_storage)
+    tid: str, db=Depends(get_db), user=Depends(current_user), storage=Depends(get_storage)
 ):
     task, file = owned_task(db, tid, user)
     db.scalar(select(Media).where(Media.id == task.media_id).with_for_update())

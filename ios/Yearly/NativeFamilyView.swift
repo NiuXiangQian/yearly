@@ -278,9 +278,10 @@ private struct NativeFamilyDetail: View {
     }
 }
 
-private struct NativeFamilyEditor: View {
+struct NativeFamilyEditor: View {
     @ObservedObject var session: NativeSession
     let profile: UploadProfile
+    private let avatarOnly: Bool
     let onSaved: (UploadProfile) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var name: String
@@ -318,9 +319,10 @@ private struct NativeFamilyEditor: View {
     private static let animals = ["猫", "狗", "兔子", "鸟", "鱼", "仓鼠", "乌龟"]
     private static let genders = ["", "男", "女", "其他"]
 
-    init(session: NativeSession, profile: UploadProfile, onSaved: @escaping (UploadProfile) -> Void) {
+    init(session: NativeSession, profile: UploadProfile, avatarOnly: Bool = false, onSaved: @escaping (UploadProfile) -> Void) {
         self.session = session
         self.profile = profile
+        self.avatarOnly = avatarOnly
         self.onSaved = onSaved
         _name = State(initialValue: profile.name)
         _nickname = State(initialValue: profile.nickname)
@@ -349,6 +351,12 @@ private struct NativeFamilyEditor: View {
     private var displayName: String { nickname.isEmpty ? name : nickname }
     private var displayColor: Color { ProfileColor.color(theme) }
     private var displayOrder: Int32? { Int32(order.trimmingCharacters(in: .whitespacesAndNewlines)) }
+    private var avatarChanged: Bool { avatarDraft != nil || avatarID != profile.avatar_media_id }
+    private var canSave: Bool {
+        guard !saving, !preparingAvatar else { return false }
+        if avatarOnly { return session.account?.family_profile_id == profile.id && avatarChanged }
+        return profile.editable(by: session.account) && validation == nil
+    }
     private var genderChoice: Binding<String> {
         Binding(get: { customGender ? "custom" : gender }, set: { option in
             customGender = option == "custom"
@@ -380,81 +388,19 @@ private struct NativeFamilyEditor: View {
         NavigationStack {
             Form {
                 avatarSection
-                Section("基本资料") {
-                    field(pet ? "宠物名字" : "姓名", "必填", text: $name)
-                    field("昵称", "选填", text: $nickname)
-                    Picker("档案类型", selection: $type) {
-                        Text("孩子").tag("child")
-                        Text("人物").tag("person")
-                        Text("宠物").tag("pet")
-                    }
-                    if pet {
-                        field("物种", "例如：猫", text: $species, history: .species)
-                        choices("选择常见物种", options: Self.animals, value: $species)
-                        field("品种", "例如：英短", text: $breed, history: .breed)
-                    } else {
-                        field("家庭关系", "例如：爸爸、外婆", text: $relationship, history: .relationship)
-                        choices("选择常见关系", options: Self.relationships, value: $relationship)
-                    }
-                    Picker("性别", selection: genderChoice) {
-                        Text("暂不填写").tag("")
-                        Text(pet ? "公" : "男").tag("男")
-                        Text(pet ? "母" : "女").tag("女")
-                        Text("其他").tag("其他")
-                        Text("自定义").tag("custom")
-                    }
-                    if customGender { field("自定义性别", "选填", text: $gender) }
-                }
-                Section {
-                    Toggle(type == "child" ? "填写出生日期（必填）" : "填写出生日期", isOn: $hasBirthday)
-                    if hasBirthday {
-                        DatePicker("出生日期", selection: $birthday, in: ...Date(), displayedComponents: .date)
-                    }
-                    Toggle("填写出生时刻", isOn: $hasBirthTime)
-                    if hasBirthTime {
-                        DatePicker("出生时刻", selection: $birthTime, displayedComponents: .hourAndMinute)
-                            .environment(\.timeZone, NativeLocalDateTime.zone)
-                        Stepper("秒数 \(birthSecond)", value: $birthSecond, in: 0...59)
-                    }
-                    Toggle("显示成长时间线", isOn: $growth)
-                } header: { Text("出生与成长") } footer: {
-                    Text(growth
-                         ? "修改生日会重新计算影像年龄。"
-                         : "关闭后仍可关联和筛选影像。")
-                }
-                Section(pet ? "关于宠物" : "关于家人") {
-                    NativeFormField(title: "档案介绍", hint: "\(notes.unicodeScalars.count) / 10,000") {
-                        TextField("", text: $notes, prompt: NativeTheme.inputPrompt("性格、爱好，或你想记下的话…"), axis: .vertical)
-                            .lineLimit(4...10)
-                    }
-                }
-                Section {
-                    ColorPicker("时间线标识颜色", selection: Binding(get: { displayColor }, set: {
-                        if let hex = ProfileColor.hex($0) { theme = hex }
-                    }), supportsOpacity: false)
-                    NativeFormField(title: "显示顺序") {
-                        TextField("", text: $order, prompt: NativeTheme.inputPrompt("0")).keyboardType(.numbersAndPunctuation)
-                    }
-                    Picker("档案状态", selection: $status) {
-                        Text("启用").tag("active")
-                        Text("已归档").tag("archived")
-                    }
-                } header: { Text("显示与管理") } footer: {
-                    Text("归档保留资料和影像关联，可恢复启用。")
-                }
-                if let validation { Text(validation).font(.footnote).foregroundStyle(.red) }
+                if !avatarOnly { profileSections }
             }
             .disabled(saving || preparingAvatar)
             .scrollDismissesKeyboard(.interactively)
             .scrollContentBackground(.hidden).background(NativeTheme.background)
-            .navigationTitle("编辑家人资料")
+            .navigationTitle(avatarOnly ? "更换家人头像" : "编辑家人资料")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.disabled(saving) }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(saving ? "保存中…" : "保存") { Task { await save() } }
                         .buttonStyle(NativeActionStyle(kind: .primary, compact: true))
-                        .disabled(saving || preparingAvatar || !profile.editable(by: session.account) || validation != nil)
+                        .disabled(!canSave)
                 }
             }
             .nativeSheet(isPresented: $choosingExisting, onDismiss: {
@@ -478,8 +424,74 @@ private struct NativeFamilyEditor: View {
             .alert("操作未完成", isPresented: Binding(get: { !error.isEmpty }, set: { if !$0 { error = "" } })) {
                 Button("知道了", role: .cancel) { error = "" }
             } message: { Text(error) }
+        }.interactiveDismissDisabled(saving)
+    }
+
+    @ViewBuilder
+    private var profileSections: some View {
+        Section("基本资料") {
+            field(pet ? "宠物名字" : "姓名", "必填", text: $name)
+            field("昵称", "选填", text: $nickname)
+            Picker("档案类型", selection: $type) {
+                Text("孩子").tag("child")
+                Text("人物").tag("person")
+                Text("宠物").tag("pet")
+            }
+            if pet {
+                field("物种", "例如：猫", text: $species, history: .species)
+                choices("选择常见物种", options: Self.animals, value: $species)
+                field("品种", "例如：英短", text: $breed, history: .breed)
+            } else {
+                field("家庭关系", "例如：爸爸、外婆", text: $relationship, history: .relationship)
+                choices("选择常见关系", options: Self.relationships, value: $relationship)
+            }
+            Picker("性别", selection: genderChoice) {
+                Text("暂不填写").tag("")
+                Text(pet ? "公" : "男").tag("男")
+                Text(pet ? "母" : "女").tag("女")
+                Text("其他").tag("其他")
+                Text("自定义").tag("custom")
+            }
+            if customGender { field("自定义性别", "选填", text: $gender) }
         }
-        .interactiveDismissDisabled(saving)
+        Section {
+            Toggle(type == "child" ? "填写出生日期（必填）" : "填写出生日期", isOn: $hasBirthday)
+            if hasBirthday {
+                DatePicker("出生日期", selection: $birthday, in: ...Date(), displayedComponents: .date)
+            }
+            Toggle("填写出生时刻", isOn: $hasBirthTime)
+            if hasBirthTime {
+                DatePicker("出生时刻", selection: $birthTime, displayedComponents: .hourAndMinute)
+                    .environment(\.timeZone, NativeLocalDateTime.zone)
+                Stepper("秒数 \(birthSecond)", value: $birthSecond, in: 0...59)
+            }
+            Toggle("显示成长时间线", isOn: $growth)
+        } header: { Text("出生与成长") } footer: {
+            Text(growth
+                 ? "修改生日会重新计算影像年龄。"
+                 : "关闭后仍可关联和筛选影像。")
+        }
+        Section(pet ? "关于宠物" : "关于家人") {
+            NativeFormField(title: "档案介绍", hint: "\(notes.unicodeScalars.count) / 10,000") {
+                TextField("", text: $notes, prompt: NativeTheme.inputPrompt("性格、爱好，或你想记下的话…"), axis: .vertical)
+                    .lineLimit(4...10)
+            }
+        }
+        Section {
+            ColorPicker("时间线标识颜色", selection: Binding(get: { displayColor }, set: {
+                if let hex = ProfileColor.hex($0) { theme = hex }
+            }), supportsOpacity: false)
+            NativeFormField(title: "显示顺序") {
+                TextField("", text: $order, prompt: NativeTheme.inputPrompt("0")).keyboardType(.numbersAndPunctuation)
+            }
+            Picker("档案状态", selection: $status) {
+                Text("启用").tag("active")
+                Text("已归档").tag("archived")
+            }
+        } header: { Text("显示与管理") } footer: {
+            Text("归档保留资料和影像关联，可恢复启用。")
+        }
+        if let validation { Text(validation).font(.footnote).foregroundStyle(.red) }
     }
 
     private var avatarSection: some View {
@@ -489,14 +501,16 @@ private struct NativeFamilyEditor: View {
                                    size: 72, draft: avatarDraft.flatMap { UIImage(data: $0.jpeg) })
                 VStack(alignment: .leading, spacing: 5) {
                     Text(displayName.isEmpty ? "家人档案" : displayName).font(.title3.bold())
-                    Text(avatarDraft != nil || avatarID != profile.avatar_media_id ? "头像改动待保存" : "头像预览")
+                    Text(avatarChanged ? "头像改动待保存" : "头像预览")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }.padding(.vertical, 4)
             PhotosPicker(selection: $libraryPhoto, matching: .images, preferredItemEncoding: .current) {
                 Label("从手机相册选头像", systemImage: "photo.on.rectangle")
             }
-            Button("从时间线选头像", systemImage: "clock") { choosingExisting = true }
+            if !avatarOnly {
+                Button("从时间线选头像", systemImage: "clock") { choosingExisting = true }
+            }
             if let avatarSource {
                 Button("调整头像位置与缩放", systemImage: "crop") { croppingAvatar = avatarSource }
             }
@@ -573,7 +587,7 @@ private struct NativeFamilyEditor: View {
     }
 
     private func save() async {
-        guard profile.editable(by: session.account), !saving, !preparingAvatar, validation == nil, let displayOrder, let owner = session.account?.id else { return }
+        guard canSave, let owner = session.account?.id else { return }
         let scope = session.cacheScope
         saving = true
         error = ""
@@ -581,13 +595,21 @@ private struct NativeFamilyEditor: View {
         do {
             if let avatarDraft {
                 avatarProgress = 0
-                avatarID = try await MultipartUploader.uploadAvatar(avatarDraft.jpeg, key: avatarKey, service: session.uploadAPI(ownerID: owner)) {
+                let service = session.uploadAPI(ownerID: owner, avatarProfileID: avatarOnly ? profile.id : nil)
+                avatarID = try await MultipartUploader.uploadAvatar(avatarDraft.jpeg, key: avatarKey, service: service) {
                     avatarProgress = $0
                 }
                 self.avatarDraft = nil
                 avatarProgress = nil
             }
             guard session.account?.id == owner else { throw UploadFailure(message: "登录状态已变化，请重新打开档案。") }
+            if avatarOnly {
+                let updated = try await session.updateOwnFamilyAvatar(profileID: profile.id, mediaID: avatarID)
+                onSaved(updated)
+                dismiss()
+                return
+            }
+            guard let displayOrder else { return }
             let data: [String: Any] = [
                 "name": name.trimmingCharacters(in: .whitespacesAndNewlines),
                 "nickname": nickname, "profile_type": type, "relationship": relationship,

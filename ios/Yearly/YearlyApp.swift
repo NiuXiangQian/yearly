@@ -254,6 +254,7 @@ struct NativeAppShell: View {
     @State private var timelineTopRequest = 0
     @State private var loggingOut = false
     @State private var showingShares = false
+    @State private var editingFamilyAvatar: UploadProfile?
     @State private var uploadDay: Date?
     @State private var profileRevision = 0
     @State private var message = ""
@@ -338,10 +339,18 @@ struct NativeAppShell: View {
                             Form {
                                 Section {
                                     HStack(spacing: 18) {
-                                        Text(String((session.account?.displayName ?? "家").prefix(1)))
-                                            .font(.system(.title, design: .serif).weight(.semibold))
-                                            .foregroundStyle(NativeTheme.accent).frame(width: 64, height: 64)
-                                            .background(NativeTheme.background, in: RoundedRectangle(cornerRadius: 16))
+                                        if let profile = accountFamilyProfile {
+                                            NativeFamilyAvatar(session: session, mediaID: profile.avatar_media_id,
+                                                               name: profile.displayName, pet: false, color: profile.portraitColor,
+                                                               size: 64, cornerRadius: 16)
+                                                .accessibilityHidden(true)
+                                        } else {
+                                            Text(String((session.account?.displayName ?? "家").prefix(1)))
+                                                .font(.system(.title, design: .serif).weight(.semibold))
+                                                .foregroundStyle(NativeTheme.accent).frame(width: 64, height: 64)
+                                                .background(NativeTheme.background, in: RoundedRectangle(cornerRadius: 16))
+                                                .accessibilityHidden(true)
+                                        }
                                         VStack(alignment: .leading, spacing: 7) {
                                             Text(session.account?.displayName ?? "家庭成员")
                                                 .font(.system(.title2, design: .serif).weight(.semibold))
@@ -358,7 +367,14 @@ struct NativeAppShell: View {
                                         }
                                         Spacer(minLength: 0)
                                     }.padding(.vertical, 10)
-                                    LabeledContent("关联家人档案", value: accountFamilyProfileLabel)
+                                    LabeledContent("关联家人档案", value: accountFamilyProfile?.displayName
+                                                   ?? (session.account?.family_profile_id == nil ? "未关联" : "已关联"))
+                                    if let profile = accountFamilyProfile {
+                                        Button { editingFamilyAvatar = profile } label: {
+                                            NativeSettingsLabel(title: "更换家人头像", symbol: "person.crop.circle")
+                                                .frame(minHeight: 44)
+                                        }
+                                    }
                                 }
                                 Section("管理与记录") {
                                     NavigationLink { NativeBatchesView(timeline: timeline) } label: {
@@ -432,6 +448,14 @@ struct NativeAppShell: View {
             }
         }
         .nativeSheet(isPresented: $showingShares) { NativeSharingView(session: session) }
+        .nativeSheet(item: $editingFamilyAvatar) { profile in
+            NativeFamilyEditor(session: session, profile: profile, avatarOnly: true) { updated in
+                if let index = timeline.profiles.firstIndex(where: { $0.id == updated.id }) {
+                    timeline.profiles[index] = updated
+                }
+                profileRevision += 1
+            }
+        }
         .task {
             if session.account == nil { await session.restore() }
             queue.configure(session: session)
@@ -440,13 +464,13 @@ struct NativeAppShell: View {
             NativeImageCache.clear()
             queue.configure(session: session)
             showingShares = false
+            editingFamilyAvatar = nil
             timeline.resetForAccountChange(); tab = 0
         }
     }
 
-    private var accountFamilyProfileLabel: String {
-        guard let profileID = session.account?.family_profile_id else { return "未关联" }
-        return timeline.profiles.first { $0.id == profileID }?.displayName ?? "已关联"
+    private var accountFamilyProfile: UploadProfile? {
+        timeline.profiles.first { $0.id == session.account?.family_profile_id && !$0.isPet }
     }
 }
 

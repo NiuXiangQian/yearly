@@ -395,6 +395,12 @@ struct LoginCaptcha: Decodable {
         invalidateCachedLists()
         return try JSONDecoder().decode(UploadProfile.self, from: data)
     }
+    func updateOwnFamilyAvatar(profileID: Int, mediaID: Int?) async throws -> UploadProfile {
+        let body = try JSONSerialization.data(withJSONObject: ["avatar_media_id": mediaID as Any? ?? NSNull()])
+        let (data, _) = try await send("/children/\(profileID)/avatar", method: "PUT", body: body)
+        invalidateCachedLists()
+        return try JSONDecoder().decode(UploadProfile.self, from: data)
+    }
     func changePassword(current: String, new: String) async throws {
         _ = try await send("/auth/password", method: "POST", body: JSONSerialization.data(withJSONObject: [
             "old_password": current, "new_password": new,
@@ -421,8 +427,8 @@ struct LoginCaptcha: Decodable {
         do { try store.write(nil, site: site.url.absoluteString) }
         catch { self.error = friendly(error) }
     }
-    func uploadAPI(ownerID: Int? = nil, backgroundTransport: BackgroundUploadTransport? = nil) -> UploadAPI {
-        UploadAPI(site: site, ownerID: ownerID, cookieProvider: { [weak self] in self?.cookies() ?? [] }, backgroundTransport: backgroundTransport, unauthorized: { [weak self] rejected in
+    func uploadAPI(ownerID: Int? = nil, avatarProfileID: Int? = nil, backgroundTransport: BackgroundUploadTransport? = nil) -> UploadAPI {
+        UploadAPI(site: site, ownerID: ownerID, avatarProfileID: avatarProfileID, cookieProvider: { [weak self] in self?.cookies() ?? [] }, backgroundTransport: backgroundTransport, unauthorized: { [weak self] rejected in
             guard let self, let credential = self.credential,
                   rejected == "yearly_session=\(credential.value)" else { return }
             self.expire()
