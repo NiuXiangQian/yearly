@@ -910,7 +910,7 @@ internal fun TimelineCard(
             }
             memory.children.filter { it.type == "child" }.forEach { child ->
                 val age = child.raw.text("age")
-                if (age.isNotEmpty()) Text("${child.label} · $age", style = typography.bodySmall, color = colors.onSurfaceVariant)
+                if (age.isNotEmpty()) Text(age, style = typography.bodySmall, color = colors.onSurfaceVariant)
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Icon(Icons.Outlined.AccountCircle, null, Modifier.size(13.dp), tint = colors.onSurfaceVariant)
