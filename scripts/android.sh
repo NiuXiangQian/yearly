@@ -45,6 +45,19 @@ publish_release() {
         ssh "${ssh_options[@]}" -- "$host" /usr/local/bin/yearly-android-release \
             "$version_code" "$version_name" "$sha256" < "$apk"
     )
+    curl --fail --silent --show-error --max-time 15 https://refblogs.com/yearly/download/android/latest.json |
+        python3 -c '
+import json
+import sys
+
+manifest = json.load(sys.stdin)
+published = manifest["versionCode"]
+uploaded = int(sys.argv[1])
+if published < uploaded:
+    sys.exit("The public Android version did not advance after publishing.")
+if published == uploaded and manifest["sha256"] != sys.argv[2]:
+    sys.exit("This Android version code is already published with a different APK. Increase versionCode to publish an update.")
+' "$version_code" "$sha256"
     curl --fail --silent --show-error --head --max-time 15 --output /dev/null "$download_url"
     printf 'Android download: %s\nAndroid QR: %s\n' "$download_url" "$qr_url"
 }
