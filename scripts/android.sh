@@ -9,6 +9,46 @@ if [[ -z "${JAVA_HOME:-}" ]] || ! "$JAVA_HOME/bin/java" -version 2>&1 | head -1 
 fi
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
 mkdir -p "$BUILD_ROOT"
+
+publish_release() {
+    local apk="$1"
+    local build_tools="$ANDROID_HOME/build-tools/34.0.0"
+    local release_certificate="eecbaaff4d4c11a61e1c77f19d4110c6a3fe3c1491cf5c531eef774767650d9f"
+    local download_url="https://refblogs.com/yearly/download/android/latest.apk"
+    local qr_url="https://refblogs.com/yearly/download/android/qr.png"
+    local signer badging version_code version_name sha256
+    local package_line="^package: name='family\.yearly\.app' versionCode='([1-9][0-9]{0,9})' versionName='([A-Za-z0-9][A-Za-z0-9._-]{0,63})'"
+    signer="$("$build_tools/apksigner" verify --print-certs "$apk")"
+    printf '%s\n' "$signer"
+    if [[ "$(printf '%s\n' "$signer" | awk '/^Signer #[0-9]+ certificate SHA-256 digest: / {print $NF}')" != "$release_certificate" ]]; then
+        echo 'Android 发布需要现有的 Yearly Release 签名证书。' >&2
+        return 1
+    fi
+    badging="$("$build_tools/aapt" dump badging "$apk")"
+    if [[ ! "$badging" =~ $package_line ]]; then
+        echo '无法确认 APK 的包名或版本。' >&2
+        return 1
+    fi
+    version_code="${BASH_REMATCH[1]}"
+    version_name="${BASH_REMATCH[2]}"
+    sha256="$(shasum -a 256 "$apk" | awk '{print $1}')"
+
+    local host="${YEARLY_ANDROID_RELEASE_SSH_HOST:-yearly-ios-signing}"
+    local ssh_config="${YEARLY_ANDROID_RELEASE_SSH_CONFIG:-$HOME/.config/yearly/ios-signing-ssh.conf}"
+    local ssh_options=(-T -o StrictHostKeyChecking=yes -o ConnectTimeout=10)
+    if [[ -f "$ssh_config" ]]; then ssh_options+=(-F "$ssh_config"); fi
+    (
+        local askpass="$PROJECT_ROOT/.local/system-password-autofill/ssh-askpass"
+        if [[ -z "${SSH_ASKPASS:-}" && -x "$askpass" ]]; then
+            export SSH_ASKPASS="$askpass" SSH_ASKPASS_REQUIRE=force
+        fi
+        ssh "${ssh_options[@]}" -- "$host" /usr/local/bin/yearly-android-release \
+            "$version_code" "$version_name" "$sha256" < "$apk"
+    )
+    curl --fail --silent --show-error --head --max-time 15 --output /dev/null "$download_url"
+    printf 'Android download: %s\nAndroid QR: %s\n' "$download_url" "$qr_url"
+}
+
 case "$ACTION" in
     verify)
         "$ANDROID_PROJECT/gradlew" -p "$ANDROID_PROJECT" :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
@@ -34,8 +74,11 @@ PROPERTIES
             unset YEARLY_ANDROID_STORE_PASSWORD
         fi
         "$ANDROID_PROJECT/gradlew" -p "$ANDROID_PROJECT" :app:assembleRelease
-        cp "$ANDROID_PROJECT/app/build/outputs/apk/release/app-release.apk" "$BUILD_ROOT/Yearly-android.apk"
-        "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs "$BUILD_ROOT/Yearly-android.apk"
+        release_apk="$(mktemp "$BUILD_ROOT/.release.XXXXXXXX")"
+        trap 'if [[ -f "$release_apk" ]]; then unlink "$release_apk"; fi' EXIT
+        cp "$ANDROID_PROJECT/app/build/outputs/apk/release/app-release.apk" "$release_apk"
+        publish_release "$release_apk"
+        mv -f "$release_apk" "$BUILD_ROOT/Yearly-android.apk"
         ;;
     install)
         : "${YEARLY_ANDROID_DEVICE:?Set the authorized adb device serial}"

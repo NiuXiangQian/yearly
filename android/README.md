@@ -50,7 +50,7 @@ Android 10 及以上可将校验后的原件写入系统相册。Apple Live Phot
 # 本地测试、Lint 与 Debug APK
 ./scripts/android.sh verify
 
-# 个人安装用签名 Release APK
+# 构建签名 Release APK 并通过 SSH 发布
 ./scripts/android.sh release
 
 # 安装到 adb 已授权设备
@@ -58,6 +58,10 @@ YEARLY_ANDROID_DEVICE='adb devices 显示的设备编号' ./scripts/android.sh i
 ```
 
 Release APK 位于 `.local/android/Yearly-android.apk`。脚本首次运行会在 `.local/android/` 创建个人签名密钥及 `signing.properties`，权限限制为当前用户可读写。后续构建复用同一密钥以支持覆盖安装。请备份该目录下的签名文件，避免遗失升级身份。
+
+正式发布使用既有的 Yearly 签名证书和发布服务器 SSH 登录。脚本核对签名、包名和版本，上传成功后会打印[固定下载地址](https://refblogs.com/yearly/download/android/latest.apk)与[公网二维码](https://refblogs.com/yearly/download/android/qr.png)。服务器保留不同版本和不同校验值的包，只有完成校验的包才能切换为当前下载，较低的版本号只归档。若发布失败，可修复后重新运行同一命令。
+
+发布默认复用 `~/.config/yearly/ios-signing-ssh.conf` 中的 `yearly-ios-signing` SSH 入口。用 `YEARLY_ANDROID_RELEASE_SSH_CONFIG` 和 `YEARLY_ANDROID_RELEASE_SSH_HOST` 可指定其他已授权的 SSH 配置和入口。服务端在 `/usr/local/bin/yearly-android-release` 安装 [发布脚本](../deploy/yearly-android-release.py)，并在公网 HTTPS 的 server 块 include [下载配置](../deploy/nginx-yearly-android-download.conf)。目录为 `/var/www/yearly-android`，将指向固定下载地址的二维码保存为其中的 `qr.png`。
 
 Debug APK 可通过 `./scripts/android.sh debug` 复制到 `.local/android/Yearly-debug.apk`。Debug 与 Release 签名不同，使用同一包名，实际使用请选择稳定的 Release 签名。
 
@@ -69,7 +73,7 @@ Debug APK 可通过 `./scripts/android.sh debug` 复制到 `.local/android/Yearl
 
 ```bash
 cd android
-./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
+./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 
 # 协议测试：先构建，再明确指定测试模拟器
 ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
