@@ -269,7 +269,7 @@ fun SiteScreen(model: AppModel, close: (() -> Unit)?, onConnected: () -> Unit = 
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
                 )
-                if (account != null) AndroidUpdateButton(model.api.client)
+                AndroidUpdateButton(model.api.client)
             }
         }
     }

@@ -59,7 +59,9 @@ YEARLY_ANDROID_DEVICE='adb devices 显示的设备编号' ./scripts/android.sh i
 
 Release APK 位于 `.local/android/Yearly-android.apk`。脚本首次运行会在 `.local/android/` 创建个人签名密钥及 `signing.properties`，权限限制为当前用户可读写。后续构建复用同一密钥以支持覆盖安装。请备份该目录下的签名文件，避免遗失升级身份。
 
-正式发布使用既有的 Yearly 签名证书和发布服务器 SSH 登录。脚本核对签名、包名和版本，上传成功后会打印[固定下载地址](https://refblogs.com/yearly/download/android/latest.apk)与[公网二维码](https://refblogs.com/yearly/download/android/qr.png)。服务器保留不同版本和不同校验值的包，同时切换通过校验的 APK 与版本清单。不同内容的正式更新须递增 `versionCode`，较低和重复版本号只归档。若发布失败，可修复后重新运行同一命令。安卓的「账号 → 站点与关于 → 版本更新」读取[版本清单](https://refblogs.com/yearly/download/android/latest.json)，发现新版本后通过同一固定地址下载。
+正式发布使用既有的 Yearly 签名证书和发布服务器 SSH 登录。脚本核对签名、包名和版本，上传成功后会打印[固定下载地址](https://refblogs.com/yearly/download/android/latest.apk)与[公网二维码](https://refblogs.com/yearly/download/android/qr.png)。服务器保留不同版本和不同校验值的包，为最近三个归档包生成可用的差分，同时切换通过校验的 APK 与版本清单。不同内容的正式更新须递增 `versionCode`，较低和重复版本号只归档。若发布失败，可修复后重新运行同一命令。
+
+从 1.2.5 起，在「账号 → 站点与关于 → 版本更新」点一下即可下载。已装 APK 与差分基准匹配时优先下载差分，缺少匹配或差分校验失败时自动下载整包。Yearly 核对还原后的 APK 和签名后打开系统安装确认。首次可能需要在系统设置允许 Yearly 安装应用。
 
 发布默认复用 `~/.config/yearly/ios-signing-ssh.conf` 中的 `yearly-ios-signing` SSH 入口。用 `YEARLY_ANDROID_RELEASE_SSH_CONFIG` 和 `YEARLY_ANDROID_RELEASE_SSH_HOST` 可指定其他已授权的 SSH 配置和入口。服务端在 `/usr/local/bin/yearly-android-release` 安装 [发布脚本](../deploy/yearly-android-release.py)，并在公网 HTTPS 的 server 块 include [下载配置](../deploy/nginx-yearly-android-download.conf)。目录为 `/var/www/yearly-android`，将指向固定下载地址的二维码保存为其中的 `qr.png`。
 
