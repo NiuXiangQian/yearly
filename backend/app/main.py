@@ -12,6 +12,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select, delete, update, func, and_, or_, case, literal_column, cast, String
+from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.exc import IntegrityError
 from argon2.exceptions import VerificationError
 from qcloud_cos.cos_exception import CosException, CosServiceError
@@ -25,6 +26,7 @@ from .models import (
     Child,
     Media,
     MediaVisit,
+    MediaFavorite,
     MediaFile,
     UploadTask,
     TimelineFolder,
@@ -662,9 +664,31 @@ def media_list(
 @app.get("/api/media/{mid}")
 def media_detail(mid: int, include_media_visits: bool = False, db=Depends(get_db), user=Depends(current_user)):
     data = media_data(require_active_media(db, mid, user, media_visibility_option()), detail=True)
+    data["is_favorite"] = db.get(MediaFavorite, (user.id, mid)) is not None
     if include_media_visits:
         data["visit_count"] = db.scalar(select(MediaVisit.visit_count).where(MediaVisit.media_id == mid)) or 0
     return data
+
+
+@app.put("/api/media/{mid}/favorite")
+@app.delete("/api/media/{mid}/favorite")
+def set_favorite(mid: int, request: Request, db=Depends(get_db), user=Depends(current_user)):
+    allowed = visible_query(
+        select(Media.id).where(Media.id == mid, Media.status == "active", Media.purpose == "memory"),
+        Media, user,
+    )
+    if db.scalar(allowed) is None:
+        raise HTTPException(404, "影像不可用")
+    favorite = request.method == "PUT"
+    if favorite:
+        db.execute(
+            mysql_insert(MediaFavorite).values(user_id=user.id, media_id=mid)
+            .on_duplicate_key_update(media_id=mid)
+        )
+    else:
+        db.execute(delete(MediaFavorite).where(MediaFavorite.user_id == user.id, MediaFavorite.media_id == mid))
+    db.commit()
+    return {"is_favorite": favorite}
 
 
 @app.post("/api/media/{mid}/visits")
@@ -1197,6 +1221,7 @@ def timeline(
     before: bool = False,
     order: Literal["asc", "desc"] = "desc",
     media_positions: bool = False,
+    favorites_only: bool = False,
     include_media_visits: bool = False,
     db=Depends(get_db),
     user=Depends(current_user),
@@ -1212,8 +1237,8 @@ def timeline(
         child_id = [cid for cid in child_id if cid != own_profile]
 
     upload_order = date_basis == "upload"
-    # Batch and permission filters list individual media, including matches inside folders.
-    media_only = batch_name is not None or restriction is not None
+    # These filters list individual media, including matches inside folders.
+    media_only = favorites_only or batch_name is not None or restriction is not None
     group_folders = group_folders and not media_only and not contains_me
     if anchor_media_id is not None and (date_basis != "timeline" or group_folders):
         raise HTTPException(422, "只能在归档时间线定位影像")
@@ -1268,6 +1293,9 @@ def timeline(
         media_query = filter_children(media_query, MediaChild, Media, [own_profile], "all")
         event_query = filter_children(event_query, EventChild, Event, [own_profile], "all")
     media_query = visible_media_query(media_query, user, restriction)
+    favorites = select(MediaFavorite.media_id).where(MediaFavorite.user_id == user.id)
+    if favorites_only:
+        media_query = media_query.where(Media.id.in_(favorites), Media.status == "active")
     event_query = visible_query(event_query, Event, user)
     if batch_name is not None:
         media_query = media_query.where(Media.batch_name != "", Media.batch_name == batch_name)
@@ -1441,7 +1469,8 @@ def timeline(
         ).unique():
             folder_previews[media.folder_id].append(media_data(media))
     media_rows = select(Media).where(Media.id.in_(media_ids)).options(media_visibility_option())
-    media_map = {m.id: m for m in db.scalars(media_rows)}
+    media_rows = media_rows.add_columns(Media.id.in_(favorites))
+    media_map = {m.id: (m, favorite) for m, favorite in db.execute(media_rows)}
     media_visits = {}
     if include_media_visits and media_ids:
         media_visits = dict(db.execute(
@@ -1458,7 +1487,8 @@ def timeline(
     items = []
     for row in rows:
         if row["kind"] == "media":
-            item = {**media_data(media_map[row["id"]]), "kind": "media"}
+            media, favorite = media_map[row["id"]]
+            item = {**media_data(media), "kind": "media", "is_favorite": favorite}
             if include_media_visits:
                 item["visit_count"] = media_visits.get(row["id"], 0)
             if row["id"] in positions:

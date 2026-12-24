@@ -243,6 +243,7 @@ struct NativeTimelineView: View {
     @State private var showingFilter = false
     @State private var showingAISearch = false
     @State private var showingPhotoMap = false
+    @State private var showingFavorites = false
     @State private var shareRequest: NativeShareRequest?
     @State private var selecting = false
     @State private var chosen: [NativeTimelineItem] = []
@@ -604,6 +605,11 @@ struct NativeTimelineView: View {
                                     if let restriction = item.privacyRestriction {
                                         NativeMediaPrivacyBadge(restriction: restriction, usesLightPalette: true).accessibilityHidden(true)
                                     }
+                                    if item.is_favorite == true && !canSelect {
+                                        Image(systemName: "heart.fill").font(.caption.bold()).foregroundStyle(.red)
+                                            .padding(6).background(NativeTheme.timelineBadgeBackground, in: Circle())
+                                            .accessibilityHidden(true)
+                                    }
                                     if canSelect {
                                         Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                                             .font(.title2).foregroundStyle(.tint).padding(7).background(.regularMaterial, in: Circle())
@@ -904,6 +910,8 @@ struct NativeTimelineView: View {
 
     private var timelineActions: some View {
         Menu {
+            Button("我的收藏", systemImage: "heart") { showingFavorites = true }
+                .accessibilityIdentifier("timeline-favorites")
             if !store.isFocused {
                 Section {
                     Button("照片地图", systemImage: "map") { showingPhotoMap = true }
@@ -1034,6 +1042,9 @@ struct NativeTimelineView: View {
             .alert("一次最多选择 \(NativeTimelineSwipeRange.limit) 项", isPresented: $selectionLimit) { Button("知道了", role: .cancel) { } }
             .nativeSheet(item: $shareRequest) { request in
                 NativeSharingView(session: store.session, day: request.day, selectedItems: request.items)
+            }
+            .fullScreenCover(isPresented: $showingFavorites) {
+                NativeFavoritesView(session: store.session)
             }
             .fullScreenCover(isPresented: $showingPhotoMap) {
                 NavigationStack {
@@ -1231,9 +1242,77 @@ private struct MediaReorderGesture: ViewModifier {
     }
 }
 
+private struct NativeFavoritesView: View {
+    @StateObject private var store: NativeTimelineStore
+    @State private var selected: NativeTimelineItem?
+    @Environment(\.dismiss) private var dismiss
+
+    init(session: NativeSession) {
+        _store = StateObject(wrappedValue: NativeTimelineStore(session: session, favoritesOnly: true))
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 120, maximum: 240), spacing: 10)], spacing: 14) {
+                    ForEach(store.items) { item in
+                        Button { selected = item } label: {
+                            VStack(alignment: .leading, spacing: 5) {
+                                NativeTimelineThumbnail(session: store.session, item: item, file: item.primary)
+                                Text(item.day).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(item.label + "，" + item.day)
+                        .onAppear {
+                            if item.id == store.items.last?.id, store.cursor != nil, store.error.isEmpty {
+                                Task { await store.load(more: true) }
+                            }
+                        }
+                    }
+                }
+                if store.loading {
+                    ProgressView("正在加载收藏…")
+                } else if !store.error.isEmpty {
+                    Text(store.error).foregroundStyle(.secondary)
+                    Button("重新加载") { Task { await store.load(refresh: true) } }
+                } else if store.items.isEmpty {
+                    VStack(spacing: 12) {
+                        Image(systemName: "heart").font(.largeTitle).foregroundStyle(.secondary)
+                        Text("还没有收藏").font(.headline)
+                        Text("双击照片或点按预览中的爱心，即可收藏。只有你能看到自己的收藏。")
+                            .foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    }
+                    .padding(.horizontal).padding(.top, 100)
+                } else if store.cursor != nil {
+                    Button("加载更多") { Task { await store.load(more: true) } }
+                }
+            }
+            .padding(.horizontal)
+            .background(NativeTheme.background)
+            .navigationTitle("我的收藏")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Text("\(store.total) 项").font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+            .task { await store.loadProfiles() }
+            .task { if !store.hasLoadedQuery { await store.load(refresh: true) } }
+            .refreshable { await store.load(refresh: true) }
+            .fullScreenCover(item: $selected, onDismiss: {
+                if store.needsLoad { Task { await store.reloadLoadedPages() } }
+            }) { item in
+                NativeTimelineMediaPager(store: store, initial: item)
+            }
+        }
+    }
+}
+
 private struct NativeTimelineMediaPager: View {
     @ObservedObject var store: NativeTimelineStore
-    let onArchiveMoved: (NativeTimelineItem) -> Void
+    let onArchiveMoved: ((NativeTimelineItem) -> Void)?
     @NativeDismiss private var dismiss
     @State private var pages: [NativeTimelineItem]
     @State private var selection: String
@@ -1242,7 +1321,7 @@ private struct NativeTimelineMediaPager: View {
     @State private var paging = false
     @State private var pendingStep: Int?
 
-    init(store: NativeTimelineStore, initial: NativeTimelineItem, onArchiveMoved: @escaping (NativeTimelineItem) -> Void) {
+    init(store: NativeTimelineStore, initial: NativeTimelineItem, onArchiveMoved: ((NativeTimelineItem) -> Void)? = nil) {
         self.store = store
         self.onArchiveMoved = onArchiveMoved
         let media = store.mediaPages(store.items)
@@ -1420,6 +1499,13 @@ struct NativeMediaDetail: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var detail: NativeTimelineItem?
     @State private var lastVisitedMediaID: Int?
+    @State private var savingFavorite = false
+    @State private var favoriteOverride: (id: Int, value: Bool)?
+    @State private var favoriteError = ""
+    private var isFavorite: Bool {
+        if let favoriteOverride, favoriteOverride.id == initial.id { return favoriteOverride.value }
+        return item.is_favorite == true
+    }
     @State private var playback: Playback?
     @State private var playbackMessage = ""
     @State private var message = ""
@@ -1488,6 +1574,7 @@ struct NativeMediaDetail: View {
                         }
                     } else {
                         HStack {
+                            favoriteButton
                             Button { stop(); showingInfo = true } label: {
                                 Image(systemName: item.editable(by: session.account) ? "square.and.pencil" : "info.circle")
                             }.accessibilityLabel(item.editable(by: session.account) ? "编辑影像" : "影像信息")
@@ -1517,6 +1604,8 @@ struct NativeMediaDetail: View {
             .nativeInteractiveDismissDisabled(restoring || viewingDetails || zoom > 1)
             .task(id: initial.id) {
                 if lastVisitedMediaID != initial.id {
+                    favoriteOverride = nil
+                    favoriteError = ""
                     lastVisitedMediaID = initial.id
                     Task { try? await session.recordMediaVisit(initial.id) }
                 }
@@ -1537,6 +1626,10 @@ struct NativeMediaDetail: View {
                     startAutomaticPlaybackIfNeeded()
                 } catch { if !Task.isCancelled { detailError = friendly(error) } }
             }
+            .alert("收藏操作失败", isPresented: Binding(get: { !favoriteError.isEmpty }, set: { if !$0 { favoriteError = "" } })) {
+                Button("重试") { saveFavorite(!isFavorite) }
+                Button("取消", role: .cancel) {}
+            } message: { Text(favoriteError) }
             .alert("移到回收站？", isPresented: $confirmingDelete) {
                 Button("移到回收站", role: .destructive) { Task { await trash() } }
                 Button("取消", role: .cancel) {}
@@ -1616,6 +1709,35 @@ struct NativeMediaDetail: View {
             }
             .coordinateSpace(name: "mediaDetailsScroll")
             .scrollDisabled(zoom > 1 || savingToPhotos || deleting || restoring)
+        }
+    }
+
+    private var favoriteButton: some View {
+        Button { saveFavorite(!isFavorite) } label: {
+            if savingFavorite {
+                ProgressView()
+            } else {
+                Image(systemName: isFavorite ? "heart.fill" : "heart")
+                    .foregroundStyle(isFavorite ? Color.red : NativeTheme.accent)
+            }
+        }
+        .disabled(savingFavorite || item.is_favorite == nil)
+        .accessibilityLabel(savingFavorite ? "正在保存收藏" : isFavorite ? "取消收藏" : "收藏")
+        .accessibilityIdentifier("media-favorite")
+    }
+
+    private func saveFavorite(_ value: Bool) {
+        guard !inTrash, !savingFavorite, value != isFavorite else { return }
+        let id = initial.id
+        savingFavorite = true
+        Task {
+            defer { savingFavorite = false }
+            do {
+                try await session.setFavorite(id, to: value)
+                if lastVisitedMediaID == id { favoriteOverride = (id, value) }
+            } catch {
+                if lastVisitedMediaID == id { favoriteError = friendly(error) }
+            }
         }
     }
 
@@ -1702,7 +1824,10 @@ struct NativeMediaDetail: View {
                 imageScale = zoom
                 if zoom == 1 { offset = .zero; dragOrigin = .zero }
             }, including: active && !video ? .all : .subviews)
-            .gesture(TapGesture().onEnded { play() }, including: active && live ? .all : .subviews)
+            .gesture(TapGesture(count: 2).onEnded { saveFavorite(true) }
+                .exclusively(before: TapGesture().onEnded { if live { play() } }),
+                including: active && !video && !inTrash ? .all : .subviews)
+            .gesture(TapGesture().onEnded { play() }, including: active && live && inTrash ? .all : .subviews)
             .clipped()
             .overlay {
                 if active && video && showsPoster && !transcoding { videoPlayControl(preparing: preparing) }

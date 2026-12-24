@@ -469,6 +469,12 @@ class ShareVisit(Base):
     visit_count: Mapped[int] = mapped_column(ID, default=1, server_default="1")
 
 
+class MediaFavorite(Base):
+    __tablename__ = "media_favorite"
+    user_id: Mapped[int] = mapped_column(ForeignKey("sys_user.id", ondelete="CASCADE"), primary_key=True)
+    media_id: Mapped[int] = mapped_column(ForeignKey("media.id", ondelete="CASCADE"), primary_key=True)
+
+
 class MediaVisit(Base):
     # Reuse the original table so past public-share views stay in the total.
     __tablename__ = "media_share_visit"

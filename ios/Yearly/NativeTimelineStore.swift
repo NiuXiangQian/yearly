@@ -123,6 +123,7 @@ struct NativeTimelineItem: Decodable, Identifiable {
     var height: Int?
     var duration_ms: Int?
     var visit_count: Int?
+    var is_favorite: Bool?
     var device_make: String?
     var device_model: String?
     var metadata: NativeMediaMetadata?
@@ -152,7 +153,7 @@ struct NativeTimelineItem: Decodable, Identifiable {
     }
     var sharingLocked: Bool { privacyRestriction != nil }
     var mediaAccessibilityValue: String {
-        [videoDuration.map { "视频时长 \($0)" }, privacyRestriction?.label].compactMap { $0 }.joined(separator: "，")
+        [videoDuration.map { "视频时长 \($0)" }, privacyRestriction?.label, is_favorite == true ? "已收藏" : nil].compactMap { $0 }.joined(separator: "，")
     }
     var tags: [String]?
     var folder_id: Int?
@@ -406,11 +407,18 @@ enum NativeMediaRestriction: String, CaseIterable {
     private var loadedQuery = ""
     private var loadedCacheRevision = -1
     private var yearIndexRevision = -1
+    private var favoriteSubscription: AnyCancellable?
     private var mediaVisitSubscription: AnyCancellable?
     private var accountSubscription: AnyCancellable?
     let session: NativeSession
-    init(session: NativeSession) {
+    private let favoritesOnly: Bool
+    init(session: NativeSession, favoritesOnly: Bool = false) {
         self.session = session
+        self.favoritesOnly = favoritesOnly
+        favoriteSubscription = session.favoriteChanged.sink { [weak self] change in
+            guard let self, let index = items.firstIndex(where: { $0.kind == "media" && $0.id == change.id }) else { return }
+            items[index].is_favorite = change.value
+        }
         accountSubscription = session.$account.map { $0?.family_profile_id }.removeDuplicates().sink { [weak self] id in
             self?.familyProfileID = id
         }
@@ -550,6 +558,7 @@ enum NativeMediaRestriction: String, CaseIterable {
     private var timelineFilters: [URLQueryItem] {
         var params = dateBasisFilters + [URLQueryItem(name: "group_folders", value: "false"),
                                          URLQueryItem(name: "order", value: ascending ? "asc" : "desc")]
+        if favoritesOnly { params.append(URLQueryItem(name: "favorites_only", value: "true")) }
         if let anchorMediaID { params.append(URLQueryItem(name: "anchor_media_id", value: String(anchorMediaID))) }
         if let anchorDay { params.append(URLQueryItem(name: "anchor_day", value: anchorDay)) }
         if ["photo", "video", "live_photo"].contains(mediaType) { params.append(URLQueryItem(name: "media_type", value: mediaType)) }
@@ -640,7 +649,7 @@ enum NativeMediaRestriction: String, CaseIterable {
                 let followingCount = preservingWindow ? max(1, olderPages) : 1
                 let precedingCount = preservingWindow ? max(archiveExpanded ? 1 : 0, newerPages) : (anchorDay == nil ? 0 : 1)
                 let requestParams = params
-                let includeDates = !isFocused
+                let includeDates = !isFocused && !favoritesOnly
                 async let following = fetchPages(requestParams, count: followingCount, refresh: refresh, includeDates: includeDates)
                 async let preceding = fetchPages(requestParams, count: precedingCount, refresh: refresh, before: true)
                 let (after, before) = try await (following, preceding)

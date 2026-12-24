@@ -115,6 +115,7 @@ struct LoginCaptcha: Decodable {
     private(set) var cacheRevision = 0
     private var mediaVisitCacheRevision = 0
     let uploadsChanged = PassthroughSubject<Void, Never>()
+    let favoriteChanged = PassthroughSubject<(id: Int, value: Bool), Never>()
     let mediaVisited = PassthroughSubject<(id: Int, count: Int), Never>()
     let localCache: NativeLocalCache
     var cacheScope: String? { account.map { "\(site.url.absoluteString)|\($0.id)" } }
@@ -295,6 +296,13 @@ struct LoginCaptcha: Decodable {
     func uploadCompleted() {
         invalidateCachedLists()
         uploadsChanged.send()
+    }
+    func setFavorite(_ id: Int, to value: Bool) async throws {
+        let current = generation
+        _ = try await send("/media/\(id)/favorite", method: value ? "PUT" : "DELETE")
+        guard generation == current else { throw CancellationError() }
+        invalidateCachedLists()
+        favoriteChanged.send((id, value))
     }
     func recordMediaVisit(_ id: Int) async throws {
         let current = generation

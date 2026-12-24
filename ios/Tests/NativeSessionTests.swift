@@ -132,6 +132,10 @@ private final class SessionHTTP: URLProtocol {
             }
             body = String(decoding: try! JSONSerialization.data(withJSONObject: response), as: UTF8.self)
         case "/yearly/api/timeline":
+            if request.url?.query?.contains("favorites_only=true") == true {
+                body = #"{"items":[{"id":7,"kind":"media","is_favorite":true,"media_type":"photo"}],"total":1}"#
+                break
+            }
             if Self.timelineFails { status = 503; body = "{}"; break }
             let params = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
             let more = params.contains { $0.name == "cursor" }
@@ -844,6 +848,26 @@ private final class SessionHTTP: URLProtocol {
         try await session.login(username: "synthetic", password: "synthetic-password", captcha: captcha, position: 580)
         precondition(!session.canEdit)
         try await session.recordMediaVisit(7)
+        let favorites = NativeTimelineStore(session: session, favoritesOnly: true)
+        await favorites.load(refresh: true)
+        precondition(favorites.total == 1 && favorites.items.first?.is_favorite == true)
+        let normal = NativeTimelineStore(session: session)
+        normal.items = [NativeTimelineItem(id: 7, kind: "event"), NativeTimelineItem(id: 7, kind: "media", is_favorite: true)]
+        SessionHTTP.writeFailure = #"{"detail":"影像不可用"}"#
+        do {
+            try await session.setFavorite(7, to: false)
+            fatalError("failed removal changed favorites")
+        } catch let error as NativeAPIError { precondition(error.status == 422) }
+        precondition(favorites.items[0].is_favorite == true && !favorites.needsLoad)
+        SessionHTTP.writeFailure = nil
+        try await session.setFavorite(7, to: false)
+        let removal = SessionHTTP.requests.last!
+        precondition(removal.httpMethod == "DELETE" && removal.url?.path == "/yearly/api/media/7/favorite")
+        precondition(removal.value(forHTTPHeaderField: "X-CSRF-Token") == "test-csrf")
+        precondition(normal.items[0].is_favorite == nil && normal.items[1].is_favorite == false)
+        precondition(favorites.needsLoad)
+        try await session.setFavorite(7, to: true)
+        precondition(SessionHTTP.requests.last?.httpMethod == "PUT" && normal.items[1].is_favorite == true)
         var stages = [String](), streamed = [Int]()
         let (searchCompletion, searchItems) = try await session.searchMemories(["query": "海边玩沙"],
             onStage: { stages.append($0) }, onResult: { (item: NativeTimelineItem) in streamed.append(item.id) })
