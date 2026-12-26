@@ -91,4 +91,127 @@ final class InboxUITests: XCTestCase {
         wait(for: [changed], timeout: 5)
     }
 }
+
+final class SharePreviewUITests: XCTestCase {
+    private let app = XCUIApplication()
+
+    private func open(_ flags: [String] = []) {
+        continueAfterFailure = false
+        app.launchArguments = ["--share-review", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"] + flags
+        app.launch()
+        tap("预览访客能看到的内容")
+        XCTAssertTrue(app.buttons["share-preview-item-1"].waitForExistence(timeout: 8))
+    }
+
+    private func tap(_ name: String, file: StaticString = #filePath, line: UInt = #line) {
+        let button = app.buttons[name]
+        XCTAssertTrue(button.waitForExistence(timeout: 8), name, file: file, line: line)
+        XCTAssertTrue(button.isEnabled, name, file: file, line: line)
+        button.tap()
+    }
+
+    func testPreviewGridAndReturn() {
+        open()
+        let first = app.buttons["share-preview-item-1"]
+        let fourth = app.buttons["share-preview-item-4"]
+        let fifth = app.buttons["share-preview-item-5"]
+        let last = app.buttons["share-preview-item-20"]
+        XCTAssertEqual(first.frame.minY, fourth.frame.minY, accuracy: 1)
+        XCTAssertGreaterThan(fifth.frame.minY, first.frame.maxY)
+        XCTAssertTrue(last.isHittable)
+        XCTAssertLessThanOrEqual(last.frame.maxY, app.buttons["share-preview-pages"].frame.minY + 1)
+        XCTAssertFalse(app.buttons["第一页"].isEnabled)
+        tap("share-preview-item-8")
+        XCTAssertTrue(app.staticTexts["今天第一次在沙滩上捡到了贝壳。"].waitForExistence(timeout: 5))
+        tap("share-preview-close")
+        tap("最后一页")
+        XCTAssertTrue(app.buttons["share-preview-item-123"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["下一页"].isEnabled)
+        XCTAssertFalse(app.buttons["share-preview-item-124"].exists)
+        tap("第一页")
+        tap("下一页")
+        tap("share-preview-item-40")
+        XCTAssertTrue(app.staticTexts["海边的第 40 张"].waitForExistence(timeout: 5))
+        tap("下一项")
+        XCTAssertTrue(app.staticTexts["海边的第 41 张"].waitForExistence(timeout: 5))
+        app.swipeRight()
+        XCTAssertTrue(app.staticTexts["40 / 123"].waitForExistence(timeout: 5))
+        app.swipeLeft()
+        XCTAssertTrue(app.staticTexts["41 / 123"].waitForExistence(timeout: 5))
+        tap("share-preview-close")
+        XCTAssertTrue(app.buttons["share-preview-item-41"].waitForExistence(timeout: 5))
+        tap("share-preview-pages")
+        tap("第 81–100 项")
+        XCTAssertTrue(app.buttons["share-preview-item-81"].waitForExistence(timeout: 5))
+    }
+
+    func testChangedScopeRequiresReview() {
+        open(["--changed-scope"])
+        tap("最后一页")
+        XCTAssertTrue(app.staticTexts["内容已有变化，请重新预览。"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["确认范围，生成卡片文案"].exists)
+        tap("重新预览")
+        XCTAssertTrue(app.buttons["share-preview-item-1"].waitForExistence(timeout: 5))
+    }
+
+    func testLargeTextKeepsPageControlsAvailable() {
+        open(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"])
+        let first = app.buttons["share-preview-item-1"]
+        let fourth = app.buttons["share-preview-item-4"]
+        XCTAssertGreaterThan(fourth.frame.minY, first.frame.maxY)
+        XCTAssertTrue(app.buttons["share-preview-pages"].isHittable)
+        XCTAssertTrue(app.buttons["确认范围，生成卡片文案"].isHittable)
+        app.swipeUp()
+        XCTAssertFalse(app.buttons["share-preview-close"].exists)
+        tap("最后一页")
+        XCTAssertTrue(app.buttons["share-preview-item-123"].waitForExistence(timeout: 5))
+    }
+
+    func testSwipeAndRetryPreserveTheCurrentPage() {
+        open(["--fail-page"])
+        app.buttons["share-preview-item-12"].swipeLeft()
+        XCTAssertTrue(app.buttons["share-preview-item-21"].waitForExistence(timeout: 5))
+        // The screen edge is reserved for iOS back navigation.
+        app.buttons["share-preview-item-30"].swipeRight()
+        XCTAssertTrue(app.buttons["share-preview-item-1"].waitForExistence(timeout: 5))
+        tap("下一页")
+        tap("下一页")
+        XCTAssertTrue(app.buttons["重试加载"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["share-preview-item-21"].exists)
+        XCTAssertFalse(app.buttons["确认范围，生成卡片文案"].exists)
+        tap("重试加载")
+        XCTAssertTrue(app.buttons["share-preview-item-41"].waitForExistence(timeout: 5))
+    }
+
+    func testLargeShareRangeMenu() {
+        open(["--large-share"])
+        tap("share-preview-pages")
+        tap("第 201–400 项")
+        tap("第 301–320 项")
+        XCTAssertTrue(app.buttons["share-preview-item-301"].waitForExistence(timeout: 5))
+        tap("最后一页")
+        XCTAssertTrue(app.buttons["share-preview-item-405"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["下一页"].isEnabled)
+    }
+
+    func testCopyOfSmallSelectionHasNoPager() {
+        continueAfterFailure = false
+        app.launchArguments = ["--share-review", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        tap("分享记录")
+        let previous = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "周末看海")).firstMatch
+        XCTAssertTrue(previous.waitForExistence(timeout: 5))
+        previous.tap()
+        tap("按原范围创建新链接")
+        tap("继续预览")
+        XCTAssertTrue(app.buttons["share-preview-item-3"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["share-preview-item-4"].exists)
+        XCTAssertFalse(app.buttons["share-preview-pages"].exists)
+        tap("share-preview-item-1")
+        XCTAssertTrue(app.staticTexts["海边的第 1 张"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["上一项"].isEnabled)
+        tap("share-preview-close")
+        XCTAssertTrue(app.buttons["确认范围，生成卡片文案"].waitForExistence(timeout: 5))
+    }
+}
 #endif

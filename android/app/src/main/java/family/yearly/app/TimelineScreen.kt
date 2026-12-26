@@ -59,9 +59,11 @@ fun PreviewImage(
     showBadge: Boolean = true,
     contentScale: ContentScale = ContentScale.Crop,
     backdrop: Color = MaterialTheme.colorScheme.surfaceVariant,
+    fileId: Int? = memory.primary?.id,
+    showRetry: Boolean = true,
 ) {
     var retry by remember(memory.key) { mutableIntStateOf(0) }
-    val resource by rememberPreviewResource(api, memory.id, memory.primary?.id, purpose, retry)
+    val resource by rememberPreviewResource(api, memory.id, fileId, purpose, retry)
     var imageFailed by remember(memory.key, retry) { mutableStateOf(false) }
     Box(
         modifier.background(backdrop),
@@ -70,7 +72,7 @@ fun PreviewImage(
         val url = resource?.url
         if (url != null && !imageFailed) {
             AsyncImage(
-                rememberPreviewImageRequest(api, memory.id, memory.primary?.id, url, purpose),
+                rememberPreviewImageRequest(api, memory.id, fileId, url, purpose),
                 memory.label,
                 Modifier.fillMaxSize(),
                 contentScale = contentScale,
@@ -83,11 +85,11 @@ fun PreviewImage(
                     null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (resource != null)
+                if (resource != null && showRetry)
                     TextButton({ retry++ }) {
                         Text("重试预览", style = MaterialTheme.typography.labelSmall)
                     }
-                else CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                else if (resource == null) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
             }
         }
         if (showBadge && (memory.type == "video" || memory.type == "live_photo")) {

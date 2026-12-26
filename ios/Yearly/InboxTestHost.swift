@@ -21,7 +21,11 @@ struct InboxTestHost: View {
 
     var body: some View {
         Group {
-            if ready {
+            if ready && InboxHTTP.review {
+                Color.clear.sheet(isPresented: .constant(true)) {
+                    NativeSharingView(session: session, batch: .init(name: "海边假期", shareableCount: InboxHTTP.total - 1))
+                }
+            } else if ready {
                 NativeAppShell(session: session, queue: queue, appearance: .constant(.system), editSite: {})
             } else {
                 ProgressView()
@@ -57,9 +61,12 @@ private struct InboxCredentials: SessionCredentialStore {
 /// Per-launch mailbox. The response depends on the IDs actually acknowledged by the app.
 private final class InboxHTTP: URLProtocol {
     static let background = CommandLine.arguments.contains("--background-inbox")
+    static let review = CommandLine.arguments.contains("--share-review")
+    static let total = CommandLine.arguments.contains("--large-share") ? 405 : 123
     private static let lock = NSLock()
     private static let start = Date()
     nonisolated(unsafe) private static var arrived = false
+    nonisolated(unsafe) private static var failNext = CommandLine.arguments.contains("--fail-page")
     nonisolated(unsafe) private static var unread = Set([101, 102, 103])
 
     static func arrive() { lock.withLock { arrived = true } }
@@ -70,6 +77,11 @@ private final class InboxHTTP: URLProtocol {
 
     override func startLoading() {
         let url = request.url!
+        if url.path == "/yearly/api/shares/preview", url.query == "offset=40",
+           Self.lock.withLock({ let fail = Self.failNext; Self.failNext = false; return fail }) {
+            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+            return
+        }
         let payload = Self.lock.withLock { responseBody(url) }
         let data = try! JSONSerialization.data(withJSONObject: payload)
         let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
@@ -83,7 +95,35 @@ private final class InboxHTTP: URLProtocol {
         let visible = Self.background ? Self.arrived : Date().timeIntervalSince(Self.start) > 4
         switch url.path {
         case "/yearly/api/auth/me":
-            return ["id": 1, "username": "viewer", "role": "viewer", "csrf_token": "test"] as [String: Any]
+            return ["id": 1, "username": "viewer", "role": Self.review ? "admin" : "viewer", "csrf_token": "test"] as [String: Any]
+        case "/yearly/api/shares" where Self.review:
+            return [["id": 61, "title": "周末看海", "start_date": "2026-04-03", "end_date": "2026-04-04",
+                     "expires_at": "2026-04-04T12:00:00Z", "expired": true, "revoked": false,
+                     "scope": "selection", "selected_count": 3, "can_copy": true, "profile_ids": [Int](),
+                     "card_description": "海边的相册"] as [String: Any]]
+        case "/yearly/api/shares/preview", "/yearly/api/shares/61/copy/preview":
+            guard Self.review else { return [:] as [String: Any] }
+            let copying = url.path.contains("/copy/")
+            let total = copying ? 3 : Self.total
+            let diaries = copying ? 0 : 1
+            let offset = Int(URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first { $0.name == "offset" }?.value ?? "") ?? 0
+            let end = min(offset + 40, total)
+            let changed = offset > 0 && CommandLine.arguments.contains("--changed-scope")
+            var result: [String: Any] = ["media_count": total - diaries, "event_count": diaries, "dynamic": !copying,
+                                         "revision": changed ? "updated" : "initial"]
+            if end < total { result["next_offset"] = end }
+            result["items"] = (min(offset, end)..<end).map { index -> [String: Any] in
+                if index == 7 {
+                    return ["kind": "event", "id": 1, "day": "2026-04-03", "title": "看海日记",
+                            "content": "今天第一次在沙滩上捡到了贝壳。"]
+                }
+                return ["kind": "media", "id": index + 1, "thumbnail_file_id": index + 1,
+                        "day": "2026-04-03", "title": "海边的第 \(index + 1) 张",
+                        "child_ages": [["name": "小禾", "age": "2 岁"]],
+                        "media_type": index == 1 ? "video" : index == 4 ? "live_photo" : "photo"]
+            }
+            return result
         case "/yearly/api/children", "/yearly/api/uploaders":
             return []
         case "/yearly/api/timeline":

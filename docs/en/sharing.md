@@ -4,6 +4,8 @@
 
 Preview guest-visible media, journals, dates, ages and counts before creating or copying a link. Previewing creates no public URL and records no visit. Changes to the reviewed selection can require a new preview. Dynamic scopes include newly eligible items until the link expires. [API](family-updates.md)
 
+On mobile, the guest preview shows up to 20 items per page in four columns by default. Swipe sideways or use the arrows to change pages. The outer buttons go to the first and last pages. Tap the range in the middle to jump to a page. For more than 200 items, choose a group first. Open any photo or journal to browse across pages. Closing the viewer returns to the last item you viewed and highlights it.
+
 - **Individual items** have separate family visibility and link-sharing controls. Turning off link sharing preserves signed-in access for authorized family members.
 - **Folders, timeline days and journals** hidden from family members are excluded from links. Per-item and batch restrictions still apply after a scope is made visible.
 - Administrators can set a **named batch** to **Administrators only** in the iOS batch settings. This hides the whole batch from family members and existing share links, including media added later. Making the batch visible again restores access subject to each item's, folder's, and day's settings.

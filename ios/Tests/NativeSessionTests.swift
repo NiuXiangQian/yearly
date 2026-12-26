@@ -196,6 +196,40 @@ private final class SessionHTTP: URLProtocol {
     override func stopLoading() { }
 }
 @main struct NativeSessionTests {
+    private static func verifyGuestPreviewPages() throws {
+        func batch(_ start: Int, total: Int = 123, revision: String = "first") -> NativeGuestPage {
+            let end = min(total, start + 40)
+            let items = (start..<end).map { index in
+                NativeGuestPage.Entry(id: index + 1, kind: "media", title: "", day: nil,
+                    content: nil, media_type: "photo", thumbnail_file_id: index + 1, child_ages: nil)
+            }
+            return NativeGuestPage(media_count: total, event_count: 0, dynamic: true, revision: revision,
+                                   next_offset: end < total ? end : nil, items: items)
+        }
+        for total in [1, 19, 20, 21, 39, 40, 41, 123, 200, 2688] {
+            var review = try NativeGuestPages(batch(0, total: total))
+            var visited: [Int] = []
+            for page in 0..<review.pageCount {
+                let position = page * 20
+                if !review.selectIfLoaded(position) {
+                    let next = batch(review.offset(for: position), total: total)
+                    review = try NativeGuestPages(next, at: position, replacing: review)
+                }
+                precondition(review.page == page && review.range.count <= 20)
+                visited += review.range.compactMap { review.slot($0)?.entry?.id }
+            }
+            precondition(visited == Array(1...total))
+        }
+        let start = try NativeGuestPages(batch(0))
+        precondition(start.offset(for: 122) == 120 && start.offset(for: 79) == 40)
+        let last = try NativeGuestPages(batch(120), at: 122, replacing: start)
+        precondition(last.range == 120..<123 && last.slot(123) == nil && last.slot(119)?.entry == nil)
+        let back = try NativeGuestPages(batch(80), at: 119, replacing: last)
+        precondition(back.slot(119)?.entry?.id == 120 && back.range == 100..<120)
+        precondition((try? NativeGuestPages(batch(40, revision: "changed"), at: 40, replacing: start)) == nil)
+        precondition((try? NativeGuestPages(batch(0, total: 0))) == nil)
+    }
+
     @MainActor private static func verifyAlbumNavigation(_ session: NativeSession) throws {
         let source = NativeTimelineStore(session: session)
         source.setYear(2024)
@@ -235,6 +269,7 @@ private final class SessionHTTP: URLProtocol {
     }
 
     @MainActor static func main() async throws {
+        try verifyGuestPreviewPages()
         for value in ["", "a", "has space", "invalid!", String(repeating: "a", count: 81)] {
             precondition(NativeAccountValidation.username(value) != nil)
         }

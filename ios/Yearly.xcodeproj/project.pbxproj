@@ -64,6 +64,7 @@
 		B00000000000000000000008 /* NativeTimelineStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000008 /* NativeTimelineStore.swift */; };
 		B00000000000000000000009 /* NativeSharingStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000009 /* NativeSharingStore.swift */; };
 		B00000000000000000000010 /* NativeSharingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000010 /* NativeSharingView.swift */; };
+		713100000000000000000002 /* NativeGuestPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 713100000000000000000001 /* NativeGuestPreview.swift */; };
 		B00000000000000000000011 /* UploadPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000011 /* UploadPreferences.swift */; };
 		B00000000000000000000012 /* NativePhotoExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000012 /* NativePhotoExport.swift */; };
 		B0000000000000000000003C /* NativePreviewEncoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000003C /* NativePreviewEncoder.swift */; };
@@ -169,6 +170,7 @@
 		A00000000000000000000008 /* NativeTimelineStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeTimelineStore.swift; sourceTree = "<group>"; };
 		A00000000000000000000009 /* NativeSharingStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeSharingStore.swift; sourceTree = "<group>"; };
 		A00000000000000000000010 /* NativeSharingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeSharingView.swift; sourceTree = "<group>"; };
+		713100000000000000000001 /* NativeGuestPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeGuestPreview.swift; sourceTree = "<group>"; };
 		A00000000000000000000011 /* UploadPreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UploadPreferences.swift; sourceTree = "<group>"; };
 		A00000000000000000000012 /* NativePhotoExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativePhotoExport.swift; sourceTree = "<group>"; };
 		A0000000000000000000003C /* NativePreviewEncoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativePreviewEncoder.swift; sourceTree = "<group>"; };
@@ -284,6 +286,7 @@
 				A00000000000000000000015 /* NativeTimelineEditing.swift */,
 				A00000000000000000000011 /* UploadPreferences.swift */,
 				A00000000000000000000010 /* NativeSharingView.swift */,
+				713100000000000000000001 /* NativeGuestPreview.swift */,
 				A00000000000000000000009 /* NativeSharingStore.swift */,
 				A00000000000000000000008 /* NativeTimelineStore.swift */,
 				F00000000000000000000011 /* YearlyApp.swift */,
@@ -477,6 +480,7 @@
 				B0000000000000000000003C /* NativePreviewEncoder.swift in Sources */,
 				B00000000000000000000011 /* UploadPreferences.swift in Sources */,
 				B00000000000000000000010 /* NativeSharingView.swift in Sources */,
+				713100000000000000000002 /* NativeGuestPreview.swift in Sources */,
 				B00000000000000000000009 /* NativeSharingStore.swift in Sources */,
 				B00000000000000000000008 /* NativeTimelineStore.swift in Sources */,
 				B00000000000000000000007 /* NativeTimeline.swift in Sources */,

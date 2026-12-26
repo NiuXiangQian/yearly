@@ -86,6 +86,87 @@ struct NativeShareDraft: Hashable {
     }
 }
 
+/// The preview API supplies two screens at a time. Only keep the current response,
+/// even for a date range covering the entire library.
+struct NativeGuestPage: Decodable {
+    struct Entry: Decodable {
+        struct ChildAge: Decodable { let name, age: String }
+        let id: Int
+        let kind, title: String
+        let day, content, media_type: String?
+        let thumbnail_file_id: Int?
+        let child_ages: [ChildAge]?
+
+        var typeName: String {
+            if kind == "event" { return "日记" }
+            switch media_type {
+            case "video": return "视频"
+            case "live_photo": return "实况照片"
+            default: return "照片"
+            }
+        }
+    }
+    let media_count, event_count: Int
+    let dynamic: Bool
+    let revision: String
+    let next_offset: Int?
+    let items: [Entry]
+    var total: Int { media_count + event_count }
+}
+
+struct NativeGuestPages {
+    static let pageSize = 20
+    struct Slot: Identifiable {
+        let id: Int
+        let entry: NativeGuestPage.Entry?
+    }
+
+    private(set) var response: NativeGuestPage
+    private(set) var index: Int
+    private let start: Int
+    private let batchSize: Int
+    var total: Int { response.total }
+    var page: Int { index / Self.pageSize }
+    var pageCount: Int { (total + Self.pageSize - 1) / Self.pageSize }
+    var range: Range<Int> { range(for: page) }
+    func range(for page: Int) -> Range<Int> {
+        let first = page * Self.pageSize
+        return first..<min(first + Self.pageSize, total)
+    }
+    func offset(for target: Int) -> Int { target / batchSize * batchSize }
+    func slot(_ index: Int) -> Slot? {
+        guard (0..<total).contains(index) else { return nil }
+        return Slot(id: index, entry: response.items.indices.contains(index - start) ? response.items[index - start] : nil)
+    }
+    mutating func selectIfLoaded(_ target: Int) -> Bool {
+        guard slot(target)?.entry != nil else { return false }
+        index = target
+        return true
+    }
+
+    init(_ response: NativeGuestPage, at target: Int = 0, replacing previous: Self? = nil) throws {
+        if let previous, previous.response.revision != response.revision || previous.total != response.total {
+            throw UploadFailure(message: "内容已有变化，请重新预览。")
+        }
+        guard response.total > 0 else {
+            throw UploadFailure(message: "没有允许展示的内容，请返回调整分享范围。")
+        }
+        let size = previous?.batchSize ?? response.next_offset ?? response.total
+        let offset = previous?.offset(for: target) ?? 0
+        let end = offset + response.items.count
+        guard !response.revision.isEmpty, size > 0, (offset..<end).contains(target),
+              end == min(offset + size, response.total),
+              response.next_offset == (end < response.total ? end : nil),
+              end == response.total || size.isMultiple(of: Self.pageSize) else {
+            throw UploadFailure(message: "分享预览不完整，请重新预览。")
+        }
+        self.response = response
+        self.start = offset
+        self.batchSize = size
+        self.index = target
+    }
+}
+
 struct NativeShareCardRound: Decodable {
     struct Option: Decodable {
         let title: String

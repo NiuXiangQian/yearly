@@ -471,7 +471,7 @@ struct NativeSharingView: View {
     }
 }
 
-private struct NativeShareCardCopyField: View {
+struct NativeShareCardCopyField: View {
     static let disclosure = "将分享内容的标题、已有画面描述和关联人物的称呼发送给 OpenAI。"
     @Binding var enabled: Bool
 
@@ -924,98 +924,4 @@ private struct NativeShareActivityView: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
-}
-
-private struct NativeGuestPreview: View {
-    private struct Entry: Decodable {
-        struct ChildAge: Decodable { let name, age: String }
-        let id: Int
-        let kind, title: String
-        let day, content, media_type: String?
-        let thumbnail_file_id: Int?
-        let child_ages: [ChildAge]?
-        var key: String { "\(kind)-\(id)" }
-    }
-    private struct Preview: Decodable {
-        let media_count, event_count: Int
-        let dynamic: Bool
-        let revision: String
-        let next_offset: Int?
-        let items: [Entry]
-    }
-    let session: NativeSession
-    let endpoint: String
-    let bodyData: () throws -> [String: Any]
-    let hours: Int
-    let useAI: Bool
-    let proceed: (String) async -> String
-    @State private var page: Preview?
-    @State private var rows: [Entry] = []
-    @State private var busy = false
-    @State private var error = ""
-
-    var body: some View {
-        List {
-            if let page {
-                Section {
-                    Text("\(page.media_count) 项影像 · \(page.event_count) 篇日记").font(.headline)
-                    Text(page.dynamic ? "范围随内容变化。有效期内新加入且符合条件的内容也会展示。" : "仅限所选影像。撤销分享权限后，相关影像将不再展示。")
-                    Text("链接有效期 \(hours) 小时，持链接者无需登录。此时尚未生成链接。")
-                    if useAI { Text(NativeShareCardCopyField.disclosure) }
-                }.font(.subheadline)
-                ForEach(rows, id: \.key) { row in
-                    VStack(alignment: .leading, spacing: 6) {
-                        if let file = row.thumbnail_file_id {
-                            NativeMediaImage(session: session, mediaID: row.id, fileID: file)
-                                .frame(maxWidth: .infinity).frame(height: 210).clipped()
-                        }
-                        if let day = row.day { Text(day).font(.caption).foregroundStyle(.secondary) }
-                        if !row.title.isEmpty { Text(row.title).font(.headline) }
-                        if let body = row.content { Text(body) }
-                        if let ages = row.child_ages {
-                            Text(ages.map { $0.name + " · " + $0.age }.joined(separator: "\n")).font(.caption)
-                        }
-                    }.padding(.vertical, 4)
-                }
-                if page.next_offset != nil { Button("查看更多") { Task { await load(more: true) } }.disabled(busy) }
-            }
-            if busy { ProgressView() }
-        }
-        .navigationTitle("访客预览").navigationBarTitleDisplayMode(.inline)
-        .safeAreaInset(edge: .bottom) {
-            VStack {
-                if !error.isEmpty {
-                    Text(error).font(.footnote).foregroundStyle(.red)
-                    Button("重新预览") { Task { await load() } }
-                } else if let page {
-                    Button(useAI ? "确认范围，生成卡片文案" : "确认范围，创建链接") {
-                        Task {
-                            busy = true
-                            error = await proceed(page.revision)
-                            busy = false
-                        }
-                    }.buttonStyle(NativeActionStyle(kind: .primary)).disabled(busy || rows.isEmpty)
-                }
-            }.padding().frame(maxWidth: .infinity).background(.bar)
-        }
-        .task { if page == nil { await load() } }
-    }
-
-    private func load(more: Bool = false) async {
-        guard !busy else { return }
-        busy = true; error = ""
-        defer { busy = false }
-        if !more { rows = []; page = nil }
-        do {
-            let path = endpoint + "?offset=\(page?.next_offset ?? 0)"
-            let result: Preview = try await session.post(path, json: bodyData(), invalidatesLists: false)
-            if let page, page.revision != result.revision {
-                error = "内容已有变化，请重新预览。"
-                return
-            }
-            page = result
-            rows += result.items
-            if rows.isEmpty { error = "没有允许展示的内容，请返回调整分享范围。" }
-        } catch { if !Task.isCancelled { self.error = friendly(error) } }
-    }
 }

@@ -55,8 +55,8 @@ Apple 官方依据：[Personal Team 与 7 天有效期](https://developer.apple.
 # 完整 Xcode：iPhone 15 模拟器 Debug / Release 编译，不签名
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ./scripts/ios.sh build
 
-# 复用同一台 iPhone 15 模拟器及独立测试 App，检查通知跳转与逐张已读
-# 使用虚构相册，在测试 App 内授权系统通知，模拟后台刷新并点按系统横幅
+# 复用同一台 iPhone 15 模拟器及独立测试 App，检查通知跳转、逐张已读和访客预览
+# 使用虚构相册，模拟后台刷新并点按系统横幅，验证分享翻页、返回定位、范围变化和断网重试
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ./scripts/ios.sh test-inbox
 
 # 配好共用服务器签名后，拉取最新代码并构建
