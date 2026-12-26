@@ -146,7 +146,7 @@ internal fun TimelineRail(
     days: List<String>,
     current: String,
     right: Boolean,
-    select: (String) -> Unit,
+    select: (String, Boolean) -> Unit,
 ) {
     val scale = remember(days) { TimelineScale(days) }
     var dragRatio by remember(days) { mutableStateOf<Float?>(null) }
@@ -179,7 +179,7 @@ internal fun TimelineRail(
                             0f..days.lastIndex.toFloat(), days.size - 2)
                         setProgress {
                             state.release()
-                            currentSelect(days[it.roundToInt().coerceIn(days.indices)])
+                            currentSelect(days[it.roundToInt().coerceIn(days.indices)], false)
                             true
                         }
                     }
@@ -192,11 +192,14 @@ internal fun TimelineRail(
                             val down = awaitFirstDown()
                             down.consume()
                             val labelSide = if (right) down.position.x < size.width - 12.dp.toPx() else down.position.x > 12.dp.toPx()
+                            var yearStart = false
                             fun position(point: Offset): Float {
+                                yearStart = false
                                 val y = point.y - padding
                                 if (labelSide && abs(point.y - down.position.y) < slop) {
                                     val label = labels.minByOrNull { abs(length * it.position - y) }
                                     if (label != null && abs(length * label.position - y) <= labelRadius) {
+                                        yearStart = label.prefix.length == 4
                                         return scale.ratio(label.day).toFloat()
                                     }
                                 }
@@ -212,7 +215,7 @@ internal fun TimelineRail(
                                     val target = position(change.position)
                                     change.consume()
                                     if (!change.pressed) {
-                                        currentSelect(scale.nearest(target.toDouble()))
+                                        currentSelect(scale.nearest(target.toDouble()), yearStart)
                                         break
                                     }
                                     dragRatio = target

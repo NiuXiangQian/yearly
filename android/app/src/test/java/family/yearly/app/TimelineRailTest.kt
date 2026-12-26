@@ -23,6 +23,15 @@ class TimelineRailTest {
         assertFalse(loaded.isDateJumpFrom(target))
     }
 
+    @Test fun sparseYearKeepsItsOwnLabelAndEveryDateRemainsReachable() {
+        val days = listOf("2025-12-31") + (1..30).map { "2026-10-" + it.toString().padStart(2, '0') }
+        for (ordered in listOf(days, days.reversed())) {
+            val scale = TimelineScale(ordered)
+            assertEquals(listOf("2025-12-31", "2026-10-01"), scale.labels(292f).map { it.day }.sorted())
+            for (day in ordered) assertEquals(day, scale.nearest(scale.ratio(day)))
+        }
+    }
+
     @Test fun onlyValidDatesParticipateInScrubbing() {
         val dates = listOf("2025-10-14", "2026-02-30", "日期未知", "2025-10-14")
         val loaded = setOf("2026-12-24", "2024-02-29", "2025-10-14")
@@ -38,6 +47,29 @@ class TimelineRailTest {
         assertTrue(rail.visible)
         rail.toggle()
         assertFalse(rail.visible)
+    }
+
+    @Test fun yearLabelsMarkAndSelectTheEarliestDayInBothOrders() {
+        val dates = listOf("2026-12-24", "2026-03-08", "2025-10-14", "2025-01-01", "2024-02-29")
+        val firstDays = listOf("2024-02-29", "2025-01-01", "2026-03-08")
+        for (ordered in listOf(dates, dates.reversed())) {
+            val scale = TimelineScale(ordered)
+            val labels = scale.labels(292f)
+            assertEquals(firstDays, labels.map { it.day }.sorted())
+            labels.forEach {
+                assertEquals(scale.ratio(it.day), it.position.toDouble(), 0.000001)
+                assertEquals(it.day, scale.nearest(it.position.toDouble()))
+            }
+        }
+    }
+
+    @Test fun yearTargetChecksUnloadedDaysWithoutCrossingIntoAnotherYear() {
+        val days = listOf("2026-01-02", "2025-05-01", "2025-03-11", "2025-01-01")
+        for (ordered in listOf(days, days.reversed())) {
+            assertEquals("2025-03-11", TimelineScale.yearTarget(ordered, "2025-01-01") { it == "2025-01-01" })
+            assertEquals("2025-05-01", TimelineScale.yearTarget(ordered, "2025-03-11") { it == "2025-03-11" })
+            assertEquals("2025-05-01", TimelineScale.yearTarget(ordered, "2025-05-01") { true })
+        }
     }
 
     @Test fun labelsAdaptToTheVisibleRange() {

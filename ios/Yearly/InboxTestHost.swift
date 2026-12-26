@@ -222,14 +222,14 @@ private final class InboxHTTP: URLProtocol {
     private func timeline(_ url: URL) -> [String: Any] {
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         let dates = (2022...2026).reversed().flatMap { year in
-            ["12-24", "10-06", "08-18", "06-02", "04-14", "02-03"].map { "\(year)-\($0)" }
+            ["12-24", "10-06", "08-18", "06-02", "04-14", year == 2025 ? "01-01" : "02-03"].map { "\(year)-\($0)" }
         }
         let anchor = query.first { $0.name == "anchor_day" }?.value
         let index = dates.firstIndex(of: anchor ?? "") ?? 0
         let before = query.contains { $0.name == "before" }
         let window = before ? max(0, index - 2)..<index : index..<min(dates.count, index + 5)
         var items: [[String: Any]] = []
-        let removed = CommandLine.arguments.contains("--removed-day") && anchor != nil ? "2024-12-24" : nil
+        let removed = CommandLine.arguments.contains("--removed-day") && anchor != nil ? "2024-02-03" : nil
         for day in window where dates[day] != removed {
             for offset in 1...6 {
                 let id = day * 6 + offset
@@ -238,6 +238,10 @@ private final class InboxHTTP: URLProtocol {
                 var item: [String: Any] = ["id": id, "kind": "media", "title": "看海 \(id)", "owner_id": 1,
                     "media_type": "photo", "files": [file], "timeline_day": dates[day],
                     "uploaded_at": dates[day] + "T04:00:00"]
+                if CommandLine.arguments.contains("--diary-year-start"), dates[day] == "2024-02-03" {
+                    item["kind"] = "event"
+                    item["files"] = []
+                }
                 if CommandLine.arguments.contains("--rail-badges") {
                     item["media_type"] = id == 9 ? "live_photo" : "video"
                     if id != 9 { item["duration_ms"] = id == 3 ? 3_685_000 : 12_000 }

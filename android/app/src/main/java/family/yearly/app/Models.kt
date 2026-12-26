@@ -281,6 +281,14 @@ fun byteLabel(bytes: Long): String =
 /** Space the days with memories evenly, including when their calendar dates are far apart. */
 class TimelineScale(val days: List<String>) {
     companion object {
+        // Unloaded dates remain candidates until the regular anchor request checks them.
+        fun yearTarget(days: List<String>, day: String, diaryOnly: (String) -> Boolean): String {
+            if (!diaryOnly(day)) return day
+            val year = day.take(4)
+            return days.asSequence().filter { it > day && it.startsWith(year) }.sorted()
+                .firstOrNull { !diaryOnly(it) } ?: day
+        }
+
         fun orderedDays(dates: List<String>, loaded: Set<String>, ascending: Boolean): List<String> {
             val sorted = (dates.toSet() + loaded).filter {
                 it.length == 10 && runCatching { LocalDate.parse(it) }.isSuccess
@@ -292,9 +300,34 @@ class TimelineScale(val days: List<String>) {
     private val indices = days.withIndex().associate { (index, day) -> day to index }
     private val span = days.lastIndex.coerceAtLeast(1).toDouble()
 
-    fun ratio(day: String): Double = (indices[day] ?: 0) / span
+    private val positions = trackPositions()
 
-    fun nearest(ratio: Double): String = days[ceil(ratio.coerceIn(0.0, 1.0) * span - .5).toInt().coerceIn(days.indices)]
+    // Only redistribute crowded years. Keep each date reachable between year starts.
+    private fun trackPositions(): DoubleArray {
+        val result = DoubleArray(days.size) { it / span }
+        if (days.isEmpty() || days.first().take(4) == days.last().take(4)) return result
+        val ascending = days.first() < days.last()
+        val starts = days.indices.filterTo(mutableListOf()) { i ->
+            val earlier = if (ascending) i - 1 else i + 1
+            earlier !in days.indices || days[i].take(4) != days[earlier].take(4)
+        }
+        if (starts.zipWithNext().none { (a, b) -> (b - a) * 6 < span }) return result
+        if (starts.first() != 0) starts.add(0, 0)
+        if (starts.last() != days.lastIndex) starts.add(days.lastIndex)
+        starts.zipWithNext().forEachIndexed { section, (a, b) ->
+            for (i in a until b) result[i] = (section + (i - a).toDouble() / (b - a)) / starts.lastIndex
+        }
+        return result
+    }
+
+    fun ratio(day: String): Double = indices[day]?.let { positions[it] } ?: 0.0
+
+    fun nearest(ratio: Double): String {
+        val match = positions.binarySearch(ratio.coerceIn(0.0, 1.0))
+        if (match >= 0) return days[match]
+        val next = (-match - 1).coerceIn(days.indices)
+        return if (next > 0 && ratio - positions[next - 1] <= positions[next] - ratio) days[next - 1] else days[next]
+    }
 
     fun markers(heightDp: Float, spacing: Float = 44f): List<String> {
         if (days.size <= 2) return days
@@ -324,13 +357,16 @@ class TimelineScale(val days: List<String>) {
                 7 -> prefix.takeLast(2) + "月"
                 else -> prefix.takeLast(2) + "日"
             }
-            val position = ((start + end - 1) / (2 * span)).toFloat()
+            // On a compressed date rail the year starts at its earliest day, even in reverse order.
+            val anchor = if (length == 4 && days.first() > days.last()) end - 1 else start
+            val position = if (length == 4) positions[anchor].toFloat()
+                else ((start + end - 1) / (2 * span)).toFloat()
             start = end
             if (result.isNotEmpty() && (position - result.last().position) * heightDp < 40f) {
                 if (end != days.size || result.size == 1) continue
                 result.removeAt(result.lastIndex)
             }
-            result.add(Label(day, title, position, prefix))
+            result.add(Label(days[anchor], title, position, prefix))
         }
         return result
     }

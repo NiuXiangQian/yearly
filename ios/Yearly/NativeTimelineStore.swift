@@ -292,9 +292,39 @@ struct NativeTimelineScale {
         self.days = days.filter { day in
             (try? Date.ISO8601FormatStyle().parse(day + "T00:00:00Z")) != nil
         }
-        let span = max(1, self.days.count - 1)
-        positions = self.days.indices.map { Double($0) / Double(span) }
+        positions = Self.trackPositions(self.days)
         ratios = Dictionary(zip(self.days, positions), uniquingKeysWith: { first, _ in first })
+    }
+
+    // If a sparse year would lose its label, give each year a section
+    // and distribute its dates within it. Never insert empty calendar days.
+    private static func trackPositions(_ days: [String]) -> [Double] {
+        let span = max(1, days.count - 1)
+        var positions = days.indices.map { Double($0) / Double(span) }
+        guard let first = days.first, let last = days.last, first.prefix(4) != last.prefix(4) else { return positions }
+        let ascending = first < last
+        var starts = days.indices.filter { i in
+            let earlier = ascending ? i - 1 : i + 1
+            return !days.indices.contains(earlier) || days[i].prefix(4) != days[earlier].prefix(4)
+        }
+        guard zip(starts, starts.dropFirst()).contains(where: { ($1 - $0) * 6 < span }) else { return positions }
+        if starts.first != 0 { starts.insert(0, at: 0) }
+        if starts.last != span { starts.append(span) }
+        for (section, (a, b)) in zip(starts, starts.dropFirst()).enumerated() {
+            for i in a..<b {
+                positions[i] = (Double(section) + Double(i - a) / Double(b - a)) / Double(starts.count - 1)
+            }
+        }
+        return positions
+    }
+
+    /// The date index includes diary entries. Stop at the first unloaded day
+    /// so the normal anchor request can check it without skipping any photos.
+    func yearTarget(from day: String, diaryOnly: (String) -> Bool) -> String {
+        guard diaryOnly(day) else { return day }
+        let year = day.prefix(4)
+        return days.lazy.filter { $0 > day && $0.hasPrefix(year) }.sorted()
+            .first { !diaryOnly($0) } ?? day
     }
 
     func ratio(for day: String) -> Double {
@@ -330,8 +360,8 @@ struct NativeTimelineScale {
         let prefix: String
     }
 
-    /// A label points to the first matching day in the selected sort order.
-    /// The track itself still reaches every day, even in a densely packed year.
+    /// Empty dates take no space. January 1 is the earliest end of the year's
+    /// span, which is the lower end when the album is newest first.
     func labels(height: Double) -> [Label] {
         guard let first = days.first, let last = days.last, height > 0 else { return [] }
         let length = first.prefix(4) != last.prefix(4) ? 4 : first.prefix(7) != last.prefix(7) ? 7 : 10
@@ -342,12 +372,13 @@ struct NativeTimelineScale {
             let prefix = String(day.prefix(length))
             guard end == days.count || !days[end].hasPrefix(prefix) else { continue }
             let title = length == 4 ? prefix : String(prefix.suffix(2)) + (length == 7 ? "月" : "日")
-            let position = (positions[start] + positions[end - 1]) / 2
+            let anchor = length == 4 && first > last ? end - 1 : start
+            let position = length == 4 ? positions[anchor] : (positions[start] + positions[end - 1]) / 2
             if let previous = result.last, (position - previous.position) * height < 40 {
                 if end != days.count || result.count == 1 { start = end; continue }
                 result.removeLast()
             }
-            result.append(Label(id: day, title: title, position: position, prefix: prefix))
+            result.append(Label(id: days[anchor], title: title, position: position, prefix: prefix))
             start = end
         }
         return result

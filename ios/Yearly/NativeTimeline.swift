@@ -284,9 +284,11 @@ struct NativeTimelineView: View {
     @State private var scrubOffset: CGFloat = 0
     @State private var railHeld = false
     @State private var scrubDay: String?
+    @State private var seekingYearStart = false
     @State private var waitingForDay: String?
     private var dayToReveal: String? {
-        guard store.hasLoadedQuery, let day = scrubDay, store.groupedItems[day] != nil else { return nil }
+        guard store.hasLoadedQuery, let day = scrubDay, store.groupedItems[day] != nil,
+              !seekingYearStart || yearTarget(day) == day else { return nil }
         return day
     }
     private var timelineList: some View {
@@ -636,7 +638,15 @@ struct NativeTimelineView: View {
         .animation(reduceRailMotion ? nil : .easeOut(duration: 0.16), value: dateRail.expanded)
     }
 
-    private func jumpFromRail(_ day: String) {
+    private func yearTarget(_ day: String) -> String {
+        guard store.hasLoadedQuery else { return day }
+        return store.railScale.yearTarget(from: day) { candidate in
+            store.groupedItems[candidate]?.allSatisfy { $0.kind == "event" } == true
+        }
+    }
+
+    private func jumpFromRail(_ requested: String, yearStart: Bool) {
+        let day = yearStart ? yearTarget(requested) : requested
         if let scroll = timelineScroll, let frame = dayFrames[currentDay],
            store.railDays.contains(currentDay) {
             let offset = scroll.contentOffset.y + scroll.adjustedContentInset.top - frame.minY
@@ -644,13 +654,14 @@ struct NativeTimelineView: View {
                 dateRail.previous = .init(day: currentDay, offset: offset)
             }
         }
-        seekRailDay(day)
+        seekRailDay(day, yearStart: yearStart)
     }
 
-    private func seekRailDay(_ day: String, offset: CGFloat = 0) {
+    private func seekRailDay(_ day: String, offset: CGFloat = 0, yearStart: Bool = false) {
         guard store.railDays.contains(day) else { return }
         railHeld = false
         scrubOffset = offset
+        seekingYearStart = yearStart
         readingPosition = nil
         currentDay = day
         scrubDay = day
@@ -971,7 +982,7 @@ struct NativeTimelineView: View {
             scrubDay = nil
             return
         }
-        guard scrollLayoutReady, store.hasLoadedQuery, let day = scrubDay, let frame = dayFrames[day] else { return }
+        guard scrollLayoutReady, let day = dayToReveal, let frame = dayFrames[day] else { return }
         if !railHeld { scrubDay = nil }
         setReadingOffset(frame.minY + scrubOffset - scroll.adjustedContentInset.top, on: scroll)
     }
@@ -988,6 +999,13 @@ struct NativeTimelineView: View {
     private func finishLoading() {
         guard !refreshing, !store.loading, store.error.isEmpty else { return }
         if let day = scrubDay {
+            if seekingYearStart {
+                let target = yearTarget(day)
+                if target != day {
+                    seekRailDay(target, yearStart: true)
+                    return
+                }
+            }
             if store.groupedItems[day] == nil {
                 if store.anchorDay != day {
                     if !railHeld { store.jump(to: day) }

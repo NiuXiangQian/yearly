@@ -179,6 +179,7 @@ private fun TimelineContent(
     val dayLimit = columns * 3
     val monthCounts = remember(groups) { groups.keys.groupingBy { it.take(7) }.eachCount() }
     var railDay by remember(rail) { mutableStateOf<String?>(null) }
+    var seekingYearStart by remember(rail) { mutableStateOf(false) }
     val railHeld = rail.held
     LaunchedEffect(listState, railHeld) {
         if (railHeld && listState.isScrollInProgress) listState.stopScroll()
@@ -375,17 +376,22 @@ private fun TimelineContent(
             loadPage(newer = false)
         }
     }
-    fun seek(day: String, restore: RailLocation? = null) {
+    fun yearTarget(day: String) = TimelineScale.yearTarget(railDays, day) { candidate ->
+        groups[candidate]?.all { it.kind == "event" } == true
+    }
+    fun seek(day: String, restore: RailLocation? = null, yearStart: Boolean = false) {
+        seekingYearStart = yearStart
         rail.restoring = restore
         collapsedMonths = collapsedMonths - day.take(7)
         railDay = day
     }
-    fun jumpFromRail(day: String) {
+    fun jumpFromRail(requested: String, yearStart: Boolean) {
+        val day = if (yearStart && model.hasLoadedTimeline) yearTarget(requested) else requested
         val position = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == listState.firstVisibleItemIndex }
         if (position != null && readingDay in railDays && (day != readingDay || position.key != "day-$day" || position.offset != 0)) {
             rail.previous = RailLocation(readingDay, position.key.toString(), -position.offset)
         }
-        seek(day)
+        seek(day, yearStart = yearStart)
     }
     fun returnToStart() {
         rail.hide(reset = true)
@@ -393,10 +399,17 @@ private fun TimelineContent(
         if (filter.anchored) model.applyFilter(filter.copy(anchor = "", anchorMedia = null))
         else scope.launch { listState.scrollToItem(0) }
     }
-    LaunchedEffect(railDay, railHeld, rowIndices, model.loading, model.hasLoadedTimeline, listDragged) {
+    LaunchedEffect(railDay, seekingYearStart, railHeld, rowIndices, model.loading, model.hasLoadedTimeline, listDragged) {
         val day = railDay ?: return@LaunchedEffect
         if (listDragged || model.loading || railHeld) return@LaunchedEffect
         if (!model.hasLoadedTimeline && filter.anchor == day) return@LaunchedEffect
+        if (seekingYearStart && model.hasLoadedTimeline) {
+            val target = yearTarget(day)
+            if (target != day) {
+                seek(target, yearStart = true)
+                return@LaunchedEffect
+            }
+        }
         val restore = rail.restoring?.takeIf { it.day == day }
         val restoredRow = restore?.let { rowIndices[it.row] }
         val index = restoredRow ?: located?.takeIf { it.day == day }?.let { rowIndices["row-${it.key}"] }
@@ -605,7 +618,7 @@ private fun TimelineContent(
                 Text(status, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (failed) TextButton({
-                    if (filter.anchor.isNotEmpty()) seek(filter.anchor, rail.restoring)
+                    if (filter.anchor.isNotEmpty()) seek(filter.anchor, rail.restoring, seekingYearStart)
                     model.load()
                 }) { Text("重新加载") }
                 TextButton(::returnToStart) { Text("回到起点") }
@@ -888,7 +901,7 @@ private fun TimelineContent(
                                 CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                                 Text("正在定位 ${filter.anchor}", Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyMedium)
                             } else TextButton({
-                                seek(filter.anchor, rail.restoring)
+                                seek(filter.anchor, rail.restoring, seekingYearStart)
                                 model.load()
                             }) { Text("重新加载") }
                             TextButton(::cancelDateJump) { Text("取消") }

@@ -81,7 +81,7 @@ struct NativeTimelineRail: View {
     let current: String
     let right: Bool
     let hold: (Bool) -> Void
-    let select: (String) -> Void
+    let select: (String, Bool) -> Void
     @State private var labels: [NativeTimelineScale.Label] = []
     @State private var ticks: [String] = []
     @State private var dragRatio: Double?
@@ -167,7 +167,7 @@ struct NativeTimelineRail: View {
                     hold(true)
                     feedback.prepare()
                 }
-                let next = position(value, track: track)
+                let next = position(value, track: track).ratio
                 if !reduceMotion, let before = dragRatio,
                    scale.nearest(to: before)?.prefix(7) != scale.nearest(to: next)?.prefix(7) {
                     feedback.selectionChanged()
@@ -175,10 +175,11 @@ struct NativeTimelineRail: View {
                 dragRatio = next
             }
             .onEnded { value in
-                let target = scale.nearest(to: position(value, track: track))
+                let selection = position(value, track: track)
+                let target = scale.nearest(to: selection.ratio)
                 dragRatio = nil
                 hold(false)
-                if let target { commit(target) }
+                if let target { commit(target, yearStart: selection.yearStart) }
             })
         .onChange(of: dragging) { active in
             if !active && dragRatio != nil {
@@ -215,20 +216,20 @@ struct NativeTimelineRail: View {
 
     // Pause folding on touch-down. A tap on a label selects the first day in
     // that period, while a vertical drag can still reach every day on the track.
-    private func position(_ value: DragGesture.Value, track: CGFloat) -> Double {
+    private func position(_ value: DragGesture.Value, track: CGFloat) -> (ratio: Double, yearStart: Bool) {
         let point = value.location.y - 11
         let nearLabel = right ? value.startLocation.x < Self.width - 12 : value.startLocation.x > 12
         if nearLabel, abs(value.translation.height) < 4,
            let label = labels.min(by: { abs($0.position * track - point) < abs($1.position * track - point) }),
            abs(label.position * track - point) <= 22 {
-            return scale.ratio(for: label.id)
+            return (scale.ratio(for: label.id), label.prefix.count == 4)
         }
-        return min(1, max(0, point / track))
+        return (min(1, max(0, point / track)), false)
     }
 
-    private func commit(_ day: String) {
+    private func commit(_ day: String, yearStart: Bool = false) {
         state.pause()
-        select(day)
+        select(day, yearStart)
         state.scheduleFold()
     }
 }

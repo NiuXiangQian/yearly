@@ -454,6 +454,25 @@ private final class SessionHTTP: URLProtocol {
         precondition(calendarScale.labels(height: 292).map(\.title) == ["11月", "10月"])
         precondition(ascendingScale.labels(height: 292).map(\.id) == ["2026-10-10", "2026-11-08"])
         precondition(crossYearScale.labels(height: 292).map(\.title) == ["2026", "2025", "2020"])
+        let years = ["2026-12-24", "2026-03-08", "2025-10-14", "2025-01-01", "2024-02-29"]
+        let firstDays = ["2024-02-29", "2025-01-01", "2026-03-08"]
+        for ordered in [years, Array(years.reversed())] {
+            let scale = NativeTimelineScale(days: ordered)
+            let labels = scale.labels(height: 292)
+            precondition(labels.map(\.id).sorted() == firstDays)
+            for label in labels {
+                precondition(label.position == scale.ratio(for: label.id))
+                precondition(scale.nearest(to: label.position) == label.id)
+            }
+        }
+        let sparse = ["2025-12-31"] + dailyDates
+        for ordered in [sparse, Array(sparse.reversed())] {
+            let scale = NativeTimelineScale(days: ordered)
+            precondition(scale.labels(height: 292).map(\.id).sorted() == ["2025-12-31", "2026-10-01"])
+            for day in ordered { precondition(scale.nearest(to: scale.ratio(for: day)) == day) }
+            precondition(scale.yearTarget(from: "2026-10-01") { $0 < "2026-10-03" } == "2026-10-03")
+            precondition(scale.yearTarget(from: "2025-12-31") { _ in true } == "2025-12-31")
+        }
         let dayLabels = dailyScale.labels(height: 292)
         precondition(dayLabels.first?.title == "01日" && dayLabels.last?.title == "30日")
         for (a, b) in zip(dayLabels, dayLabels.dropFirst()) {
