@@ -147,7 +147,7 @@ struct ShareUploadView: View {
                     .background(.regularMaterial)
                 }
             }
-            .navigationTitle("上传到 yearly")
+            .navigationTitle("上传到\(AppConfiguration.displayName)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -173,15 +173,15 @@ struct ShareUploadView: View {
         defer { loading = false }
         do {
             guard let site = try ShareDestinationStore().read() else {
-                throw UploadFailure(message: "请先打开新版 yearly，设置站点并登录，然后回到相册分享影像。")
+                throw UploadFailure(message: "请先打开「\(AppConfiguration.displayName)」，设置站点并登录，再回到「照片」分享影像。")
             }
             let session = NativeSession(site: site)
             self.session = session
             await session.restore()
             guard let account = session.account else {
-                throw UploadFailure(message: session.error.isEmpty ? "请先在 yearly 登录，然后重新分享影像。" : session.error)
+                throw UploadFailure(message: session.error.isEmpty ? "请先在「\(AppConfiguration.displayName)」登录，然后重新分享影像。" : session.error)
             }
-            guard session.canEdit else { throw UploadFailure(message: "当前为只读账号，请在 yearly 切换到有上传权限的账号后重试。") }
+            guard session.canEdit else { throw UploadFailure(message: "当前为只读账号，请在「\(AppConfiguration.displayName)」切换到有上传权限的账号后重试。") }
             profiles = try await session.get("/children", refresh: true)
             children = UploadPreferences(site: session.site, ownerID: account.id).restoreProfiles(validIDs: Set(profiles.map(\.id)))
             queue.configure(session: session)

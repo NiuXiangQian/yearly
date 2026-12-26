@@ -2,6 +2,8 @@
 
 [查看 6 张高清功能截图](../README.md#ios-app-预览) · [项目首页](../README.md)
 
+安装后，主屏幕和系统分享面板中的名称为「家庭相册」，操作菜单中显示「上传到家庭相册」。Xcode 工程和构建产物沿用 Yearly。
+
 使用 SwiftUI、PhotoKit 和 AVKit，最低 iOS 16。提供原生登录、家庭时间线、家人与宠物档案、照片／视频／Live Photo 预览、原片上传、限时分享和账号管理，连接与网页相同的家庭站点。Bundle Identifier 默认为 `family.yearly.app`，可使用免费 Apple Personal Team 安装。
 
 **当前状态：已通过 Xcode 真机构建、Personal Team 签名安装和 iPhone 15 启动检查。真机相册、iCloud 和批量上传的端到端验收待完成。**

@@ -16,7 +16,7 @@ enum NativePhotoExport {
         }
         let permission = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard permission == .authorized || permission == .limited else {
-            throw UploadFailure(message: "请在设置中允许 Yearly 添加照片。")
+            throw UploadFailure(message: "请在系统设置中允许「\(AppConfiguration.displayName)」添加照片。")
         }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)

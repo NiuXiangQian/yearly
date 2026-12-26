@@ -46,6 +46,9 @@ struct SiteOrigin {
 }
 
 enum AppConfiguration {
+    // Bundle.main in the action extension includes the upload verb in its display name.
+    static let displayName = "家庭相册"
+
     static func httpsURL(_ value: String) -> URL? {
         guard let parts = URLComponents(string: value),
               parts.scheme?.lowercased() == "https", let host = parts.host, !host.isEmpty,

@@ -38,6 +38,7 @@ for key in configurations:
     assert settings['TARGETED_DEVICE_FAMILY'] == '1'
     assert settings['GENERATE_INFOPLIST_FILE'] == 'NO'
 info = plistlib.loads((root / 'Yearly/Info.plist').read_bytes())
+assert info['CFBundleDisplayName'] == '家庭相册'
 assert not info.get('NSAppTransportSecurity', {}).get('NSAllowsArbitraryLoads', False)
 assert 'processing' in info['UIBackgroundModes']
 assert '$(PRODUCT_BUNDLE_IDENTIFIER).upload-retry' in info['BGTaskSchedulerPermittedIdentifiers']
@@ -75,7 +76,9 @@ for key in objects[extension['buildConfigurationList']]['buildConfigurations']:
     settings = objects[key]['buildSettings']
     assert settings['APPLICATION_EXTENSION_API_ONLY'] == 'YES'
     assert settings['PRODUCT_BUNDLE_IDENTIFIER'] == '$(YEARLY_APP_BUNDLE_ID).share'
-extension_info = plistlib.loads((root / 'YearlyShare/Info.plist').read_bytes())['NSExtension']
+share_info = plistlib.loads((root / 'YearlyShare/Info.plist').read_bytes())
+assert share_info['CFBundleDisplayName'] == info['CFBundleDisplayName']
+extension_info = share_info['NSExtension']
 assert extension_info['NSExtensionPointIdentifier'] == 'com.apple.share-services'
 rule = extension_info['NSExtensionAttributes']['NSExtensionActivationRule']
 assert isinstance(rule, str) and all(kind in rule for kind in ('public.image', 'public.movie', 'com.apple.live-photo'))
@@ -83,7 +86,7 @@ action = next(value for value in objects.values() if value.get('isa') == 'PBXNat
 assert action['productReference'] in [objects[key]['fileRef'] for key in embed['files']]
 assert any(objects[objects[key]['target']]['name'] == 'YearlyAction' for key in target['dependencies'])
 action_info = plistlib.loads((root / 'YearlyAction/Info.plist').read_bytes())
-assert action_info['CFBundleDisplayName'] == '上传到 yearly'
+assert action_info['CFBundleDisplayName'] == '上传到' + info['CFBundleDisplayName']
 assert action_info['CFBundleIcons']['CFBundlePrimaryIcon']['CFBundleSymbolName'] == 'square.and.arrow.up'
 assert action_info['NSExtension']['NSExtensionPointIdentifier'] == 'com.apple.ui-services'
 assert action_info['NSExtension']['NSExtensionAttributes']['NSExtensionActivationRule'] == extension_info['NSExtensionAttributes']['NSExtensionActivationRule']

@@ -366,7 +366,7 @@ import Photos
     }
     func addSharedMedia(_ source: SharedPhotoImport.Source) async throws -> UUID {
         guard let site, let store, let session, session.canEdit, let ownerID = session.account?.id else {
-            throw UploadFailure(message: "请先在 yearly 登录有上传权限的账号。")
+            throw UploadFailure(message: "请先在「\(AppConfiguration.displayName)」登录有上传权限的账号。")
         }
         let preparation = Task.detached(priority: .utility) {
             try await SharedPhotoImport.prepare(source, site: site, ownerID: ownerID, store: store)

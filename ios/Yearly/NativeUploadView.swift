@@ -1096,7 +1096,7 @@ struct NativeUploadView: View {
         defer { openingPicker = false }
         let status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
         guard status == .authorized || status == .limited else {
-            message = "读取未修改原件需要照片访问权限。请在设置 → Yearly → 照片中允许访问所选照片。"
+            message = "读取未修改原件需要照片访问权限。请在系统设置中允许「\(AppConfiguration.displayName)」访问所选照片。"
             return
         }
         showPicker = true

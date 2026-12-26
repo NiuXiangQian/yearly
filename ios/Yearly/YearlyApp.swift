@@ -588,7 +588,7 @@ struct NativeLoginView: View {
             }
                 .scrollContentBackground(.hidden)
                 .background(NativeTheme.background)
-                .navigationTitle("Yearly")
+                .navigationTitle(AppConfiguration.displayName)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .principal) {
@@ -597,7 +597,7 @@ struct NativeLoginView: View {
                                 .resizable()
                                 .scaledToFit()
                                 .frame(width: 24, height: 24)
-                            Text("Yearly").font(.headline)
+                            Text(AppConfiguration.displayName).font(.headline)
                         }
                         .accessibilityAddTraits(.isHeader)
                     }
@@ -906,12 +906,11 @@ struct SiteSettings: View {
             Form {
                 Section {
                     VStack(alignment: .leading, spacing: 12) {
-                        Image("ShareLogo")
+                        Image("YearlyMark")
                             .resizable()
                             .scaledToFit()
-                            .frame(width: 112, height: 112)
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
-                            .accessibilityLabel("Yearly")
+                            .frame(width: 60, height: 60)
+                            .accessibilityLabel(AppConfiguration.displayName)
                         Text("让成长有迹可循").font(.title2.bold())
                         Text("把照片、实况影像与成长日记，珍藏在自己的家庭站点。")
                             .font(.subheadline).foregroundStyle(.secondary)
@@ -951,10 +950,10 @@ struct SiteSettings: View {
                     }
                 }.font(.subheadline)
                 Section("关于") {
-                    LabeledContent("yearly", value: version)
+                    LabeledContent(AppConfiguration.displayName, value: version)
                 }
             }
-            .navigationTitle(canCancel ? "站点与关于" : "欢迎使用 yearly")
+            .navigationTitle(canCancel ? "站点与关于" : "欢迎使用\(AppConfiguration.displayName)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if canCancel {

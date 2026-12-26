@@ -18,7 +18,7 @@ struct ShareDestinationStore {
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess, let data = result as? Data,
               let address = String(data: data, encoding: .utf8) else {
-            throw UploadFailure(message: "无法读取分享目标，请解锁设备并打开 yearly 后重试。")
+            throw UploadFailure(message: "无法读取分享目标，请解锁设备并打开「\(AppConfiguration.displayName)」后重试。")
         }
         return SiteOrigin(address)
     }
