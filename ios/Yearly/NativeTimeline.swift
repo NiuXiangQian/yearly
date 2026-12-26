@@ -279,7 +279,7 @@ struct NativeTimelineView: View {
     private var timelineScroll: UIScrollView? { viewport.scroll }
     private var dayFrames: [String: CGRect] { viewport.layout.days }
     @StateObject private var dateRail = NativeDateRailState()
-    @AppStorage("timeline.railOnRight") private var railOnRight = false
+    @AppStorage("timeline.railOnRight") private var railOnRight = true
     @Environment(\.accessibilityReduceMotion) private var reduceRailMotion
     @State private var scrubOffset: CGFloat = 0
     @State private var railHeld = false
@@ -322,6 +322,7 @@ struct NativeTimelineView: View {
                                            value: NativeTimelineLayout(height: geometry.size.height, firstItem: store.items.first?.stableID))
                 })
             }
+                .scrollIndicators(dateRail.expanded && railOnRight ? .hidden : .automatic, axes: .vertical)
                 .id("\(scrollRevision)|\(store.displayedAnchorDay ?? "")")
                 .onPreferenceChange(NativeTimelineSelectionFrames.self) { viewport.selectionFrames = $0 }
                 .onPreferenceChange(NativeTimelineDayPositions.self) { layout in
@@ -681,6 +682,8 @@ struct NativeTimelineView: View {
         let stacks = NativeCaptureStacks(dayItems, enabled: foldShots && !selecting && !store.isFocused && !store.usesUploadOrder,
                                          expanded: unfoldedShots, covers: shotCovers)
         let visibleItems = expanded ? stacks.visible : Array(stacks.visible.prefix(9))
+        let columns = NativeAlbumPhoto.columns(for: fontSize)
+        let rightRail = dateRail.expanded && railOnRight && railAvailable
         // Only the first day can grow ahead of existing cards when loading a preceding page.
         let trackCards = viewport.cardAnchorDay == day
             || ((store.hasNewer || store.anchorMediaID != nil) && store.items.first.map(store.groupDay) == day)
@@ -705,10 +708,12 @@ struct NativeTimelineView: View {
             }
             .frame(minHeight: 44)
             .padding(.leading, dateRail.expanded && !railOnRight ? NativeTimelineRail.width + 6 : 13)
-            .padding(.trailing, dateRail.expanded && railOnRight ? NativeTimelineRail.width + 4 : 4)
+            .padding(.trailing, rightRail ? NativeTimelineRail.width + 4 : 4)
 
-            LazyVGrid(columns: NativeAlbumPhoto.columns(for: fontSize), alignment: .leading, spacing: showDetails || showAge ? 11 : 3) {
-                ForEach(visibleItems, id: \.stableID) { item in
+            LazyVGrid(columns: columns, alignment: .leading, spacing: showDetails || showAge ? 11 : 3) {
+                ForEach(Array(visibleItems.enumerated()), id: \.element.stableID) { index, item in
+                    // Keep badges clear of the rail without moving the photo or its hit target.
+                    let badgeInset: CGFloat = rightRail && (index + 1).isMultiple(of: columns.count) ? NativeTimelineRail.width - 6 : 0
                     let canSelect = selecting && isSelectableMedia(item)
                     let selected = canSelect && chosen.contains { $0.id == item.id }
                     VStack(alignment: .leading, spacing: 5) {
@@ -718,7 +723,8 @@ struct NativeTimelineView: View {
                         } label: {
                             VStack(alignment: .leading, spacing: 7) {
                                 if let file = item.primary {
-                                    NativeAlbumPhoto(session: store.session, item: item, file: file, showsFavorite: !canSelect)
+                                    NativeAlbumPhoto(session: store.session, item: item, file: file, showsFavorite: !canSelect,
+                                                     badgeTrailingInset: badgeInset)
                                         .overlay {
                                             if store.anchorMediaID == item.id {
                                                 RoundedRectangle(cornerRadius: 4).strokeBorder(NativeTheme.accent, lineWidth: 3)
@@ -769,6 +775,7 @@ struct NativeTimelineView: View {
                                     }
                                 }
                                 .padding(7)
+                                .padding(.trailing, badgeInset)
                                 .allowsHitTesting(false)
                             }
                         }
@@ -1117,7 +1124,7 @@ struct NativeTimelineView: View {
                     Button(dateRail.expanded ? "收起日期轴" : "显示日期轴", systemImage: "calendar") {
                         dateRail.toggle()
                     }
-                    Menu("日期轴位置", systemImage: "sidebar.left") {
+                    Menu("日期轴位置", systemImage: railOnRight ? "sidebar.right" : "sidebar.left") {
                         Picker("日期轴位置", selection: $railOnRight) {
                             Text("左侧").tag(false)
                             Text("右侧").tag(true)
@@ -2410,6 +2417,7 @@ struct NativeAlbumPhoto: View {
     let item: NativeTimelineItem
     let file: NativeMediaFile?
     var showsFavorite = true
+    var badgeTrailingInset: CGFloat = 0
 
     static func columns(for size: DynamicTypeSize) -> [GridItem] {
         Array(repeating: GridItem(.flexible(), spacing: 3, alignment: .top),
@@ -2439,7 +2447,9 @@ struct NativeAlbumPhoto: View {
                         Image(systemName: "livephoto").font(.footnote.weight(.medium))
                             .foregroundStyle(.white).padding(4).background(.black.opacity(0.52), in: Circle())
                     }
-                }.padding(6).allowsHitTesting(false).accessibilityHidden(true)
+                }
+                .padding(6).padding(.trailing, badgeTrailingInset)
+                .allowsHitTesting(false).accessibilityHidden(true)
             }
             .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
             .contentShape(Rectangle())

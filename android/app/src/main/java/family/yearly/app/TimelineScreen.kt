@@ -209,7 +209,7 @@ private fun TimelineContent(
     val preference = LocalContext.current.getSharedPreferences("timeline-view", 0)
     var folding by remember { mutableStateOf(preference.getBoolean("fold", false)) }
     var details by remember { mutableStateOf(preference.getBoolean("details", false)) }
-    var railRight by remember { mutableStateOf(preference.getBoolean("railRight", false)) }
+    var railRight by remember { mutableStateOf(preference.getBoolean("railRight", true)) }
     var showMonths by remember { mutableStateOf(preference.getBoolean("months", false)) }
     var showAges by remember { mutableStateOf(preference.getBoolean("ages", false)) }
     var unfolded by rememberSaveable { mutableStateOf<Set<String>>(emptySet()) }
@@ -768,7 +768,7 @@ private fun TimelineContent(
                             visible.chunked(columns).forEach { row ->
                                 item("row-${row.first().key}") {
                                     Row(horizontalArrangement = Arrangement.spacedBy(gridGap)) {
-                                        row.forEach { memory ->
+                                        row.forEachIndexed { column, memory ->
                                             val canSelect = memory.kind == "media" && account.canEdit(memory.raw)
                                             Column(
                                                 Modifier.weight(1f)
@@ -807,6 +807,8 @@ private fun TimelineContent(
                                             ) {
                                                 TimelineCard(model.api, memory, memory.id in selected, filter.byUpload,
                                                     details = details, showAges = showAges, selecting = selecting && canSelect,
+                                                    badgeEndInset = if (canScrub && rail.visible && railRight && column == columns - 1)
+                                                        TimelineRailWidth - gridPadding else 0.dp,
                                                     editLocked = account.canWrite && !account.canEdit(memory.raw), showUploader = details,
                                                     locateArchive = if (filter.byUpload && !selecting && memory.kind == "media")
                                                         ({ navigate(Destination("archive", item = memory)) }) else null)
@@ -1026,6 +1028,7 @@ internal fun TimelineCard(
     showUploader: Boolean = false,
     showAges: Boolean = false,
     selecting: Boolean = false,
+    badgeEndInset: Dp = 0.dp,
     locateArchive: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -1045,10 +1048,11 @@ internal fun TimelineCard(
         } else {
             PreviewImage(api, memory, Modifier.matchParentSize(), showBadge = false, contentScale = ContentScale.Crop,
                 backdrop = thumbnailBackdrop())
+            val badge = Modifier.align(Alignment.BottomEnd).padding(end = badgeEndInset).padding(5.dp)
             if (memory.type == "video") {
-                VideoDurationBadge(memory.videoDuration, Modifier.align(Alignment.BottomEnd).padding(5.dp), compact = true)
+                VideoDurationBadge(memory.videoDuration, badge, compact = true)
             } else if (memory.type == "live_photo") {
-                LivePhotoBadge(Modifier.align(Alignment.BottomEnd).padding(5.dp), compact = true)
+                LivePhotoBadge(badge, compact = true)
             }
             if (!selecting && memory.raw.optBoolean("is_favorite")) {
                 Icon(Icons.Outlined.Favorite, "已收藏", Modifier.align(Alignment.BottomStart).padding(5.dp)
@@ -1058,7 +1062,7 @@ internal fun TimelineCard(
                 Modifier.align(Alignment.TopStart).padding(5.dp).size(20.dp)
                     .background(statusBackground, CircleShape).padding(3.dp), tint = colors.onSurface)
             if (selecting || memory.sharingLocked) {
-                Column(Modifier.align(Alignment.TopEnd).padding(5.dp), horizontalAlignment = Alignment.End,
+                Column(Modifier.align(Alignment.TopEnd).padding(end = badgeEndInset).padding(5.dp), horizontalAlignment = Alignment.End,
                     verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     if (selecting) Icon(if (selected) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
                         if (selected) "已选择" else "未选择", Modifier.size(28.dp).background(statusBackground, CircleShape)

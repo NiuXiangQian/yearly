@@ -245,7 +245,7 @@ final class TimelineAgeUITests: XCTestCase {
         let pin = app.buttons["timeline-rail-pin"]
         XCTAssertTrue(pin.waitForExistence(timeout: 3))
         pin.tap()
-        XCTAssertGreaterThan(first.frame.minX, app.descendants(matching: .any)["timeline-rail"].frame.maxX)
+        XCTAssertLessThan(first.frame.maxX, app.descendants(matching: .any)["timeline-rail"].frame.minX)
         XCTAssertEqual(photo.frame.minY, originalFrame.minY, accuracy: 1)
         XCTAssertTrue(first.label.contains("禾禾 8个月12天"))
         XCTAssertLessThanOrEqual(second.frame.maxY, app.buttons["album-item-media-7"].frame.minY)
@@ -291,12 +291,12 @@ final class TimelineRailUITests: XCTestCase {
         XCTAssertTrue(pin.waitForExistence(timeout: 3))
         pin.tap()
         XCTAssertTrue(rail.exists)
-        XCTAssertEqual(rail.frame.minX, app.frame.minX, accuracy: 1)
+        XCTAssertEqual(rail.frame.maxX, app.frame.maxX, accuracy: 1)
         XCTAssertEqual(rail.frame.width, 44, accuracy: 1)
-        XCTAssertLessThan(rail.frame.maxX, first.frame.midX)
+        XCTAssertGreaterThan(rail.frame.minX, app.buttons["album-item-media-3"].frame.midX)
         XCTAssertEqual(first.frame, before)
-        let start = rail.coordinate(withNormalizedOffset: CGVector(dx: 0.22, dy: 0.04))
-        let end = rail.coordinate(withNormalizedOffset: CGVector(dx: 0.22, dy: 0.62))
+        let start = rail.coordinate(withNormalizedOffset: CGVector(dx: 0.78, dy: 0.04))
+        let end = rail.coordinate(withNormalizedOffset: CGVector(dx: 0.78, dy: 0.62))
         start.press(forDuration: 0.2, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.45)
         let undo = app.buttons["timeline-rail-undo"]
         XCTAssertTrue(undo.waitForExistence(timeout: 4))
@@ -329,7 +329,7 @@ final class TimelineRailUITests: XCTestCase {
         toggle.tap()
         pin.tap()
         XCTAssertEqual(cell.frame.minY, before.minY, accuracy: 1)
-        rail.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5)).tap()
+        rail.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5)).tap()
         let undo = app.buttons["timeline-rail-undo"]
         XCTAssertTrue(undo.waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["album-item-media-73"].isHittable)
@@ -346,11 +346,11 @@ final class TimelineRailUITests: XCTestCase {
         XCTAssertTrue(rail.waitForNonExistence(timeout: 5))
         toggle.tap()
         pin.tap()
-        // The middle of the first column used to hit the floating panel.
-        let photo = app.buttons["album-item-media-4"]
+        // Tap the middle of the last column at the same height as the rail.
+        let photo = app.buttons["album-item-media-6"]
         XCTAssertGreaterThan(photo.frame.midY, rail.frame.minY)
         XCTAssertLessThan(photo.frame.midY, rail.frame.maxY)
-        XCTAssertGreaterThan(photo.frame.midX, rail.frame.maxX)
+        XCTAssertLessThan(photo.frame.midX, rail.frame.minX)
         photo.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(app.buttons["media-close"].waitForExistence(timeout: 6))
         app.buttons["media-close"].tap()
@@ -359,18 +359,37 @@ final class TimelineRailUITests: XCTestCase {
         XCTAssertFalse(pin.exists)
     }
 
-    func testRightSidePersistsButRailStartsHidden() {
+    func testRightRailKeepsVideoAndDayMenuReachable() {
+        launch(flags: ["--rail-badges"])
+        let video = app.buttons["album-item-media-6"]
+        let before = video.frame
+        toggle.tap()
+        pin.tap()
+        XCTAssertEqual(video.frame, before)
+        XCTAssertTrue((video.value as? String)?.contains("0:12") == true)
+        XCTAssertTrue(video.isHittable)
+        let actions = app.buttons.matching(identifier: "当天操作").element(boundBy: 1)
+        XCTAssertLessThan(actions.frame.maxX, rail.frame.minX)
+        XCTAssertGreaterThan(actions.frame.midY, rail.frame.minY)
+        XCTAssertLessThan(actions.frame.midY, rail.frame.maxY)
+        actions.tap()
+        XCTAssertTrue(app.buttons["当天设置"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["timeline-rail-undo"].exists)
+    }
+
+    func testLeftSidePersistsButRailStartsHidden() {
         launch()
         app.buttons["更多时间线操作"].tap()
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "日期轴位置")).firstMatch.tap()
-        app.buttons["右侧"].tap()
+        app.buttons["左侧"].tap()
         // Menu dismissal already waited for the transition. Inspect before the idle timer folds it.
         XCTAssertTrue(rail.exists)
-        XCTAssertEqual(rail.frame.maxX, app.frame.maxX, accuracy: 1)
+        XCTAssertEqual(rail.frame.minX, app.frame.minX, accuracy: 1)
         launch(flags: ["--keep-rail-side"])
         toggle.tap()
         XCTAssertTrue(rail.waitForExistence(timeout: 3))
-        XCTAssertEqual(rail.frame.maxX, app.frame.maxX, accuracy: 1)
+        XCTAssertEqual(rail.frame.minX, app.frame.minX, accuracy: 1)
+        XCTAssertLessThan(rail.frame.maxX, app.buttons["album-item-media-4"].frame.midX)
         toggle.tap()
         XCTAssertFalse(rail.exists)
     }
@@ -381,7 +400,7 @@ final class TimelineRailUITests: XCTestCase {
         start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0.1)
         XCTAssertTrue(rail.exists)
         XCTAssertGreaterThan(rail.frame.height, 200)
-        XCTAssertEqual(rail.frame.minX, app.frame.minX, accuracy: 1)
+        XCTAssertEqual(rail.frame.maxX, app.frame.maxX, accuracy: 1)
     }
 
     func testFastScrollImmediatelyOffersFullRailAndPin() {
@@ -403,7 +422,7 @@ final class TimelineRailUITests: XCTestCase {
         let before = cell.frame
         toggle.tap()
         pin.tap()
-        rail.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5)).tap()
+        rail.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5)).tap()
         XCTAssertTrue(app.staticTexts["正在定位 2024-12-24"].waitForExistence(timeout: 1.5))
         XCTAssertEqual(cell.frame.minY, before.minY, accuracy: 1)
         app.buttons["timeline-rail-cancel"].tap()
@@ -418,7 +437,7 @@ final class TimelineRailUITests: XCTestCase {
         let before = first.frame
         toggle.tap()
         pin.tap()
-        rail.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5)).tap()
+        rail.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5)).tap()
         let retry = app.buttons["重新加载"]
         XCTAssertTrue(retry.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["未能定位到 2024-12-24"].exists)
@@ -439,7 +458,7 @@ final class TimelineRailUITests: XCTestCase {
         launch(flags: ["--removed-day"])
         toggle.tap()
         pin.tap()
-        rail.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5)).tap()
+        rail.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5)).tap()
         XCTAssertTrue(app.staticTexts["2024-12-24 当天暂无影像"].waitForExistence(timeout: 5))
         let back = app.buttons["timeline-rail-undo"]
         XCTAssertTrue(back.waitForExistence(timeout: 3))
@@ -452,7 +471,7 @@ final class TimelineRailUITests: XCTestCase {
     func testFirstTapAfterFastScrollJumpsToYear() {
         launch()
         scrollQuickly()
-        rail.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5)).tap()
+        rail.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5)).tap()
         XCTAssertTrue(app.buttons["album-item-media-73"].waitForExistence(timeout: 4))
         XCTAssertTrue(app.buttons["timeline-rail-undo"].exists)
         XCTAssertTrue(rail.waitForNonExistence(timeout: 5))
@@ -461,8 +480,8 @@ final class TimelineRailUITests: XCTestCase {
     func testTouchKeepsAutoShownScaleOpenUntilDragEnds() {
         launch()
         scrollQuickly()
-        let from = rail.coordinate(withNormalizedOffset: CGVector(dx: 0.22, dy: 0.25))
-        let to = rail.coordinate(withNormalizedOffset: CGVector(dx: 0.22, dy: 0.75))
+        let from = rail.coordinate(withNormalizedOffset: CGVector(dx: 0.78, dy: 0.25))
+        let to = rail.coordinate(withNormalizedOffset: CGVector(dx: 0.78, dy: 0.75))
         from.press(forDuration: 2.8, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.35)
         XCTAssertTrue(app.buttons["timeline-rail-undo"].waitForExistence(timeout: 4))
         XCTAssertTrue(rail.exists)

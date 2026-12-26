@@ -232,6 +232,11 @@ private final class InboxHTTP: URLProtocol {
                 var item: [String: Any] = ["id": id, "kind": "media", "title": "看海 \(id)", "owner_id": 1,
                     "media_type": "photo", "files": [file], "timeline_day": dates[day],
                     "uploaded_at": dates[day] + "T04:00:00"]
+                if CommandLine.arguments.contains("--rail-badges") {
+                    item["media_type"] = id == 9 ? "live_photo" : "video"
+                    if id != 9 { item["duration_ms"] = id == 3 ? 3_685_000 : 12_000 }
+                    if id == 6 { item["is_favorite"] = true }
+                }
                 if CommandLine.arguments.contains("--day-ages") {
                     item["taken_at_local"] = dates[day] + "T08:30:00"
                     var children: [[String: Any]] = [["id": 3, "name": "豆豆", "nickname": "", "profile_type": "pet", "age": "4 岁"]]
