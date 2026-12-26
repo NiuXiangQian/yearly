@@ -11,7 +11,8 @@ struct InboxTestHost: View {
     @State private var ready = false
 
     init() {
-        precondition(Bundle.main.bundleIdentifier == "family.yearly.inbox-check")
+        precondition(Bundle.main.bundleIdentifier == "family.yearly.inbox-check" ||
+                     (InboxHTTP.search && Bundle.main.bundleIdentifier == "family.yearly.search-check"))
         if InboxHTTP.rail && !CommandLine.arguments.contains("--keep-rail-side") {
             UserDefaults.standard.removeObject(forKey: "timeline.railOnRight")
         }
@@ -48,7 +49,7 @@ struct InboxTestHost: View {
             await session.restore()
             session.invalidateCachedLists()
             await FamilyAlerts.shared.refresh(session)
-            if InboxHTTP.organize, let scope = session.cacheScope {
+            if InboxHTTP.organize || InboxHTTP.search, let scope = session.cacheScope {
                 let format = UIGraphicsImageRendererFormat.default()
                 format.scale = 1
                 let renderer = UIGraphicsImageRenderer(size: CGSize(width: 240, height: 180), format: format)
@@ -94,6 +95,7 @@ private final class InboxHTTP: URLProtocol {
     static let review = CommandLine.arguments.contains("--share-review")
     static let rail = CommandLine.arguments.contains("--date-rail")
     static let organize = CommandLine.arguments.contains("--smart-organize")
+    static let search = CommandLine.arguments.contains("--search-feed")
     nonisolated(unsafe) private static var savedStory: [String: Any]?
     nonisolated(unsafe) private static var failSaveOnce = CommandLine.arguments.contains("--fail-smart-save")
     nonisolated(unsafe) private static var reviewed = Set<Int>()
@@ -102,6 +104,7 @@ private final class InboxHTTP: URLProtocol {
     private static let start = Date()
     nonisolated(unsafe) private static var arrived = false
     nonisolated(unsafe) private static var failNext = CommandLine.arguments.contains("--fail-page")
+    nonisolated(unsafe) private static var interruptedSearch = false
     nonisolated(unsafe) private static var failJump = CommandLine.arguments.contains("--fail-jump")
     nonisolated(unsafe) private static var unread = Set([101, 102, 103])
 
@@ -109,10 +112,12 @@ private final class InboxHTTP: URLProtocol {
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
+    private var pending: DispatchWorkItem?
+    override func stopLoading() { pending?.cancel() }
 
     override func startLoading() {
         let url = request.url!
+        if Self.search && url.path == "/yearly/api/ai-search" { searchStream(url); return }
         if url.path == "/yearly/api/timeline", url.query?.contains("anchor_day=") == true,
            url.query?.contains("before=true") != true, CommandLine.arguments.contains("--slow-jump") {
             Thread.sleep(forTimeInterval: 2.5)
@@ -144,6 +149,7 @@ private final class InboxHTTP: URLProtocol {
 
     private func responseBody(_ url: URL) -> Any {
         let visible = Self.background ? Self.arrived : Date().timeIntervalSince(Self.start) > 4
+        if Self.search, let result = searchResponse(url) { return result }
         if Self.organize, let result = smartResponse(url) { return result }
         switch url.path {
         case "/yearly/api/auth/me":
@@ -191,7 +197,7 @@ private final class InboxHTTP: URLProtocol {
         default:
             return [:] as [String: Any]
         }
-        let unread = visible && !Self.rail && !Self.organize ? Self.unread : []
+        let unread = visible && !Self.rail && !Self.organize && !Self.search ? Self.unread : []
         var payload: [String: Any] = ["unread": unread.count, "latest_id": unread.max() ?? 0]
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         if url.path.hasSuffix("/summary") {
@@ -340,6 +346,83 @@ private final class InboxHTTP: URLProtocol {
             return nil
         default: return nil
         }
+    }
+
+    private func searchResponse(_ url: URL) -> Any? {
+        let parameters = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        func field(_ key: String) -> String? { parameters.first { $0.name == key }?.value }
+        switch url.path {
+        case "/yearly/api/ai-search/status":
+            return ["enabled": true, "total": 86, "indexed": 85, "failed": 0] as [String: Any]
+        case "/yearly/api/ai-search/results/overlap":
+            let page = Int(field("page") ?? "") ?? 2
+            let ids = page == 2 ? [1004, 1005] : [1012]
+            return ["items": ids.map(smartPhoto), "page": page, "total": 5,
+                    "page_size": 2, "search_id": "overlap"] as [String: Any]
+        case "/yearly/api/ai-search/results/shore":
+            return ["items": (1021...1040).map(smartPhoto), "page": 2, "total": 40,
+                    "page_size": 20, "search_id": "shore"] as [String: Any]
+        case "/yearly/api/timeline" where field("q") != nil:
+            var rows: [[String: Any]] = []
+            if field("child_id") == "1" {
+                rows = (1005...1010).map(smartPhoto)
+                if field("media_type") == "video" {
+                    var video = smartPhoto(1011)
+                    video["media_type"] = "video"
+                    video["duration_ms"] = 8500
+                    rows = [video]
+                }
+            }
+            if field("q") == "overlap" { rows = (1001...1005).map(smartPhoto) }
+            if field("q") == "retry" { rows = [smartPhoto(1013)] }
+            if field("q") == "shore", field("include_search_text") == "true" {
+                rows = [smartPhoto(1001), ["id": 1001, "kind": "event", "title": "海边日记", "start_at": "2026-12-24"]]
+            }
+            return ["items": rows, "total": rows.count] as [String: Any]
+        default:
+            return smartResponse(url)
+        }
+    }
+
+    private func searchStream(_ url: URL) {
+        let term = requestFields()["query"] as? String
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                                       headerFields: ["Content-Type": "text/event-stream"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        func frame(_ name: String, _ payload: [String: Any]) -> Data {
+            var data = Data("event: \(name)\ndata: ".utf8)
+            data.append(try! JSONSerialization.data(withJSONObject: payload))
+            data.append(Data("\n\n".utf8))
+            return data
+        }
+        var first = frame("stage", ["stage": "matching"])
+        if term == "retry", Self.lock.withLock({ () -> Bool in
+            defer { Self.interruptedSearch = true }
+            return !Self.interruptedSearch
+        }) {
+            first.append(frame("result", smartPhoto(1014)))
+            first.append(frame("error", ["status": 503, "detail": "家庭站点暂时无法搜索"]))
+            client?.urlProtocol(self, didLoad: first)
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
+        let overlapping = term == "overlap"
+        let ids = overlapping ? [1001, 1002, 1003] : term == "shore" ? Array(1001...1020) : [1066]
+        for id in ids.prefix(3) { first.append(frame("result", smartPhoto(id))) }
+        client?.urlProtocol(self, didLoad: first)
+        var tail = Data()
+        for id in ids.dropFirst(3) { tail.append(frame("result", smartPhoto(id))) }
+        tail.append(frame("done", ["item_ids": overlapping ? [1001, 1002] : ids,
+                                   "total": overlapping ? 5 : term == "shore" ? 40 : 1, "indexed": 85,
+                                   "page": 1, "page_size": overlapping ? 2 : 20, "search_id": term ?? "",
+                                   "filters": ["profile_ids": [1], "scene": "海边"]]))
+        let completion = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.client?.urlProtocol(self, didLoad: tail)
+            self.client?.urlProtocolDidFinishLoading(self)
+        }
+        pending = completion
+        DispatchQueue.main.asyncAfter(deadline: .now() + (term == "shore" ? 7 : 0), execute: completion)
     }
 
     private func readIDs() -> [Int] { requestFields()["ids"] as? [Int] ?? [] }

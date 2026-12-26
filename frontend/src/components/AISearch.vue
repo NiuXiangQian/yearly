@@ -26,9 +26,10 @@ type TextHit = SearchItem & { kind: "media" | "event"; content?: string; remark?
 const textRows = ref<TextHit[]>([]), cursor = ref<string | null>(null), textError = ref("");
 const textBusy = ref(false), submitted = ref(""), journal = ref<number>();
 const seconds = computed(() => visibleItems.value.find(m => m.id === detail.value)?.search_hit_seconds);
+const withdrawn = ref(new Set<number>());
 const textOnly = computed(() => {
   const visible = new Set(visibleItems.value.map(m => m.id));
-  return textRows.value.filter(m => m.kind === "event" || !visible.has(m.id));
+  return textRows.value.filter(m => m.kind === "event" || (!visible.has(m.id) && !withdrawn.value.has(m.id)));
 });
 const collection = computed(() => [...visibleItems.value, ...textOnly.value.filter(m => m.kind === "media")]);
 const status = ref<{ enabled: boolean; indexed: number; total: number; failed: number }>();
@@ -48,9 +49,11 @@ async function loadStatus() {
 }
 async function lookup(more = false) {
   if (textBusy.value || !submitted.value) return;
+  const controller = activeSearch;
   textBusy.value = true;
   textError.value = "";
   const params = new URLSearchParams({ q: submitted.value, page_size: "20" });
+  if (status.value?.enabled !== false) params.set("include_search_text", "true");
   for (const [field, value] of Object.entries(props.filters)) {
     if (Array.isArray(value) && field === "child_ids") value.forEach(id => params.append("child_id", String(id)));
     else if (value != null && value !== "") params.set(field, String(value));
@@ -58,40 +61,61 @@ async function lookup(more = false) {
   if (more && cursor.value) params.set("cursor", cursor.value);
   try {
     const page = await api<{items: TextHit[]; next_cursor: string | null}>("/timeline?" + params,
-      { cache: "no-store", signal: activeSearch?.signal });
+      { cache: "no-store", signal: controller?.signal });
+    if (controller !== activeSearch) return;
     textRows.value = more ? [...textRows.value, ...page.items] : page.items;
     cursor.value = page.next_cursor;
-  } catch (e) { textError.value = (e as Error).message; }
-  finally { textBusy.value = false; }
+  } catch (e) { if (controller === activeSearch) textError.value = (e as Error).message; }
+  finally { if (controller === activeSearch) textBusy.value = false; }
 }
 async function search() {
-  if (composing.value || busy.value || paging.value || textBusy.value || !query.value.trim()) return;
+  const term = query.value.trim();
+  if (composing.value || !term || ((busy.value || paging.value || textBusy.value) && term === submitted.value)) return;
+  activeSearch?.abort();
+  textBusy.value = false; paging.value = false;
   busy.value = true; error.value = ""; results.value = undefined; streamed.value = [];
   const controller = new AbortController(); activeSearch = controller;
-  submitted.value = query.value.trim();
+  submitted.value = term;
+  withdrawn.value.clear();
   cursor.value = null; textRows.value = [];
   const textSearch = lookup();
   stage.value = "waiting"; elapsed.value = 0;
-  const timer = setInterval(() => elapsed.value++, 1000);
+  const timer = setInterval(() => { if (!controller.signal.aborted) elapsed.value++; }, 1000);
+  controller.signal.addEventListener("abort", () => clearInterval(timer), { once: true });
   try {
-    if (!status.value?.enabled || !status.value.total) return;
-    results.value = await searchMemories({ ...props.filters, query: query.value.trim() }, controller.signal,
-      item => streamed.value.push(item), value => { if (value in stageLabels) stage.value = value; });
-    streamed.value = [];
+    if (status.value?.enabled === false) return;
+    const page = await searchMemories({ ...props.filters, query: term }, controller.signal,
+      item => { if (!controller.signal.aborted) streamed.value.push(item); },
+      value => { if (!controller.signal.aborted && value in stageLabels) stage.value = value; });
+    if (!controller.signal.aborted) {
+      const confirmed = new Set(page.items.map(item => item.id));
+      for (const item of streamed.value) {
+        if (!confirmed.has(item.id)) withdrawn.value.add(item.id);
+      }
+      if (detail.value != null && withdrawn.value.has(detail.value)) detail.value = null;
+      results.value = page;
+      streamed.value = [];
+    }
   } catch (e) { if (!controller.signal.aborted) error.value = (e as Error).message; }
-  finally { clearInterval(timer); await textSearch; activeSearch = undefined; busy.value = false; }
+  finally {
+    clearInterval(timer);
+    await textSearch;
+    if (controller === activeSearch) busy.value = false;
+  }
 }
 async function changePage(page: number) {
   if (!results.value || paging.value || busy.value || page < 1 || page > pageCount.value) return;
+  const controller = activeSearch;
   paging.value = true;
   error.value = "";
   try {
     const value = await api<SearchPage>(`/ai-search/results/${results.value.search_id}?page=${page}`);
+    if (controller !== activeSearch) return;
     results.value = { ...value, filters: interpreted.value };
     streamed.value = [];
   }
-  catch (e) { error.value = (e as Error).message; }
-  finally { paging.value = false; }
+  catch (e) { if (controller === activeSearch) error.value = (e as Error).message; }
+  finally { if (controller === activeSearch) paging.value = false; }
 }
 onMounted(loadStatus);
 </script>
@@ -100,9 +124,9 @@ onMounted(loadStatus);
     <div class="ai-search-intro"><Sparkles :size="20" /><p>{{ t("描述一个画面，找回照片和视频里的瞬间。") }}</p></div>
     <p v-if="scope" class="ai-search-note">{{ t("沿用当前筛选") }}：{{ scope }}</p>
     <form class="ai-search-form" @submit.prevent="search">
-      <input v-model="query" :aria-label="t('描述想找的回忆')" :placeholder="t('例如：去年夏天在海边玩沙子')" maxlength="200" :disabled="busy"
+      <input v-model="query" :aria-label="t('描述想找的回忆')" :placeholder="t('例如：去年夏天在海边玩沙子')" maxlength="200"
         @compositionstart="composing = true" @compositionend="composing = false" @keydown.enter="($event.isComposing || composing) && $event.preventDefault()" />
-      <button class="button primary" type="submit" :disabled="busy || paging || textBusy || !query.trim()"><Search :size="16" />{{ t(busy ? "正在寻找…" : "查找") }}</button>
+      <button class="button primary" type="submit" :disabled="!query.trim() || ((busy || paging || textBusy) && query.trim() === submitted)"><Search :size="16" />{{ t(busy && query.trim() === submitted ? "正在寻找…" : "查找") }}</button>
     </form>
     <div class="ai-search-note" aria-live="polite">
       <template v-if="status && !status.enabled">{{ t("画面搜索未开启，可直接查标题、批次、地点、备注和日记。") }}</template>

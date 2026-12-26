@@ -8,6 +8,20 @@ import java.time.ZoneOffset
 import java.time.LocalDateTime
 
 class AlbumNavigationTest {
+    @Test fun searchMergesByKindKeepsTheFirstSlotAndUsesTheConfirmedVideoTime() {
+        val media = photo(1, 0)
+        val diary = Memory(json("kind" to "event", "id" to 1, "title" to "海边日记"))
+        val timed = Memory(json("kind" to "media", "id" to 1, "search_hit_seconds" to 4.5))
+        val stream = photo(2, 1)
+        val words = listOf(media, diary)
+        val first = mergeSearchHits(emptyList(), words, emptyList())
+        val arrived = mergeSearchHits(first, words, listOf(stream, timed))
+        assertEquals(listOf("media-1", "event-1", "media-2"), arrived.map { it.key })
+        assertEquals(4.5, arrived.first().raw.getDouble("search_hit_seconds"), 0.01)
+        assertEquals(listOf("media-1", "event-1"), mergeSearchHits(arrived, words, listOf(timed)).map { it.key })
+        assertEquals(listOf("event-1"), mergeSearchHits(arrived, words, emptyList(), setOf("media-1")).map { it.key })
+    }
+
     @Test fun distinguishUntouchedNotificationDefaultFromManualOptOut() {
         assertTrue(FamilyAlerts.isUntouchedDefault(storedOff = true, channelExists = false))
         assertFalse(FamilyAlerts.isUntouchedDefault(storedOff = true, channelExists = true))

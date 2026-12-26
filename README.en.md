@@ -49,7 +49,9 @@ These screenshots show the app running on an iPhone 15 simulator and in a browse
 
 ### Smart search and photo organization
 
-Describe a scene such as “playing in the sand by the sea” to find photos or videos even when the indexed description uses different words. Search respects your current filters and access permissions, and you can browse all matching results 20 at a time. In the mobile album, administrators can open Organize to review face and dog matches in groups. Highlights suggests a selection by date and scene. Compare burst shots and save the picks as an editable diary entry. All originals stay in the album.
+On mobile, tap a person, pet, or media type to see matching items immediately. Describe a scene such as “playing in the sand by the sea” and start browsing as text and visual results arrive in one grid. Each photo appears once. Semantic search keeps looking for relevant photos and videos even when the indexed description uses different words. Search respects your current filters and permissions and loads results 20 at a time.
+
+In the mobile album, administrators can open Organize to review face and dog matches in groups. Highlights suggests a selection by date and scene. Compare burst shots and save the picks as an editable diary entry. All originals stay in the album.
 
 Smart search is off by default. Enabling it requires an OpenAI API key and monthly budget on the server, followed by an indexing run. Indexing sends photo previews or sampled video frames and uses the still image for Live Photos. Search uses the stored descriptions. [Smart search setup](docs/ai-search.md) · [Face matching and album organization](docs/face-matching.md)
 

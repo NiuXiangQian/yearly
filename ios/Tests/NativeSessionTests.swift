@@ -1028,6 +1028,26 @@ private final class SessionHTTP: URLProtocol {
         let aiResult = NativeSearchPage(searchCompletion, items: searchItems)
         precondition(stages == ["matching"] && streamed == [42])
         precondition(aiResult.items.first?.id == 42)
+        var unified = NativeSearchFeed()
+        var literal = aiResult.items[0]
+        literal.kind = "media"
+        var diary = literal
+        diary.kind = "event"
+        var timed = aiResult.items[0]
+        timed.search_hit_seconds = 2.5
+        let another = NativeTimelineItem(id: 43)
+        unified.insert([literal, diary], scene: false)
+        unified.insert([another, timed], scene: true)
+        unified.insert([literal, diary], scene: false)
+        precondition(unified.items.map(\.stableID) == ["media-42", "event-42", "media-43"])
+        precondition(unified.items[0].search_hit_seconds == 2.5)
+        unified.insert([another], scene: false)
+        unified.finishScenes([timed])
+        unified.insert([another], scene: false)
+        precondition(unified.items.map(\.stableID) == ["media-42", "event-42"])
+        unified.remove(diary)
+        unified.insert([another], scene: true)
+        precondition(unified.items.map(\.id) == [42, 43])
         let aiRequest = SessionHTTP.requests.last!
         precondition(aiRequest.httpMethod == "POST" && aiRequest.timeoutInterval == 150)
         precondition(aiRequest.value(forHTTPHeaderField: "Accept") == "text/event-stream")

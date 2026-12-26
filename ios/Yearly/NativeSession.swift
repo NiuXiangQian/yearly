@@ -342,6 +342,7 @@ struct LoginCaptcha: Decodable {
     }
     func searchMemories<Item: Decodable & Identifiable>(_ json: [String: Any], onStage: (String) -> Void = { _ in },
         onResult: (Item) -> Void) async throws -> (NativeSearchCompletion, [Item]) where Item.ID == Int {
+        let current = generation
         let (baseRequest, usedCredential) = try apiRequest("/ai-search", method: "POST",
             body: JSONSerialization.data(withJSONObject: json), authenticated: true)
         var request = baseRequest
@@ -367,6 +368,7 @@ struct LoginCaptcha: Decodable {
             // The server sends one JSON value on each data line.
             guard line.hasPrefix("data:") else { continue }
             try Task.checkCancellation()
+            guard current == generation else { throw CancellationError() }
             let data = Data(line.dropFirst(5).utf8)
             switch event {
             case "stage":

@@ -916,6 +916,55 @@ extension NativeSearchPage {
     }
 }
 
+/// Keep the first visible slot for an item even when another search source finishes later.
+/// A diary can have the same numeric id as a photo.
+struct NativeSearchFeed {
+    private(set) var items: [NativeTimelineItem] = []
+    private var index: [String: Int] = [:]
+    private var scenes: Set<String> = []
+    private var withdrawn: Set<String> = []
+
+    mutating func insert(_ incoming: [NativeTimelineItem], scene: Bool) {
+        for item in incoming {
+            let key = item.stableID
+            if scene {
+                scenes.insert(key)
+                withdrawn.remove(key)
+            } else if withdrawn.contains(key) {
+                continue
+            }
+            if let slot = index[key] {
+                if scene || !scenes.contains(key) { items[slot] = item }
+            } else {
+                index[key] = items.count
+                items.append(item)
+            }
+        }
+    }
+
+    mutating func finishScenes(_ confirmed: [NativeTimelineItem]) {
+        // The final server page is authoritative if visibility changed mid-stream.
+        let keep = Set(confirmed.map(\.stableID))
+        if !scenes.isSubset(of: keep) {
+            // A slower text response must not restore an invalidated stream hit.
+            withdrawn.formUnion(scenes.subtracting(keep))
+            items.removeAll { withdrawn.contains($0.stableID) }
+            index = Dictionary(uniqueKeysWithValues: items.enumerated().map { ($1.stableID, $0) })
+            scenes = keep
+        }
+        insert(confirmed, scene: true)
+    }
+
+    mutating func remove(_ item: NativeTimelineItem) {
+        let key = item.stableID
+        guard let slot = index.removeValue(forKey: key) else { return }
+        scenes.remove(key)
+        withdrawn.insert(key)
+        items.remove(at: slot)
+        for i in slot..<items.endIndex { index[items[i].stableID] = i }
+    }
+}
+
 struct NativeSearchResults {
     let query: String
     let searchID: String

@@ -719,6 +719,9 @@ def test_located_state_uses_semantic_setting_and_keeps_high_scene_scores(context
     implied_setting = upload(context)["media_id"]
     omitted = upload(context)["media_id"]
     different_state = upload(context)["media_id"]
+    weak_setting = upload(context)["media_id"]
+    weak_caption = "画面：小婴儿在带轮座椅内闭眼，遮阳棚挡住头顶。"
+    add_index(context, weak_setting, weak_caption.removeprefix("画面："))
     implied_caption = "画面：婴儿在带轮遮阳篷座椅中双眼闭合。"
     omitted_caption = "画面：宝宝枕着靠垫，闭眼躺在有遮阳篷的带轮小车中。"
     different_caption = "画面：宝宝睁着眼坐在有遮阳篷的推车里。"
@@ -726,7 +729,7 @@ def test_located_state_uses_semantic_setting_and_keeps_high_scene_scores(context
     for mid, caption in ((implied_setting, implied_caption), (omitted, omitted_caption), (different_state, different_caption)):
         add_index(context, mid, caption.removeprefix("画面："))
     candidates = [(high_score, 0.8), *((mid, 0.55) for mid in unrelated),
-                  (implied_setting, 0.40), (omitted, 0.39), (different_state, 0.38)]
+                  (implied_setting, 0.40), (omitted, 0.39), (different_state, 0.38), (weak_setting, 0.37)]
     searches, reviewed = [], set()
 
     def search(vector_value, ids, floor):
@@ -748,7 +751,7 @@ def test_located_state_uses_semantic_setting_and_keeps_high_scene_scores(context
         if schema is ai.ActionCorrections:
             records = {entry["description"]: entry["n"] for entry in json.loads(content)["records"]}
             if model == ai.CHAT_MODEL:
-                assert records.keys() == {implied_caption, omitted_caption, different_caption}
+                assert {implied_caption, omitted_caption, different_caption, weak_caption} <= records.keys()
                 return schema(corrections=[{"n": records[implied_caption], "relevance": "direct"},
                                            {"n": records[different_caption], "relevance": "exclude"}])
             reviewed.update(records)
@@ -762,9 +765,9 @@ def test_located_state_uses_semantic_setting_and_keeps_high_scene_scores(context
     monkeypatch.setattr(ai, "embed_texts", embed_scenes)
     monkeypatch.setattr(ai, "chat", planned)
     result = complete_search(context.client.post("/api/ai-search", json={"query": "宝宝在推车里睡着"}))
-    assert [item["id"] for item in result["items"]] == [high_score, implied_setting, omitted]
+    assert [item["id"] for item in result["items"]] == [high_score, implied_setting, omitted, weak_setting]
     assert searches == [(1, {mid for mid, _ in candidates}), (-1, {mid for mid, _ in candidates})]
-    assert {implied_caption, omitted_caption} <= reviewed
+    assert {implied_caption, omitted_caption, weak_caption} <= reviewed
     assert different_caption not in reviewed
 
 

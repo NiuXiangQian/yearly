@@ -68,6 +68,27 @@ it("can find a batch before any images have been analyzed", async () => {
   expect(vi.mocked(searchMemories).mock.lastCall?.[0].query).toBe("周末出游");
 });
 
+it("drops a withdrawn preview even if delayed text hits have the same id, keeping a same-id diary", async () => {
+  const {host, form} = await mount();
+  let finish!: (page: SearchPage) => void;
+  vi.mocked(searchMemories).mockImplementation((_, _signal, onResult) => {
+    onResult({id:42, title:"已撤回的照片"});
+    return new Promise(resolve => { finish = resolve; });
+  });
+  let reply!: (page: unknown) => void;
+  vi.mocked(api).mockImplementationOnce(() => new Promise(resolve => { reply = resolve; }));
+  form.dispatchEvent(new Event("submit",{cancelable:true}));
+  await vi.waitFor(() => expect(host.textContent).toContain("已撤回的照片"));
+  (host.querySelector('.test-media') as HTMLButtonElement).click();
+  await nextTick();
+  finish({search_id:"fresh",page:1,page_size:20,total:0,items:[]});
+  await nextTick();
+  reply({items:[{id:42,kind:"media",title:"已撤回的照片"},{id:42,kind:"event",title:"同号日记"}],next_cursor:null});
+  await vi.waitFor(() => expect(host.textContent).toContain("同号日记"));
+  expect(host.textContent).not.toContain("已撤回的照片");
+  expect(host.querySelector('[data-detail="42"]')).toBeNull();
+});
+
 it("shows a streamed result while the request is pending and retains it on interruption",async()=>{
   const {host,form}=await mount();
   let fail!: (reason: Error) => void;
@@ -86,6 +107,32 @@ it("shows a streamed result while the request is pending and retains it on inter
   fail(new Error("连接中断"));
   await vi.waitFor(()=>expect(host.querySelector('[role="alert"]')?.textContent).toContain("连接中断"));
   expect(host.textContent).toContain("匹配到的第一条");
+});
+
+it("replaces an in-flight search without accepting its late photos", async () => {
+  const {host, input, form, button} = await mount();
+  let finish!: (page: SearchPage) => void;
+  const page = (id: number) => ({search_id: String(id), page: 1, page_size: 20, total: 1, items: [{id, title: "画面" + id}]});
+  vi.mocked(searchMemories).mockImplementationOnce((_body, _signal, onResult) => {
+    onResult(page(1).items[0]);
+    return new Promise(resolve => { finish = resolve; });
+  }).mockResolvedValueOnce(page(2));
+  form.dispatchEvent(new Event("submit"));
+  await nextTick();
+  expect(input.disabled).toBe(false);
+  expect(vi.mocked(api).mock.calls.some(([path]) => path.includes("include_search_text=true"))).toBe(true);
+  input.value = "海边";
+  input.dispatchEvent(new Event("input", {bubbles: true}));
+  await nextTick();
+  expect(button.disabled).toBe(false);
+  form.dispatchEvent(new Event("submit"));
+  await vi.waitFor(() => expect(host.textContent).toContain("画面2"));
+  expect(vi.mocked(searchMemories).mock.calls[0][1].aborted).toBe(true);
+  finish(page(1));
+  await nextTick();
+  await nextTick();
+  expect(host.textContent).not.toContain("画面1");
+  expect(host.textContent).toContain("画面2");
 });
 
 it("pages through the submitted search, keeps the current page on error, and resets for a new search", async () => {

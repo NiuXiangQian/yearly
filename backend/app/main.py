@@ -94,7 +94,7 @@ from .media_transfer import (
 from .preview_cache import get_preview_cache
 from .shares import router as share_router
 from .uploads import router as upload_router
-from .ai_search import router as ai_search_router
+from .ai_search import indexed_text_clause, router as ai_search_router
 from .faces import router as face_router
 from .curation import router as curation_router
 from .family_updates import router as family_updates_router
@@ -1231,6 +1231,7 @@ def timeline(
     order: Literal["asc", "desc"] = "desc",
     media_positions: bool = False,
     include_day_ages: bool = False,
+    include_search_text: bool = False,
     favorites_only: bool = False,
     age_months: int | None = Query(None, ge=0, le=1440),
     age_span: Literal["month", "year"] = "year",
@@ -1341,14 +1342,15 @@ def timeline(
         media_query = media_query.where(filter_time < end)
         event_query = event_query.where(Event.start_at < end)
     if q:
-        media_query = media_query.where(
-            or_(
-                Media.title.contains(q, autoescape=True),
-                Media.batch_name.contains(q, autoescape=True),
-                Media.remark.contains(q, autoescape=True),
-                Media.location_name.contains(q, autoescape=True),
-            )
-        )
+        matches = [
+            Media.title.contains(q, autoescape=True),
+            Media.batch_name.contains(q, autoescape=True),
+            Media.remark.contains(q, autoescape=True),
+            Media.location_name.contains(q, autoescape=True),
+        ]
+        if include_search_text and status == "active" and settings().ai_search_enabled and settings().openai_api_key:
+            matches.append(indexed_text_clause(db, media_query, q))
+        media_query = media_query.where(or_(*matches))
         event_query = event_query.where(
             or_(
                 Event.title.contains(q, autoescape=True),

@@ -620,4 +620,124 @@ final class SmartOrganizeUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "精选 · 海边的一天 2026")).firstMatch.waitForExistence(timeout: 8))
     }
 }
+final class SearchFeedUITests: XCTestCase {
+    private let app = XCUIApplication()
+    private var field: XCUIElement { app.textFields["memory-search-input"] }
+
+    private func launch(_ extra: [String] = []) {
+        continueAfterFailure = false
+        app.launchArguments = ["--search-feed", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"] + extra
+        app.launch()
+        tap("timeline-search")
+        XCTAssertTrue(field.waitForExistence(timeout: 8))
+    }
+
+    private func tap(_ id: String, file: StaticString = #filePath, line: UInt = #line) {
+        let button = app.buttons[id]
+        XCTAssertTrue(button.waitForExistence(timeout: 8), id, file: file, line: line)
+        button.tap()
+    }
+
+    private func recordScreen(_ title: String) {
+        let capture = XCTAttachment(screenshot: app.screenshot())
+        capture.name = title
+        capture.lifetime = .keepAlways
+        add(capture)
+    }
+
+    private func search() {
+        field.tap()
+        field.typeText("shore\n")
+        XCTAssertTrue(app.buttons["scene-result-1002"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["停止"].exists)
+    }
+
+    func testNoticeableProgressAndPreview() {
+        launch()
+        search()
+        XCTAssertEqual(app.buttons.matching(identifier: "scene-result-1001").count, 1)
+        XCTAssertTrue(app.buttons["search-diary-1001"].waitForExistence(timeout: 3))
+        let first = app.buttons["scene-result-1002"]
+        let frame = first.frame
+        XCTAssertLessThan(frame.width, app.frame.width / 3 + 1)
+        first.tap()
+        tap("media-close")
+        XCTAssertTrue(app.buttons["scene-result-1009"].waitForExistence(timeout: 10))
+        XCTAssertEqual(first.frame.minY, frame.minY, accuracy: 2)
+        recordScreen("Search grid")
+        XCTAssertTrue(app.buttons["scene-result-1003"].exists)
+        for _ in 0..<5 where !app.buttons["scene-result-1039"].isHittable { app.swipeUp() }
+        XCTAssertTrue(app.buttons["scene-result-1039"].waitForExistence(timeout: 6))
+    }
+
+    func testNewSearchCancelsOldResults() {
+        launch()
+        search()
+        field.tap()
+        field.typeText("s\n")
+        XCTAssertTrue(app.buttons["scene-result-1066"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["scene-result-1002"].exists)
+        XCTAssertFalse(app.buttons["search-diary-1001"].exists)
+    }
+
+    func testOverlappingPagesStillLoadAndWithdrawnItemStaysHidden() {
+        launch()
+        field.tap()
+        field.typeText("overlap\n")
+        // The second page is entirely covered by text hits. A third page
+        // must load without waiting for a new tile to scroll into view.
+        XCTAssertTrue(app.buttons["scene-result-1012"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["scene-result-1003"].exists)
+        XCTAssertEqual(app.buttons.matching(identifier: "scene-result-1004").count, 1)
+    }
+
+    func testStopAndContinue() {
+        launch()
+        search()
+        tap("停止")
+        XCTAssertTrue(app.buttons["scene-result-1002"].exists)
+        tap("search-resume")
+        XCTAssertTrue(app.buttons["scene-result-1009"].waitForExistence(timeout: 12))
+    }
+
+    func testRetryOnlyFailedSource() {
+        launch()
+        field.tap()
+        field.typeText("retry\n")
+        XCTAssertTrue(app.buttons["search-resume"].waitForExistence(timeout: 8))
+        let first = app.buttons["scene-result-1013"]
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["scene-result-1014"].exists)
+        XCTAssertTrue(app.staticTexts["search-progress"].label.contains("未完成"))
+        let y = first.frame.minY
+        tap("search-resume")
+        XCTAssertTrue(app.buttons["scene-result-1066"].waitForExistence(timeout: 6))
+        XCTAssertEqual(first.frame.minY, y, accuracy: 2)
+        XCTAssertFalse(app.buttons["scene-result-1014"].exists)
+    }
+
+    func testDynamicTypeAndVideoFilter() {
+        launch(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"])
+        XCTAssertTrue(app.buttons["search-person-1"].waitForExistence(timeout: 6))
+        tap("search-person-1")
+        let first = app.buttons["scene-result-1005"]
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(first.frame.width, app.frame.width / 3)
+        recordScreen("Large type")
+        tap("视频")
+        XCTAssertTrue(app.buttons["scene-result-1011"].waitForExistence(timeout: 4))
+        XCTAssertFalse(first.exists)
+    }
+
+    func testPersonShortcutAndFilters() {
+        launch(["--smart-dark"])
+        XCTAssertTrue(app.buttons["search-person-1"].waitForExistence(timeout: 4))
+        recordScreen("Search home")
+        tap("search-person-1")
+        XCTAssertTrue(app.buttons["scene-result-1005"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["scene-result-1001"].exists)
+        tap("移除筛选 禾禾")
+        XCTAssertTrue(app.buttons["search-person-1"].waitForExistence(timeout: 6))
+    }
+}
 #endif
