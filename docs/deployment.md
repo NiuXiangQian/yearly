@@ -130,6 +130,23 @@ curl --fail https://yearly.example.com/api/health
 
 iPhone 的站点地址填完整 `https://example.com/yearly/`。同域的不同路径共享浏览器的同源权限，应只与受信任的站点内容共用域名。
 
+### Docker 子路径站点的 API 切换
+
+此流程针对已有发布记录的 `/opt/yearly-test`，与下方通用验收项配合使用。在服务器以 root 安装发布入口和过期任务的 systemd 覆盖配置。后者使每日任务通过当前 Nginx 配置找到 API，不固定容器名称。
+
+```bash
+install -m 755 deploy/yearly_api_release.py /usr/local/sbin/yearly-api-release
+install -D -m 644 deploy/yearly-test-cleanup.conf /etc/systemd/system/yearly-test-cleanup.service.d/20-yearly-active-api.conf
+systemctl daemon-reload
+yearly-api-release cleanup --check
+yearly-api-release prune
+```
+
+1. 完成数据库备份、必要迁移及业务验证。沿用现有镜像、只读根文件系统、host 网络和持久挂载，将新代码只读挂到 `/app/backend`。用 `docker create` 创建 `yearly-test-path-api-main-<提交前12位>`，设置完整的 `org.opencontainers.image.revision`、`--restart=no`，为 Uvicorn 选择独立的 `127.0.0.1` 端口。禁止和其他发布并发操作。
+2. 在 `/opt/yearly-test/backend-releases/<目录>/` 放置 `backend/` 和 `api-candidate.json`。沿用现有候选记录字段 `sha`（40 位）、`container`、`old_container`（当前线上名称）、`port`（整数），保留数据库版本与备份位置。运行 `yearly-api-release activate <目录>`。同步网页时加 `--with-web`，先准备 `frontend-releases/<目录>/path/yearly/`。
+3. 脚本在发布锁内启动候选，基于当前 Nginx 子配置切换，等待旧请求结束并验证入口。失败时恢复原路由，确认可用后移除失败候选。若配置被其他操作改变，先人工核对流量归属。成功写入 `release-receipt.json` 后才清理。清理失败时排查原因，再执行 `yearly-api-release prune` 预览、`yearly-api-release prune --apply` 重试，无需再次发布。
+4. 核对公网页面、接口、实际功能、内存和 Swap。保留线上容器和沿 `old_container` 追溯的两个成功版本。回滚容器应为 `exited` 且 `restart=no`。回滚时核对两端契约、数据库迁移、挂载及配套网页，使用目标版本的代码重新准备候选并走同一入口。不要直接覆盖整份 Nginx 配置或还原数据库。
+
 ## 7. 发布检查
 
 1. 浏览器登录，确认 Cookie 有 HttpOnly、Secure、SameSite=Strict。

@@ -120,6 +120,23 @@ curl --fail https://yearly.example.com/api/health
 
 Issue and renew certificates using your existing ACME workflow. Enable HTTPS before opening access to family accounts. The CSP permits hash-wasm WebAssembly and Element Plus inline styles, but not third-party analytics scripts. Multipart PUT requests use the dedicated server upload route above by default.
 
+### Docker API releases under the Yearly subpath
+
+For the existing installation in `/opt/yearly-test`, install the release command and the systemd override as root. The daily housekeeping job follows the active API.
+
+```bash
+install -m 755 deploy/yearly_api_release.py /usr/local/sbin/yearly-api-release
+install -D -m 644 deploy/yearly-test-cleanup.conf /etc/systemd/system/yearly-test-cleanup.service.d/20-yearly-active-api.conf
+systemctl daemon-reload
+yearly-api-release cleanup --check
+yearly-api-release prune
+```
+
+1. Back up the database, apply required migrations and test the feature. Stage one release at a time. Use `docker create` with the current image, read-only root filesystem, host network, persistent mounts, a read-only `/app/backend` mount and a separate Uvicorn port on `127.0.0.1`. Name the candidate `yearly-test-path-api-main-<first 12 commit characters>`. Set `org.opencontainers.image.revision` to the full commit and use `--restart=no`.
+2. Place `backend/` and `api-candidate.json` in `/opt/yearly-test/backend-releases/<directory>/`. Include `sha` (40 characters), `container`, `old_container` (live name), integer `port`, database revision and backup location. Run `yearly-api-release activate <directory>`. For a combined web release, stage `frontend-releases/<directory>/path/yearly/` and add `--with-web`.
+3. Under a release lock, the command starts the candidate, switches the existing Nginx include, drains old requests and checks the site. On failure it restores and verifies the original route before removing the failed candidate. If the configuration changed concurrently, inspect routing manually. Retention runs after writing `release-receipt.json`. If retention fails, resolve the conflict, preview with `yearly-api-release prune` and retry with `yearly-api-release prune --apply`.
+4. Check the public site, API, feature, memory and swap. Keep the live API and the two successful predecessors linked by `old_container`. Both predecessors must be stopped with `restart=no`. Before rolling back, verify client contracts, schema, mounts and web assets. Stage the target code as a fresh release. Do not overwrite the entire Nginx configuration or downgrade the database automatically.
+
 ## 7. Release acceptance checks
 
 1. Log in and confirm the cookie has HttpOnly, Secure, and SameSite=Strict attributes.
