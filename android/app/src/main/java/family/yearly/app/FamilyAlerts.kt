@@ -13,12 +13,15 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.*
 import org.json.JSONObject
 
-/** One privacy-preserving alert per installation. The server keeps unread status per account. */
+data class UploadBatchAlert(val id: String, val lastId: Int, val caption: String)
+
+/** Receipt is per installation and independent of per-photo read state. */
 object FamilyAlerts {
     const val OPEN = "family.yearly.app.OPEN_UPLOADS"
     private const val CHANNEL = "family-uploads"
@@ -59,7 +62,7 @@ object FamilyAlerts {
 
     fun clear(context: Context) {
         context.getSystemService(JobScheduler::class.java).cancel(ID)
-        context.getSystemService(NotificationManager::class.java).cancel(ID)
+        clearDelivered(context.getSystemService(NotificationManager::class.java))
     }
 
     fun configure(context: Context, scope: String, value: Boolean) {
@@ -80,29 +83,60 @@ object FamilyAlerts {
         }
     }
 
-    internal fun isNewArrival(unread: Int, latest: Int, previous: Int): Boolean =
-        unread > 0 && latest > previous
+    private fun clearDelivered(manager: NotificationManager) {
+        manager.activeNotifications.filter { it.id == ID }.forEach { manager.cancel(it.tag, ID) }
+    }
 
-    fun observe(context: Context, scope: String, response: JSONObject, background: Boolean): Boolean {
+    private val batchId = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+    fun validId(value: String?): String? = value?.takeIf { batchId.matches(it) }
+
+    fun summaryPath(context: Context, scope: String): String {
+        val last = preferences(context).getInt("batch-last:$scope", 0)
+        return "/family/updates/summary?after=$last"
+    }
+
+    internal fun batchAlert(row: JSONObject): UploadBatchAlert? {
+        val id = validId(row.text("batch_id")) ?: return null
+        val photos = row.getInt("photos")
+        val videos = row.getInt("videos")
+        val count = listOfNotNull(
+            if (photos > 0) "$photos 张照片" else null,
+            if (videos > 0) "$videos 个视频" else null,
+        ).joinToString("和 ")
+        return UploadBatchAlert(id, row.getInt("last_id"), row.getString("uploader") + "上传了 " + count)
+    }
+
+    internal fun arrivals(response: JSONObject, previous: Int): List<UploadBatchAlert> {
+        if (response.getInt("unread") == 0) return emptyList()
+        return response.objects("batches").mapNotNull(::batchAlert).filter { it.lastId > previous }
+    }
+
+    fun observe(context: Context, scope: String, response: JSONObject, background: Boolean): List<UploadBatchAlert> {
         val manager = context.getSystemService(NotificationManager::class.java)
-        val count = response.getInt("unread")
-        val key = "latest:$scope"
-        val last = preferences(context).getInt(key, 0)
-        val current = response.getInt("latest_id")
-        if (count == 0) manager.cancel(ID)
-        val fresh = isNewArrival(count, current, last)
-        if (fresh && background && enabled(context, scope)) {
-            if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context,
-                    Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return false
-            val intent = Intent(context, MainActivity::class.java).setAction(OPEN)
-                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            val action = PendingIntent.getActivity(context, ID, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-            manager.notify(ID, Notification.Builder(context, CHANNEL)
-                .setSmallIcon(android.R.drawable.ic_menu_gallery).setAutoCancel(true)
-                .setContentTitle("家庭相册有新上传").setContentText("家人有新上传，点按查看。")
-                .setVisibility(Notification.VISIBILITY_PRIVATE).setContentIntent(action).build())
+        if (response.getInt("unread") == 0) {
+            clearDelivered(manager)
+            return emptyList()
         }
-        preferences(context).edit().putInt(key, current).apply()
+        val key = "batch-last:$scope"
+        val prefs = preferences(context)
+        val fresh = arrivals(response, prefs.getInt(key, 0))
+        if (background && !enabled(context, scope)) return emptyList()
+        for (alert in fresh) {
+            if (background) {
+                if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context,
+                        Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return emptyList()
+                // PendingIntent identity excludes extras. Give each batch its own URI and notification tag.
+                val intent = Intent(context, MainActivity::class.java).setAction(OPEN)
+                    .setData(Uri.fromParts("yearly-upload", alert.id, null))
+                    .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                val action = PendingIntent.getActivity(context, ID, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                manager.notify(alert.id, ID, Notification.Builder(context, CHANNEL)
+                    .setSmallIcon(android.R.drawable.ic_menu_gallery).setAutoCancel(true).setOnlyAlertOnce(true)
+                    .setContentTitle(alert.caption).setContentText("点按查看本次上传")
+                    .setVisibility(Notification.VISIBILITY_PRIVATE).setContentIntent(action).build())
+            }
+            prefs.edit().putInt(key, alert.lastId).apply()
+        }
         return fresh
     }
 }
@@ -120,7 +154,7 @@ class FamilyRefreshJob : JobService() {
                 if (api.account.value == null) api.restore()
                 val scope = api.scope
                 if (api.account.value != null && FamilyAlerts.enabled(this@FamilyRefreshJob, scope)) {
-                    val value = api.getObject("/family/updates/summary", refresh = true)
+                    val value = api.getObject(FamilyAlerts.summaryPath(this@FamilyRefreshJob, scope), refresh = true)
                     ensureActive()
                     if (scope == api.scope) FamilyAlerts.observe(this@FamilyRefreshJob, scope, value, true)
                 }

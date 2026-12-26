@@ -3,6 +3,7 @@ import { createPinia } from "pinia";
 import { createRouter, createWebHistory } from "vue-router";
 import App from "./App.vue";
 import { useYearly } from "./stores/yearly";
+import { inboxRoute } from "./lib/upload-batches";
 import "element-plus/es/components/date-picker/style/css";
 import "./style.css";
 import { setLocale } from "./lib/i18n";
@@ -39,7 +40,7 @@ router.beforeEach(async (to) => {
   if (to.meta.public) return;
   const yearly = useYearly();
   if (!yearly.user && !(await yearly.session()) && to.path !== "/login")
-    return to.path === "/family" ? "/login?inbox=1" : "/login";
+    return to.path === "/family" ? inboxRoute(to.query.batch_id, true) : "/login";
   if ((to.meta.admin || to.path === "/backup") && yearly.user && !yearly.isAdmin) return "/settings";
   if (yearly.user && to.path === "/login") return "/";
 });

@@ -125,7 +125,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     var error by mutableStateOf("")
     var tab by mutableStateOf(AlbumTab.ALBUM)
-    var openInbox by mutableStateOf(false)
+    var pendingUploadBatch by mutableStateOf<String?>(null)
     var unread by mutableIntStateOf(0)
         private set
     var latestNotice by mutableIntStateOf(0)
@@ -134,8 +134,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     var inboxVersion = 0
         private set
 
-    fun receivedSummary(scope: String, value: JSONObject): Boolean {
-        if (api.scope != scope || api.account.value == null) return false
+    fun receivedSummary(scope: String, value: JSONObject): List<UploadBatchAlert> {
+        if (api.scope != scope || api.account.value == null) return emptyList()
         inboxVersion++
         unread = value.getInt("unread")
         latestNotice = value.getInt("latest_id")
@@ -198,7 +198,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                     FamilyAlerts.clear(yearlyApplication)
                     unread = 0
                     latestNotice = 0
-                    openInbox = false
+                    pendingUploadBatch = null
                     inboxVersion++
                     memories = emptyList()
                     profiles = emptyList()

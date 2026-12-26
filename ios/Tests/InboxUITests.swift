@@ -22,10 +22,12 @@ final class InboxUITests: XCTestCase {
 
     func testForegroundArrivalAndReadPosition() {
         launch(background: false)
-        let notice = app.buttons["家人有 3 项新上传，点按查看"]
+        let notice = app.buttons["糖果的爸爸上传了 3 张照片，点按查看"]
         XCTAssertTrue(notice.waitForExistence(timeout: 45))
         XCTAssertLessThanOrEqual(notice.frame.maxY, updates.frame.minY)
         notice.tap()
+        XCTAssertTrue(app.buttons["updates-all"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["糖果的爸爸上传了 3 张照片"].waitForExistence(timeout: 6))
         tap("看未读 3")
         tap("下一项")
         tap("media-close")
@@ -36,6 +38,7 @@ final class InboxUITests: XCTestCase {
         XCTAssertEqual(app.buttons["updates-item-3"].value as? String, "未读")
         tap("看未读 1")
         tap("media-close")
+        tap("updates-all")
         tap("未读 0")
         XCTAssertTrue(app.staticTexts["动态都看完了"].waitForExistence(timeout: 6))
         tap("查看全部动态")
@@ -62,12 +65,13 @@ final class InboxUITests: XCTestCase {
         XCTAssertTrue(app.buttons["timeline-recent"].waitForExistence(timeout: 6))
         XCUIDevice.shared.press(.home)
         let banner = springboard.descendants(matching: .any).matching(NSPredicate(
-            format: "label CONTAINS '家庭相册有新上传' OR label CONTAINS '家人有新上传'"
+            format: "label CONTAINS '糖果的爸爸上传了 3 张照片'"
         )).firstMatch
         XCTAssertTrue(banner.waitForExistence(timeout: 10))
         banner.tap()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 8))
         XCTAssertTrue(app.buttons["updates-item-1"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["updates-all"].exists)
         XCTAssertEqual(updates.value as? String, "3 项未读")
         tap("看未读 3")
         tap("media-close")

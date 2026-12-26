@@ -63,24 +63,26 @@ fun AlbumNavigation(
     selected: AlbumTab,
     readOnly: Boolean,
     unread: Int,
-    dismissAlert: (() -> Unit)?,
+    alert: UploadBatchAlert?,
+    dismissAlert: () -> Unit,
+    openAlert: (UploadBatchAlert) -> Unit,
     select: (AlbumTab) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val tabs = AlbumTab.entries.filter { it != AlbumTab.UPLOAD || !readOnly }
     Surface(color = colors.background) {
         Column {
-            if (dismissAlert != null && unread > 0 && selected != AlbumTab.UPDATES) {
+            if (alert != null && unread > 0) {
                 Surface(color = colors.primary, contentColor = colors.onPrimary) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Row(Modifier.weight(1f).heightIn(min = 48.dp)
-                            .clickable(role = Role.Button) { select(AlbumTab.UPDATES) }
+                            .clickable(role = Role.Button) { openAlert(alert) }
                             .padding(horizontal = 16.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Icon(Icons.Outlined.Notifications, null)
-                            Text("家人有 ${unread} 项新上传，点按查看", style = MaterialTheme.typography.bodyLarge)
+                            Text(alert.caption + "，点按查看", style = MaterialTheme.typography.bodyLarge)
                         }
                         IconButton(onClick = dismissAlert) { Icon(Icons.Outlined.Close, "收起这次提醒") }
                     }

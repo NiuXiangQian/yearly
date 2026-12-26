@@ -52,6 +52,9 @@ private final class BackgroundHTTP: URLProtocol {
         }
         if path.hasSuffix("/auth/me") {
             body = ["id": 1, "role": "member", "csrf_token": "synthetic-csrf"]
+        } else if path.hasPrefix("/yearly/api/family/upload-batches/"), path.hasSuffix("/finish") {
+            precondition(request.httpMethod == "POST")
+            body = ["ok": true]
         } else if path == "/yearly/api/uploads", let mediaID = Self.duplicateMediaID {
             body = ["media_id": mediaID, "duplicate": true, "tasks": []]
         } else if path == "/yearly/api/uploads" || path == "/yearly/api/uploads/with-permissions" {
@@ -1018,6 +1021,32 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         let firstPartPath = "/parts/\(firstUploadID.uuidString.lowercased())-original/1"
         let firstPartPuts = BackgroundHTTP.captured().filter { $0.httpMethod == "PUT" && $0.url?.path == firstPartPath }
         precondition(firstPartPuts.count == 1, "Pausing must preserve server-confirmed parts")
+
+        BackgroundHTTP.reset(hold: "/complete")
+        let batchStore = try UploadStore(directory: root.appendingPathComponent("partial-batch"))
+        let pair = try ["first-item.heic", "duplicate-item.heic"].map { name in
+            var item = UploadItem(assetIdentifier: name, site: site.url.absoluteString, ownerID: 1,
+                                  name: name, mediaType: "photo", phase: .ready)
+            item.resources = [try original("original", data: Data("same-photo".utf8), item: item, store: batchStore)]
+            return item
+        }
+        try batchStore.save(pair)
+        let grouped = UploadQueue(store: batchStore, serviceFactory: service)
+        grouped.configure(session: session)
+        grouped.confirm(ids: Set(pair.map(\.id)), childIDs: [], batchName: "", archiveDate: nil)
+        try await wait("confirmation waits until the original is verified") { BackgroundHTTP.waiting() }
+        let opening = try batchStore.load()
+        let group = opening[0].notificationBatch!
+        precondition(group.size == 2 && opening[1].notificationBatch == group && opening[1].phase == .skipped)
+        precondition(!BackgroundHTTP.captured().contains { $0.url!.path.hasSuffix("/finish") })
+        BackgroundHTTP.release()
+        try await wait("one acknowledged finish for the smaller batch") {
+            !grouped.running && grouped.items.allSatisfy { $0.notificationBatch == nil }
+        }
+        let finishPath = "/yearly/api/family/upload-batches/\(group.id.uuidString.lowercased())/finish"
+        precondition(BackgroundHTTP.captured().filter { $0.url!.path == finishPath }.count == 1)
+        let acknowledged = try batchStore.load()
+        precondition(acknowledged.allSatisfy { $0.notificationBatch == nil })
 
         BackgroundHTTP.reset(hold: "/api/uploads")
         BackgroundHTTP.duplicateMediaID = 901

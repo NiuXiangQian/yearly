@@ -37,6 +37,8 @@ internal class AlbumFeed {
         private set
     var previous by mutableStateOf<String?>(null)
         private set
+    var batchCaption by mutableStateOf<String?>(null)
+        private set
     var loadedThrough by mutableIntStateOf(0)
         private set
     var splitDayAges by mutableStateOf<Map<String, List<DayAge>>>(emptyMap())
@@ -103,6 +105,7 @@ internal class AlbumFeed {
         try {
             val response = when (destination.page) {
                 "inbox" -> model.api.getObject("/family/updates?unread_only=$unreadOnly" +
+                    (if (destination.resource.isNotBlank()) "&batch_id=${destination.resource}" else "") +
                     (cursor?.let { "&before=$it" } ?: ""), true)
                 "selection" -> {
                     val start = cursor?.toInt() ?: 0
@@ -117,6 +120,7 @@ internal class AlbumFeed {
             }
             if (scope != model.api.scope || ticket != serial) return
             if (destination.page == "inbox") {
+                batchCaption = response.optJSONObject("batch")?.let { FamilyAlerts.batchAlert(it)?.caption }
                 if (initial) loadedThrough = response.getInt("latest_id")
                 if (model.inboxVersion == version) model.receivedSummary(scope, response)
             }

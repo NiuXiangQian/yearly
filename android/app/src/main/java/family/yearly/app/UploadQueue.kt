@@ -76,6 +76,14 @@ data class UploadResource(
     }
 }
 
+data class UploadNotificationBatch(val id: String, val size: Int) {
+    fun jsonValue() = json("id" to id, "size" to size)
+
+    // Partial batches only settle when even the last retry or pause has ended.
+    fun completedCount(entries: List<UploadItem>): Int? =
+        if (entries.any { !it.terminal }) null else entries.count { it.phase == "complete" }
+}
+
 data class UploadItem(
     val id: String,
     val site: String,
@@ -97,6 +105,8 @@ data class UploadItem(
     val speed: Long = 0,
     val speedUpdatedAt: Long = 0,
     val requestStarted: Boolean = false,
+    val notificationBatch: UploadNotificationBatch? = null,
+    val historyCleared: Boolean = false,
 ) {
     val preparing get() = phase == "selected" || phase == "preparing"
     val transferring get() = confirmed && (preparing || phase in listOf("ready", "queued", "uploading", "waiting"))
@@ -151,6 +161,8 @@ data class UploadItem(
             "mediaId" to mediaId,
             "contentId" to contentId,
             "requestStarted" to requestStarted,
+            "notificationBatch" to notificationBatch?.jsonValue(),
+            "historyCleared" to historyCleared,
         )
 
     companion object {
@@ -175,6 +187,10 @@ data class UploadItem(
                 row.optionalInt("mediaId"),
                 row.text("contentId").ifBlank { null },
                 requestStarted = row.optBoolean("requestStarted", row.optBoolean("confirmed")),
+                notificationBatch = row.optJSONObject("notificationBatch")?.let {
+                    UploadNotificationBatch(it.getString("id"), it.getInt("size"))
+                },
+                historyCleared = row.optBoolean("historyCleared"),
             )
         }
     }
@@ -193,6 +209,7 @@ class UploadQueue(
     private val jobs = mutableMapOf<String, Job>()
     private var uploadWorker: Pair<String, Job>? = null
     private val retryJobs = mutableMapOf<String, Job>()
+    private val closingBatches = mutableSetOf<String>()
     private val retryAttempts = mutableMapOf<String, Int>()
     private val activeCalls = java.util.concurrent.ConcurrentHashMap<String, okhttp3.Call>()
     private val preferences =
@@ -484,6 +501,7 @@ class UploadQueue(
             val video =
                 ready.firstOrNull {
                     it.mime.startsWith("video/") && it.contentId == photo.contentId && it.confirmed == photo.confirmed &&
+                        it.notificationBatch == photo.notificationBatch &&
                         (!it.confirmed || it.batch == photo.batch && it.children == photo.children && it.archive == photo.archive &&
                             it.fields.optBoolean("share_allowed", true) == photo.fields.optBoolean("share_allowed", true) &&
                             it.fields.optBoolean("link_share_allowed", true) == photo.fields.optBoolean("link_share_allowed", true))
@@ -509,14 +527,15 @@ class UploadQueue(
     ) {
         check(api.account.value?.canWrite == true) { "此账户没有上传权限" }
         if (archive.isNotBlank()) java.time.LocalDate.parse(archive)
-        val candidates = visible().filter { it.id in ids && (it.phase == "ready" || includePreparing && it.preparing) }
+        val candidates = visible().filter { it.id in ids && !it.confirmed && (it.phase == "ready" || includePreparing && it.preparing) }
         if (candidates.isEmpty()) return
         startTransferService()
         rememberChildren(children)
+        val group = UploadNotificationBatch(UUID.randomUUID().toString(), candidates.count { !it.requestStarted })
         for (entry in candidates) {
             update(entry.id) {
                 val configured = if (it.requestStarted) it else it.copy(
-                    children = children, batch = batch,
+                    children = children, batch = batch, notificationBatch = group,
                     archive = archive.ifBlank { OriginalMetadata.archiveFallback(it.fields)?.first?.substringBefore('T').orEmpty() },
                     fields = JSONObject(it.fields.toString()).apply {
                         remove("share_allowed")
@@ -533,7 +552,54 @@ class UploadQueue(
         prepareNext()
     }
 
+    private fun acknowledgeBatch(batch: UploadNotificationBatch) {
+        mutableItems.value = items.value.mapNotNull {
+            when {
+                it.notificationBatch != batch -> it
+                it.historyCleared -> null
+                else -> it.copy(notificationBatch = null)
+            }
+        }
+        save()
+    }
+
+    internal fun finishSettledBatches() {
+        if (api.account.value?.canWrite != true) return
+        val account = api.scope
+        val groups = visible().filter { it.notificationBatch != null }.groupBy { requireNotNull(it.notificationBatch) }
+        for ((batch, rows) in groups) {
+            if (batch.id in closingBatches || rows.any { it.id == uploadWorker?.first }) continue
+            val completed = batch.completedCount(rows) ?: continue
+            if (completed == 0 || completed == batch.size) {
+                acknowledgeBatch(batch)
+                continue
+            }
+            closingBatches.add(batch.id)
+            scope.launch {
+                try {
+                    for (attempt in 0..3) {
+                        if (api.account.value?.canWrite != true || api.scope != account) break
+                        try {
+                            api.write("/family/upload-batches/${batch.id}/finish", "POST",
+                                json("completed" to completed), invalidateLists = false)
+                            acknowledgeBatch(batch)
+                            break
+                        } catch (cancel: CancellationException) {
+                            throw cancel
+                        } catch (_: Exception) {
+                            if (attempt == 3) break // Revisit the persisted group when the app resumes.
+                            delay(2_000L shl attempt)
+                        }
+                    }
+                } finally {
+                    closingBatches.remove(batch.id)
+                }
+            }
+        }
+    }
+
     private fun startNext() {
+        finishSettledBatches()
         if (uploadWorker != null) return
         visible().firstOrNull { it.phase == "queued" }?.let { upload(it.id) }
     }
@@ -574,7 +640,8 @@ class UploadQueue(
     fun restoreSelection(ids: Set<String>) {
         for (entry in visible().filter { it.id in ids && it.confirmed && !it.terminal }) {
             cancelTransfer(entry.id)
-            update(entry.id) { it.copy(confirmed = false, phase = if (it.resources.isEmpty()) "paused" else "ready", message = "", speed = 0) }
+            update(entry.id) { it.copy(confirmed = false, phase = if (it.resources.isEmpty()) "paused" else "ready",
+                notificationBatch = if (it.requestStarted) it.notificationBatch else null, message = "", speed = 0) }
         }
         startNext()
     }
@@ -611,7 +678,14 @@ class UploadQueue(
 
     fun clearFinished() {
         val removed = visible().filter { it.terminal }.map { it.id }.toSet()
-        mutableItems.value = items.value.filter { it.id !in removed }
+        // Retain pending counts across a restart, even when local history has been cleared.
+        mutableItems.value = items.value.mapNotNull {
+            when {
+                it.id !in removed -> it
+                it.notificationBatch != null -> it.copy(historyCleared = true)
+                else -> null
+            }
+        }
         removed.forEach { folder(it).deleteRecursively() }
         save()
     }
@@ -635,6 +709,7 @@ class UploadQueue(
                                 )
                                 put("child_ids", JSONArray(current.children.toList()))
                                 put("batch_name", current.batch)
+                                current.notificationBatch?.let { put("upload_batch", it.jsonValue()) }
                                 put(
                                     "timeline_date",
                                     current.archive.ifBlank { null } ?: JSONObject.NULL,

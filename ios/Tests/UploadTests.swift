@@ -316,6 +316,8 @@ import UniformTypeIdentifiers
         live.batchName = "相册 · 冬游"
         let defaultPayload = try JSONSerialization.jsonObject(with: live.body()) as! [String: Any]
         expect(defaultPayload["share_allowed"] == nil && defaultPayload["link_share_allowed"] == nil, "existing queued uploads keep their request body")
+        expect(defaultPayload["upload_batch"] == nil, "a started upload retains its idempotent request")
+        live.notificationBatch = UploadNotificationBatch(id: UUID(), size: 5)
         live.permissions = UploadPermissions(linkSharingAllowed: false, adminsOnly: true)
         try store.save([live])
         var duplicate = live
@@ -337,6 +339,10 @@ import UniformTypeIdentifiers
         expect(recovered.phase == .paused && recovered.id == live.id, "restart preserves stable create key and pauses")
         expect(recovered.resources[0].complete && !recovered.resources[1].complete, "restart preserves partial Live Photo completion")
         let payload = try JSONSerialization.jsonObject(with: recovered.body()) as! [String: Any]
+        let batchInfo = payload["upload_batch"] as? [String: Any]
+        expect(recovered.notificationBatch == live.notificationBatch &&
+               batchInfo?["id"] as? String == live.notificationBatch?.id.uuidString.lowercased() &&
+               batchInfo?["size"] as? Int == 5, "one confirmation survives restart with a stable id and logical item count")
         expect(payload["batch_name"] as? String == live.batchName &&
                UploadItem.commonBatchName(in: [live, recovered]) == live.batchName, "resume displays and submits the confirmed batch name")
         var anotherBatch = recovered

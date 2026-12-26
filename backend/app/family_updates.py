@@ -1,17 +1,19 @@
 """Private family views. No replicas of user text or URLs in the notification index."""
 from datetime import date, timedelta
 from typing import Annotated
+from uuid import UUID, uuid4
 
 from dateutil.relativedelta import relativedelta
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field, StringConstraints
-from sqlalchemy import func, select, update
+from sqlalchemy import case, func, select, update
 from sqlalchemy.dialects.mysql import insert
 
 from .accounts import load_display_names
 from .db import get_db, now
-from .models import (ArchiveCheck, Event, EventMedia, FamilyNote, Media, MediaChild,
-                     MediaFavorite, MediaFile, MediaVisit, MemoryPreferences, UploadNotice, User)
+from .models import (ArchiveCheck, Child, Event, EventMedia, FamilyNote, Media, MediaChild,
+                     MediaFavorite, MediaFile, MediaVisit, MemoryPreferences, UploadBatch, UploadBatchItem,
+                     UploadNotice, User)
 from .security import admin, current_user, editor
 from .services import media_data, timeline_time
 from .visibility import media_family_visibility, media_visibility_option, visible_query
@@ -25,18 +27,80 @@ router = APIRouter(prefix="/api/family", tags=["family"], dependencies=[Depends(
 Positive = Annotated[int, Field(gt=0, strict=True)]
 
 
+def register_batch_item(db, media, group):
+    """A confirmation has a stable identity, even without a title or after a rename."""
+    key = str(group.id) if group else str(uuid4())
+    expected = group.size if group else 1
+    batch = db.get(UploadBatch, key, with_for_update=True)
+    if batch is None:
+        batch = UploadBatch(id=key, owner_id=media.owner_id, expected=expected)
+        db.add(batch)
+        db.flush()
+    elif batch.owner_id != media.owner_id or batch.expected != expected or batch.closed_at:
+        raise HTTPException(409, "本次上传已结束或批次信息不匹配")
+    db.add(UploadBatchItem(batch_id=key, media_id=media.id))
+    return batch
+
+
+def publish_batch(db, batch):
+    """The batch row is locked. Insert per-photo read state only once, at close."""
+    if batch.closed_at:
+        return
+    batch.closed_at = now()
+    # Current locking reads see completions committed while waiting for the batch lock.
+    media = db.execute(
+        select(Media.id, media_family_visibility())
+        .join(UploadBatchItem, UploadBatchItem.media_id == Media.id)
+        .where(UploadBatchItem.batch_id == batch.id, Media.owner_id == batch.owner_id,
+               Media.purpose == "memory", Media.status == "active")
+        .order_by(Media.id).with_for_update()
+    ).all()
+    recipients = db.execute(select(User.id, User.role).where(
+        User.active.is_(True), User.id != batch.owner_id).order_by(User.id)).all()
+    notices = [
+        UploadNotice(user_id=uid, media_id=mid, created_at=batch.closed_at)
+        for uid, role in recipients for mid, visible in media if visible or role == "admin"
+    ]
+    db.add_all(notices)
+    from .web_push import enqueue
+    enqueue(db, notices)
+
+
 def notify_family(db, media):
-    """Called in the uploading -> active transaction, while holding the media lock."""
+    """Called once when the last resource of a logical media item becomes active."""
     if media.purpose != "memory":
         return
-    recipients = select(User.id).where(User.active.is_(True), User.id != media.owner_id)
-    if not db.scalar(select(Media.id).where(Media.id == media.id, media_family_visibility())):
-        recipients = recipients.where(User.role == "admin")
-    from .web_push import enqueue
+    member = db.get(UploadBatchItem, media.id)
+    if member is None:
+        # A standalone upload (including an already in-flight task) is one batch.
+        batch = register_batch_item(db, media, None)
+        db.flush()
+    else:
+        batch = db.get(UploadBatch, member.batch_id, with_for_update=True)
+    if batch.closed_at:
+        return
+    batch.completed += 1
+    if batch.completed >= batch.expected:
+        publish_batch(db, batch)
 
-    notices = [UploadNotice(user_id=uid, media_id=media.id) for uid in db.scalars(recipients.order_by(User.id))]
-    db.add_all(notices)
-    enqueue(db, notices)
+
+class FinishBatch(BaseModel):
+    completed: int = Field(ge=1, le=1_000_000, strict=True)
+
+
+@router.post("/upload-batches/{batch_id}/finish")
+def finish_batch(batch_id: UUID, data: FinishBatch, db=Depends(get_db), user=Depends(editor)):
+    # Duplicates, cancelled selections and paired Live Photo resources may never
+    # produce a media record. A settled queue can close this smaller set explicitly.
+    batch = db.get(UploadBatch, str(batch_id), with_for_update=True)
+    if not batch or batch.owner_id != user.id:
+        raise HTTPException(404, "找不到本次上传")
+    if not batch.closed_at:
+        if batch.completed < data.completed:
+            raise HTTPException(409, "本批影像尚未完成校验")
+        publish_batch(db, batch)
+    db.commit()
+    return {"ok": True}
 
 
 def active(query, user):
@@ -54,9 +118,79 @@ def summary(db, user):
     return {"unread": count, "latest_id": latest or 0}
 
 
+def upload_display_names(db, owner_ids):
+    """Use a family title only for an unambiguous relationship and child."""
+    if not owner_ids:
+        return {}
+    accounts = db.execute(
+        select(User.id, User.nickname, User.username, Child.relationship, Child.nickname, Child.name)
+        .outerjoin(Child, (Child.id == User.family_profile_id) & (Child.status == "active"))
+        .where(User.id.in_(owner_ids))
+    ).all()
+    names = {}
+    titles = {}
+    for uid, nickname, username, relationship, profile_nickname, profile_name in accounts:
+        names[uid] = nickname or username
+        title = nickname or relationship or profile_nickname or profile_name or username
+        if title in {"爸爸", "妈妈", "爷爷", "奶奶", "外公", "外婆"}:
+            titles[uid] = title
+    if titles:
+        children = db.execute(
+            select(Child.nickname, Child.name).where(
+                Child.status == "active",
+                (Child.profile_type == "child") |
+                ((Child.profile_type == "person") & (Child.relationship == "孩子")),
+            ).limit(2)
+        ).all()
+        if len(children) == 1:
+            nickname, name = children[0]
+            for uid, title in titles.items():
+                names[uid] = f"{nickname or name}的{title}"
+    return names
+
+
+def batch_summaries(db, user, after, limit=20, batch_id=None):
+    """Count all visible originals, including those outside the current inbox page."""
+    group = UploadBatchItem.batch_id
+    # The cursor belongs to the original delivery, independent of later visibility
+    # and individual read changes. Restrict polling to new receipts using the inbox index.
+    receipts = (
+        select(group, func.max(UploadNotice.id).label("last_id"))
+        .select_from(UploadNotice).join(UploadBatchItem, UploadBatchItem.media_id == UploadNotice.media_id)
+        .where(UploadNotice.user_id == user.id, UploadNotice.id > after)
+        .group_by(group)
+    )
+    if batch_id is not None:
+        receipts = receipts.where(group == str(batch_id))
+    receipts = receipts.subquery()
+    last = receipts.c.last_id
+    query = (
+        inbox(user).join(UploadBatchItem, UploadBatchItem.media_id == Media.id)
+        .join(receipts, receipts.c.batch_id == group)
+        .with_only_columns(
+            group, last, Media.owner_id, func.count(),
+            func.sum(case((Media.media_type == "video", 1), else_=0)),
+        )
+        .group_by(group, last, Media.owner_id)
+        .order_by(last).limit(limit)
+    )
+    if batch_id is None:
+        query = query.having(func.count(case((UploadNotice.read_at.is_(None), 1))) > 0)
+    rows = db.execute(query).all()
+    names = upload_display_names(db, {row.owner_id for row in rows})
+    return [
+        {"batch_id": key, "last_id": last_id, "uploader": names[owner_id],
+         "photos": total - int(videos), "videos": int(videos)}
+        for key, last_id, owner_id, total, videos in rows
+    ]
+
+
 @router.get("/updates/summary")
-def unread(db=Depends(get_db), user=Depends(current_user)):
-    return summary(db, user)
+def unread(after: int | None = Query(None, ge=0), db=Depends(get_db), user=Depends(current_user)):
+    result = summary(db, user)
+    if after is not None:
+        result["batches"] = batch_summaries(db, user, after)
+    return result
 
 
 def selected_items(db, user, ids):
@@ -86,19 +220,31 @@ def selection(data: Selection, db=Depends(get_db), user=Depends(current_user)):
 
 @router.get("/updates")
 def updates(before: int | None = Query(None, ge=1), unread_only: bool = False,
-            limit: int = Query(40, ge=1, le=100), db=Depends(get_db), user=Depends(current_user)):
-    query = inbox(user)
+            batch_id: UUID | None = None, limit: int = Query(40, ge=1, le=100),
+            db=Depends(get_db), user=Depends(current_user)):
+    query = inbox(user).outerjoin(UploadBatchItem, UploadBatchItem.media_id == Media.id).add_columns(UploadBatchItem.batch_id)
+    if batch_id is not None:
+        query = query.where(UploadBatchItem.batch_id == str(batch_id))
     if before is not None:
         query = query.where(UploadNotice.id < before)
     if unread_only:
         query = query.where(UploadNotice.read_at.is_(None))
-    rows = db.scalars(query.order_by(UploadNotice.id.desc()).limit(limit + 1)).all()
-    notices = {row.media_id: row for row in rows[:limit]}
+    rows = db.execute(query.order_by(UploadNotice.id.desc()).limit(limit + 1)).all()
+    notices = {row.media_id: (row, key) for row, key in rows[:limit]}
     items = selected_items(db, user, list(notices))
+    result = dict(summary(db, user), items=items, next_cursor=rows[limit-1][0].id if len(rows) > limit else None)
+    if batch_id is not None:
+        batches = batch_summaries(db, user, 0, batch_id=batch_id)
+        result["batch"] = batches[0] if batches else None
+        names = {item["owner_id"]: batches[0]["uploader"] for item in items} if batches else {}
+    else:
+        names = upload_display_names(db, {item["owner_id"] for item in items})
     for item in items:
-        notice = notices[item["id"]]
-        item.update(notice_id=notice.id, unread=notice.read_at is None, uploaded_at=notice.created_at)
-    return dict(summary(db, user), items=items, next_cursor=rows[limit-1].id if len(rows) > limit else None)
+        notice, key = notices[item["id"]]
+        item["owner_name"] = names.get(item["owner_id"], item.get("owner_name"))
+        item.update(notice_id=notice.id, unread=notice.read_at is None, uploaded_at=notice.created_at,
+                    upload_batch_id=key)
+    return result
 
 
 @router.post("/updates/read")

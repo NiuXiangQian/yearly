@@ -2,7 +2,7 @@
 
 **简体中文** | [English](en/deployment.md) · [返回首页](../README.md)
 
-家人新上传提醒需将数据库迁移到 `0040_web_push`。网页推送可选，VAPID 私钥和 HTTPS 配置见[家人新上传与回顾](family-updates.md)。
+家人新上传提醒需将数据库迁移到 `0041_upload_batches`。网页推送可选，VAPID 私钥和 HTTPS 配置见[家人新上传与回顾](family-updates.md)。
 
 ## 环境选择
 

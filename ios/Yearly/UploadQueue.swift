@@ -58,7 +58,7 @@ import Photos
     @Published private(set) var items: [UploadItem] = []
     @Published private(set) var batchDraft = BatchDraft()
     @Published var error = ""
-    var running: Bool { !workers.isEmpty }
+    var running: Bool { !workers.isEmpty || !closingBatches.isEmpty }
     @Published private var inFlightBytes: [UUID: Int64] = [:]
     @Published private var uploadActivities: [UUID: Set<UploadActivity>] = [:]
     private var uploadTiming = UploadTiming()
@@ -70,6 +70,7 @@ import Photos
     var scheduleBackgroundWake: ((Date?) -> Void)?
     private var store: UploadStore?
     private var workers: [UUID: Worker] = [:]
+    private var closingBatches: Set<UUID> = []
     private var uploadWorkerCount: Int { workers.values.filter { $0.work == .upload }.count }
     private var suspended = true
     private var deferredForBackgroundExecution = false
@@ -157,6 +158,7 @@ import Photos
             preferences?.batchNameDraft = name
             resetCompletedBatchDraft()
         }
+        if changed { finishSettledBatches() }
         guard changed, backgroundExecution != nil, session.canEdit else { return }
         if uploadGroup.isEmpty {
             let unfinished = confirmedUploadIDs { $0.phase.canPause || $0.phase == .paused || $0.awaitsOriginalApproval }
@@ -411,6 +413,7 @@ import Photos
                 (includePreparing && item.phase.needsPreparation && !item.confirmed)
         }
         guard !targets.isEmpty else { return }
+        let batch = UploadNotificationBatch(id: UUID(), size: targets.filter { !items[$0].requestStarted }.count)
         let requestedPermissions = permissions == UploadPermissions() ? nil : permissions
         let childIDs = childIDs.sorted()
         beginBatchIfNeeded()
@@ -418,6 +421,7 @@ import Photos
         for index in targets {
             items[index].inUploadBatch = true
             if !items[index].requestStarted {
+                items[index].notificationBatch = batch
                 items[index].childIDs = childIDs
                 items[index].batchName = batchName
                 items[index].archiveDate = archiveDate
@@ -599,6 +603,7 @@ import Photos
             let item = items[index]
             pendingResumes.remove(item.id)
             items[index].confirmed = false
+            if !item.requestStarted { items[index].notificationBatch = nil }
             items[index].inUploadBatch = nil
             items[index].retainsCancelledSelection = nil
             if item.phase.needsPreparation { continue }
@@ -758,7 +763,54 @@ import Photos
             reportBackgroundUpdate(.waiting(remaining: count, progress: batchProgress(for: backgroundBatch)))
         }
     }
+    // The server closes a full batch on final verification. For skipped or cancelled
+    // items, keep the batch on disk until the server acknowledges the smaller total.
+    private func finishSettledBatches() {
+        guard let session, session.canEdit, let owner = session.account?.id,
+              owner == configuredOwnerID, let scope = session.cacheScope else { return }
+        let address = session.site.url.absoluteString
+        var groups: [UploadNotificationBatch: [Int]] = [:]
+        for i in items.indices {
+            guard let batch = items[i].notificationBatch, items[i].ownerID == owner,
+                  items[i].site == address, !closingBatches.contains(batch.id) else { continue }
+            groups[batch, default: []].append(i)
+        }
+        for (batch, indices) in groups {
+            guard indices.allSatisfy({ items[$0].isTerminal && workers[items[$0].id] == nil }) else { continue }
+            let completed = indices.filter { items[$0].phase == .complete }.count
+            if completed == 0 || completed == batch.size {
+                for i in indices { items[i].notificationBatch = nil }
+                continue
+            }
+            closingBatches.insert(batch.id)
+            Task { [weak self, weak session] in
+                defer {
+                    self?.closingBatches.remove(batch.id)
+                    if let self, !self.running { self.backgroundExecution?.end() }
+                }
+                for attempt in 0..<4 {
+                    guard let self, let session, self.session === session, session.cacheScope == scope, session.canEdit else { return }
+                    do {
+                        let response: [String: Bool] = try await session.post(
+                            "/family/upload-batches/\(batch.id.uuidString.lowercased())/finish",
+                            json: ["completed": completed], invalidatesLists: false)
+                        guard response["ok"] == true else { return }
+                        for i in self.items.indices where self.items[i].notificationBatch == batch {
+                            self.items[i].notificationBatch = nil
+                        }
+                        try? self.persist()
+                        return
+                    } catch {
+                        guard attempt < 3 else { return } // Retry the persisted group on the next wake-up.
+                        do { try await Task.sleep(for: .seconds(2 << attempt)) } catch { return }
+                    }
+                }
+            }
+        }
+    }
+
     private func start() {
+        finishSettledBatches()
         defer {
             reportBackgroundResult()
             reportBackgroundProgress()
@@ -993,6 +1045,7 @@ import Photos
         prepared.inUploadBatch = current.inUploadBatch
         prepared.childIDs = current.childIDs
         prepared.batchName = current.batchName
+        prepared.notificationBatch = current.notificationBatch
         prepared.archiveDate = current.archiveDate
         prepared.permissions = current.permissions
         prepared.minimumPreparationBytes = nil

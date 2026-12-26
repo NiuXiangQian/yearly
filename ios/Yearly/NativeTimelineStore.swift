@@ -118,6 +118,7 @@ struct NativeTimelineItem: Decodable, Identifiable {
     var timeline_date: String?
     var uploaded_at: String?
     var notice_id: Int?
+    var upload_batch_id: UUID?
     var unread: Bool?
     var diary_id: Int?
     var diary_title: String?
@@ -1009,6 +1010,21 @@ enum NativeAlbumRoute {
 }
 
 /// Consecutive notifications from a single uploader, preserving server order across pages.
+struct NativeUploadAlert: Decodable {
+    let batch_id: UUID
+    let last_id: Int
+    let uploader: String
+    let photos: Int
+    let videos: Int
+
+    var caption: String {
+        var counts = [String]()
+        if photos > 0 { counts.append("\(photos) 张照片") }
+        if videos > 0 { counts.append("\(videos) 个视频") }
+        return uploader + "上传了 " + counts.joined(separator: "和 ")
+    }
+}
+
 struct NativeUploadGroup: Identifiable {
     let id: Int
     var items: [NativeTimelineItem]
@@ -1019,7 +1035,10 @@ struct NativeUploadGroup: Identifiable {
         var firstDate: Date?
         for row in rows {
             let date = row.uploadDate
-            if let first = groups.last?.items.first, let firstDate, let date,
+            if let batch = row.upload_batch_id, groups.last?.items.first?.upload_batch_id == batch {
+                groups[groups.count - 1].items.append(row)
+            } else if row.upload_batch_id == nil, let first = groups.last?.items.first,
+               first.upload_batch_id == nil, let firstDate, let date,
                let owner = first.owner_id, owner == row.owner_id,
                first.batch_name == row.batch_name,
                calendar.isDate(firstDate, inSameDayAs: date),

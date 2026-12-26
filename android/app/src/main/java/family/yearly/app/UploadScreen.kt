@@ -80,7 +80,7 @@ fun UploadScreen(
     val items = allItems.filter { it.site == model.api.currentSite && it.owner == account?.id }
     val selections = items.filter { !it.terminal && !it.confirmed }
     val transfers = items.filter { !it.terminal && it.confirmed }
-    val history = items.filter { it.terminal }.asReversed()
+    val history = items.filter { it.terminal && !it.historyCleared }.asReversed()
     val readyItems = selections.filter { it.phase == "ready" }
     var excludedReady by rememberSaveable { mutableStateOf<Set<String>>(emptySet()) }
     val ready = readyItems.filterNot { it.id in excludedReady }

@@ -1,6 +1,7 @@
 """Opt-in Web Push. Keep provider requests out of upload transactions."""
 import asyncio
 import base64
+import json
 import logging
 import re
 from contextlib import asynccontextmanager, suppress
@@ -14,8 +15,8 @@ from sqlalchemy.exc import IntegrityError
 
 from .config import settings
 from .db import SessionLocal, get_db, now
-from .family_updates import inbox, private_response
-from .models import UploadNotice, User, UserSession, WebPushTarget
+from .family_updates import batch_summaries, private_response
+from .models import User, UserSession, WebPushTarget
 from .security import current_user, digest
 
 router = APIRouter(prefix="/api/family/push", tags=["family"], dependencies=[Depends(private_response)])
@@ -104,7 +105,11 @@ def enqueue(db, notices):
         return
     db.flush()
     due = now() + timedelta(seconds=15)
+    scheduled = set()
     for notice in notices:
+        if notice.user_id in scheduled:
+            continue
+        scheduled.add(notice.user_id)
         sessions = select(UserSession.id).where(UserSession.user_id == notice.user_id, UserSession.expires_at > now())
         db.execute(update(WebPushTarget).where(WebPushTarget.session_id.in_(sessions)).values(
             first_notice=func.least(func.coalesce(WebPushTarget.first_notice, notice.id), notice.id),
@@ -113,7 +118,7 @@ def enqueue(db, notices):
         ).execution_options(synchronize_session=False))
 
 
-def send(subscription):
+def send(subscription, batches):
     import requests
     from pywebpush import WebPushException, webpush
 
@@ -126,9 +131,10 @@ def send(subscription):
         client.trust_env = False
         try:
             response = webpush(
-                subscription_data(subscription), data='{"kind":"family-upload"}',
+                subscription_data(subscription),
+                data=json.dumps({"kind": "family-upload", "batches": batches}, ensure_ascii=False),
                 vapid_private_key=cfg.web_push_private_key_path, vapid_claims={"sub": cfg.allowed_origin},
-                ttl=600, timeout=8, requests_session=client, headers={"Topic": "yearly-family"},
+                ttl=600, timeout=8, requests_session=client,
             )
             return response.status_code
         except WebPushException as exc:
@@ -148,8 +154,9 @@ def deliver_one(factory=SessionLocal):
             db.delete(target)
             db.commit()
             return True
-        pending = inbox(user).where(UploadNotice.read_at.is_(None), UploadNotice.id >= target.first_notice)
-        if not db.scalar(pending.limit(1)):
+        # Keep the encrypted payload small even with long Unicode display names.
+        pending = batch_summaries(db, user, target.first_notice - 1, limit=7)
+        if not pending:
             target.first_notice = target.due_at = None
             db.commit()
             return True
@@ -157,7 +164,7 @@ def deliver_one(factory=SessionLocal):
         tid, revision, subscription, attempts = target.id, target.revision, target.subscription, target.attempts
         db.commit()
     try:
-        code = send(subscription)
+        code = send(subscription, pending[:6])
     except Exception:
         # Provider exceptions can contain subscription credentials.
         code = 503
@@ -171,7 +178,13 @@ def deliver_one(factory=SessionLocal):
         else:
             if not 200 <= code < 300:
                 logging.warning("Family push failed (HTTP %d)", code)
-            db.execute(update(WebPushTarget).where(*same).values(first_notice=None, due_at=None, attempts=0))
+            row = db.get(WebPushTarget, tid, with_for_update=True)
+            if row and row.subscription == subscription:
+                # A new batch can arrive while the network request is in flight.
+                more = len(pending) > 6 or row.revision != revision
+                row.first_notice = pending[:6][-1]["last_id"] + 1 if more else None
+                row.due_at = now() if more else None
+                row.attempts = 0
         db.commit()
     return True
 

@@ -86,7 +86,7 @@ def test_encrypted_delivery_merged_and_redirects_disabled(context, subscribed, m
 
 @pytest.mark.parametrize("action", ["read", "hidden", "expired", "logout", "disable"])
 def test_cancel_pending(context, subscribed, monkeypatch, action):
-    monkeypatch.setattr(web_push, "send", lambda _: pytest.fail("must not send"))
+    monkeypatch.setattr(web_push, "send", lambda *_: pytest.fail("must not send"))
     mid = upload(context)["media_id"]
     due(context)
     c = login(context, "viewer")
@@ -116,11 +116,11 @@ def test_cancel_pending(context, subscribed, monkeypatch, action):
 def test_retry_and_provider_gone(context, subscribed, monkeypatch):
     upload(context)
     due(context)
-    monkeypatch.setattr(web_push, "send", lambda _: 503)
+    monkeypatch.setattr(web_push, "send", lambda *_: 503)
     assert web_push.deliver_one(context.db)
     assert not web_push.deliver_one(context.db)
     due(context)
-    monkeypatch.setattr(web_push, "send", lambda _: 410)
+    monkeypatch.setattr(web_push, "send", lambda *_: 410)
     assert web_push.deliver_one(context.db)
     assert not login(context, "viewer").get(url).json()["enabled"]
 
@@ -134,3 +134,32 @@ def test_invalid_subscriptions_are_not_saved(context, subscribed):
     del c.headers["X-CSRF-Token"]
     assert c.put(url, json=subscribed).status_code == 403
     assert c.delete(url).status_code == 403
+
+
+def test_separate_batch_alerts_survive_backlog_and_arrival_during_send(context, subscribed, monkeypatch):
+    from uuid import uuid4
+
+    delivered = []
+    groups = [str(uuid4()) for _ in range(9)]
+
+    def send(subscription, batches):
+        assert subscription == subscribed
+        delivered.append(batches)
+        if len(delivered) == 1:
+            upload(context, upload_batch={"id": groups[-1], "size": 1})
+        return 201
+
+    monkeypatch.setattr(web_push, "send", send)
+    upload(context, upload_batch={"id": groups[0], "size": 2})
+    assert not web_push.deliver_one(context.db)
+    upload(context, upload_batch={"id": groups[0], "size": 2})
+    for key in groups[1:-1]:
+        upload(context, upload_batch={"id": key, "size": 1})
+    due(context)
+    assert web_push.deliver_one(context.db)
+    assert web_push.deliver_one(context.db)
+    assert not web_push.deliver_one(context.db)
+    assert [row["batch_id"] for page in delivered for row in page] == groups
+    assert [row["photos"] for page in delivered for row in page] == [2] + [1] * 8
+    assert all(set(row) == {"batch_id", "uploader", "photos", "videos", "last_id"}
+               for page in delivered for row in page)

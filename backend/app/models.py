@@ -525,6 +525,22 @@ class MediaDuplicatePair(Base, Timestamp):
     status: Mapped[str] = mapped_column(String(16), default="pending")
 
 
+class UploadBatch(Base):
+    """One confirmation of an upload queue. Independent of the editable batch name."""
+    __tablename__ = "upload_batch"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    owner_id: Mapped[int] = mapped_column(ForeignKey("sys_user.id", ondelete="CASCADE"))
+    expected: Mapped[int] = mapped_column(Integer)
+    completed: Mapped[int] = mapped_column(Integer, default=0)
+    closed_at: Mapped[datetime | None] = mapped_column(DT)
+
+
+class UploadBatchItem(Base):
+    __tablename__ = "upload_batch_item"
+    media_id: Mapped[int] = mapped_column(ForeignKey("media.id", ondelete="CASCADE"), primary_key=True)
+    batch_id: Mapped[str] = mapped_column(ForeignKey("upload_batch.id", ondelete="CASCADE"), index=True)
+
+
 class UploadNotice(Base):
     __tablename__ = "upload_notice"
     __table_args__ = (

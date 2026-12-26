@@ -130,6 +130,12 @@ struct UploadPermissions: Codable, Equatable {
     var adminsOnly = false
 }
 
+/// One explicit confirmation, independent of the editable album label.
+struct UploadNotificationBatch: Codable, Hashable {
+    let id: UUID
+    let size: Int
+}
+
 struct UploadItem: Codable, Identifiable {
     var id = UUID()
     let assetIdentifier: String
@@ -149,6 +155,7 @@ struct UploadItem: Codable, Identifiable {
     var minimumPreparationBytes: Int64?
     var childIDs: [Int] = []
     var batchName = ""
+    var notificationBatch: UploadNotificationBatch?
     var archiveDate: String?
     var permissions: UploadPermissions?
     var confirmed = false
@@ -218,6 +225,9 @@ struct UploadItem: Codable, Identifiable {
         json["files"] = resources.map(\.specification)
         json["child_ids"] = childIDs
         json["batch_name"] = batchName
+        if let notificationBatch {
+            json["upload_batch"] = ["id": notificationBatch.id.uuidString.lowercased(), "size": notificationBatch.size]
+        }
         if let replacePendingMediaID { json["replace_pending_media_id"] = replacePendingMediaID }
         json["timeline_date"] = archiveDate as Any? ?? NSNull()
         if let permissions {

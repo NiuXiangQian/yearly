@@ -15,11 +15,36 @@ class AlbumNavigationTest {
         assertFalse(FamilyAlerts.isUntouchedDefault(storedOff = false, channelExists = true))
     }
 
-    @Test fun alertOnlyForNewUnreadUploads() {
-        assertTrue(FamilyAlerts.isNewArrival(unread = 3, latest = 103, previous = 100))
-        assertFalse(FamilyAlerts.isNewArrival(unread = 3, latest = 103, previous = 103))
-        assertFalse(FamilyAlerts.isNewArrival(unread = 1, latest = 101, previous = 103))
-        assertFalse(FamilyAlerts.isNewArrival(unread = 0, latest = 0, previous = 103))
+    @Test fun confirmedBatchesHaveSeparateReceiptsAndCaptions() {
+        val first = "e97be90e-1c0d-482d-87fe-38f2cebfd88f"
+        val second = "e97be90e-1c0d-482d-87fe-38f2cebfd88a"
+        val response = json("unread" to 33, "batches" to listOf(
+            json("batch_id" to first, "last_id" to 130, "uploader" to "糖果的爸爸", "photos" to 30, "videos" to 0),
+            json("batch_id" to second, "last_id" to 133, "uploader" to "妈妈", "photos" to 2, "videos" to 1),
+        ))
+        val alerts = FamilyAlerts.arrivals(response, 100)
+        assertEquals(listOf("糖果的爸爸上传了 30 张照片", "妈妈上传了 2 张照片和 1 个视频"), alerts.map { it.caption })
+        assertEquals(second, FamilyAlerts.arrivals(response, 130).single().id)
+        assertTrue(FamilyAlerts.arrivals(response, 133).isEmpty())
+        assertTrue(FamilyAlerts.arrivals(json("unread" to 5), 0).isEmpty())
+        assertNull(FamilyAlerts.validId("$first&before=1"))
+        val rows = listOf(photo(1, 0), photo(2, 1), photo(3, 22))
+        rows[0].raw.put("upload_batch_id", first)
+        rows[1].raw.put("upload_batch_id", second)
+        rows[2].raw.put("upload_batch_id", second)
+        assertEquals(listOf(1, 2), albumGroups(rows, true, false).map { it.items.size })
+    }
+
+    @Test fun batchRestoresAcrossRetryAndSettlesOnlyAfterLastItem() {
+        val group = UploadNotificationBatch(java.util.UUID.randomUUID().toString(), 3)
+        val first = UploadItem("item", "album", 1, "source", "photo.jpg", "image/jpeg",
+            phase = "complete", confirmed = true, requestStarted = true, notificationBatch = group)
+        val retry = UploadItem.parse(first.copy(id = "two", phase = "uploading").serialize())
+        val skipped = first.copy(id = "three", phase = "skipped")
+        assertEquals(group, retry.notificationBatch)
+        assertNull(group.completedCount(listOf(first, retry, skipped)))
+        assertEquals(2, group.completedCount(listOf(first, retry.copy(phase = "complete"), skipped)))
+        assertEquals(1, group.completedCount(listOf(first, retry.copy(phase = "cancelled"), skipped)))
     }
 
     private fun photo(id: Int, minutes: Long, owner: Int? = 7, batch: String = "海边", day: String = "2026-10-01"): Memory {

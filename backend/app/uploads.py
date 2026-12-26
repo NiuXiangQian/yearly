@@ -17,7 +17,7 @@ from .storage import get_storage, verify_object
 from .cos_storage import UPLOAD_PART_SIZE
 from .config import settings
 from .visibility import visible_query
-from .family_updates import notify_family
+from .family_updates import notify_family, register_batch_item
 
 router = APIRouter(prefix="/api/uploads", tags=["uploads"])
 EXTENSIONS = {
@@ -95,7 +95,7 @@ def create_upload(
     # cannot prevent two family members reserving the same originals concurrently.
     # Use an existing stable row; no MySQL-8 feature or schema migration is needed.
     db.scalar(select(User.id).order_by(User.id).limit(1).with_for_update())
-    # Opt-in for durable native clients. Existing browser requests keep their behavior.
+    # Each item keeps a stable create key across retries of a confirmed set.
     # The shared creation lock also serializes first-use receipts without a JSON unique index.
     # The receipt lives in existing metadata and refers to the same stored tasks on retry.
     receipt = None
@@ -108,7 +108,8 @@ def create_upload(
         fingerprint = hashlib.sha256(
             json.dumps(
                 {
-                    **data.model_dump(mode="json", exclude=permission_fields | replacement_field),
+                    **data.model_dump(mode="json", exclude=permission_fields | replacement_field | {"upload_batch"}),
+                    **data.model_dump(mode="json", include={"upload_batch"}, exclude_none=True),
                     **permissions,
                     **data.model_dump(include=replacement_field, exclude_none=True),
                 },
@@ -271,12 +272,14 @@ def create_upload(
         }
     created_at = now()
     fields = data.model_dump(
-        exclude={"files", "metadata", "child_ids", "time_source"} | permission_fields | replacement_field,
+        exclude={"files", "metadata", "child_ids", "time_source", "upload_batch"} | permission_fields | replacement_field,
     )
     media = Media(**fields, **permissions, owner_id=user.id, original_time_source=data.time_source)
     apply_time(media)
     db.add(media)
     db.flush()
+    if media.purpose == "memory":
+        register_batch_item(db, media, data.upload_batch)
     set_children(db, media.id, data.child_ids, MediaChild)
     db.add(
         MediaMetadata(

@@ -2,7 +2,7 @@
 
 [简体中文](../deployment.md) | **English** · [Home](../../README.en.md)
 
-For family notifications, apply migrations through `0040_web_push`. See [family updates](family-updates.md) for the optional VAPID key and HTTPS requirements.
+For family notifications, apply migrations through `0041_upload_batches`. See [family updates](family-updates.md) for the optional VAPID key and HTTPS requirements.
 
 ## Environment selection
 

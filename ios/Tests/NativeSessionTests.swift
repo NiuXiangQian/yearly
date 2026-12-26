@@ -260,6 +260,15 @@ private final class SessionHTTP: URLProtocol {
         precondition(groups.map(\.id) == [100, 98, 97, 96, 95, 94])
         precondition(groups[0].unread == 1 && groups[0].items.count == 2)
         precondition(groups.flatMap(\.items).map(\.id) == rows.map(\.id))
+        var batches = rows
+        let alert = try JSONDecoder().decode(NativeUploadAlert.self, from: Data(#"""
+        {"batch_id":"e97be90e-1c0d-482d-87fe-38f2cebfd88f","uploader":"糖果的爸爸","last_id":100,"photos":30,"videos":0}
+        """#.utf8))
+        precondition(alert.caption == "糖果的爸爸上传了 30 张照片")
+        batches[0].upload_batch_id = UUID()
+        batches[1].upload_batch_id = alert.batch_id
+        batches[2].upload_batch_id = alert.batch_id
+        precondition(NativeUploadGroup.grouped(batches, calendar: calendar).map(\.id) == [100, 99, 97, 96, 95, 94])
         let recent = NativeAlbumRoute.recent.makeStore(session: session)
         precondition(recent.usesUploadOrder && !recent.hasFilters)
         let saved = NativeAlbumRoute.favorites.makeStore(session: session)

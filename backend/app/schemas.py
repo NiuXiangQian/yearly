@@ -1,5 +1,6 @@
 from datetime import date, datetime, time
 from typing import Annotated, Literal
+from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 
@@ -86,7 +87,13 @@ class FileIn(BaseModel):
         return value
 
 
+class UploadBatchIn(BaseModel):
+    id: UUID
+    size: int = Field(ge=1, le=1_000_000, strict=True)
+
+
 class UploadIn(BaseModel):
+    upload_batch: UploadBatchIn | None = None
     replace_pending_media_id: int | None = Field(default=None, ge=1)
     purpose: Literal["memory", "avatar"] = "memory"
     share_allowed: bool | None = None

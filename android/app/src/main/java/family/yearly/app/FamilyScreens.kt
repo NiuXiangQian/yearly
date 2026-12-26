@@ -53,15 +53,16 @@ private fun FamilyAlertToggle(model: AppModel) {
         })
     }
     if (blocked) TextButton(onClick = ::openSettings) { Text("在系统设置中允许通知") }
-    else Text("后台检查由系统调度，提醒可能延迟。", style = MaterialTheme.typography.bodySmall)
+    else Text("每批完成后提醒一次，通知会显示上传人和数量。点按可查看这一批。后台检查可能延迟。", style = MaterialTheme.typography.bodySmall)
 }
 
 @Composable
 fun FamilyList(model: AppModel, destination: Destination, close: (() -> Unit)?, navigate: (Destination) -> Unit) {
     val inbox = destination.page == "inbox"
+    val focused = inbox && destination.resource.isNotBlank()
     val recent = destination.page == "recent"
     val title = when (destination.page) {
-        "inbox" -> "动态"
+        "inbox" -> if (focused) "本次上传" else "动态"
         "recent" -> "最近加入"
         "selection" -> "本次上传"
         "profile-album" -> Profile(requireNotNull(destination.raw)).label + "的相册"
@@ -103,7 +104,7 @@ fun FamilyList(model: AppModel, destination: Destination, close: (() -> Unit)?, 
     }
     var handledRequest by rememberSaveable { mutableIntStateOf(0) }
     LaunchedEffect(feed.unreadOnly, feed.newestRequest, model.revision) {
-        val revealNewest = handledRequest != feed.newestRequest || (inbox && model.latestNotice > feed.loadedThrough)
+        val revealNewest = handledRequest != feed.newestRequest || (inbox && !focused && model.latestNotice > feed.loadedThrough)
         if (revealNewest) {
             handledRequest = feed.newestRequest
             list.scrollToItem(0)
@@ -140,7 +141,7 @@ fun FamilyList(model: AppModel, destination: Destination, close: (() -> Unit)?, 
             IconButton(::refresh, enabled = !feed.loading) { Icon(Icons.Outlined.Refresh, "刷新") }
         }
         if (close == null) AlbumHeading(title, actions) else PageBar(title, close, actions = actions)
-        if (inbox) {
+        if (inbox && !focused) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(!feed.unreadOnly, { changeMode(false) }, { Text("全部动态") }, Modifier.weight(1f))
                 FilterChip(feed.unreadOnly, { changeMode(true) }, { Text("未读 ${model.unread}") }, Modifier.weight(1f))
@@ -152,12 +153,13 @@ fun FamilyList(model: AppModel, destination: Destination, close: (() -> Unit)?, 
         LazyColumn(state = list, contentPadding = PaddingValues(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             if (visible.isEmpty() && !feed.loading && feed.failure.isBlank() && feed.next == null) item {
                 EmptyState(when {
+                    focused -> "这批影像已不可见，照片可能已删除或权限已更改"
                     feed.unreadOnly -> "动态都看完了"
                     inbox -> "还没有新动态"
                     destination.page == "favorites" -> "点照片下方的爱心，就能在这里找到它"
                     else -> "这里还没有影像"
                 })
-                if (inbox) TextButton({
+                if (inbox && !focused) TextButton({
                     if (feed.unreadOnly) changeMode(false) else settings = true
                 }, Modifier.fillMaxWidth()) { Text(if (feed.unreadOnly) "查看全部动态" else "设置上传提醒") }
             }
@@ -173,7 +175,7 @@ fun FamilyList(model: AppModel, destination: Destination, close: (() -> Unit)?, 
                         verticalAlignment = Alignment.CenterVertically) {
                         if (inbox) {
                             Column(Modifier.weight(1f)) {
-                                Text("${first.uploader} 上传了 ${group.items.size} 项", style = MaterialTheme.typography.titleMedium)
+                                Text(feed.batchCaption ?: "${first.uploader} 上传了 ${group.items.size} 项", style = MaterialTheme.typography.titleMedium)
                                 val date = first.uploadedAt?.format(DateTimeFormatter.ofPattern("M月d日 HH:mm")).orEmpty()
                                 Text(listOf(date, first.raw.text("batch_name")).filter { it.isNotBlank() }.joinToString(" · "),
                                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -183,7 +185,7 @@ fun FamilyList(model: AppModel, destination: Destination, close: (() -> Unit)?, 
                     }
                 }
                 val limit = columns * 3
-                val collapsed = inbox && group.items.size > limit && group.key !in expanded
+                val collapsed = inbox && !focused && group.items.size > limit && group.key !in expanded
                 val shown = if (collapsed) group.items.take(limit) else group.items
                 shown.chunked(columns).forEach { row ->
                     item("row-" + row.first().key) {
@@ -201,7 +203,7 @@ fun FamilyList(model: AppModel, destination: Destination, close: (() -> Unit)?, 
             } else if (feed.next != null) item("more") {
                 LaunchedEffect(feed.next) { task.launch { feed.load(model, destination, AlbumLoad.OLDER) } }
                 TextButton({ task.launch { feed.load(model, destination, AlbumLoad.OLDER) } }, Modifier.fillMaxWidth()) {
-                    Text("查看更早的影像")
+                    Text(if (focused) "查看更多" else "查看更早的影像")
                 }
             }
         }

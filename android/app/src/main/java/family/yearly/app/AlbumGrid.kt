@@ -116,7 +116,13 @@ internal fun albumGroups(rows: List<Memory>, inbox: Boolean, recent: Boolean): L
         val first = group?.first()
         val owner = first?.raw?.optionalInt("owner_id")
         val date = first?.uploadedAt
-        if (group != null && first != null && owner != null && owner == item.raw.optionalInt("owner_id") &&
+        val batch = item.raw.text("upload_batch_id")
+        if (batch.isNotEmpty() && group != null && first?.raw?.text("upload_batch_id") == batch) {
+            group.add(item)
+            continue
+        }
+        if (group != null && first != null && batch.isEmpty() && first.raw.text("upload_batch_id").isEmpty() &&
+            owner != null && owner == item.raw.optionalInt("owner_id") &&
             first.raw.text("batch_name") == item.raw.text("batch_name") && date != null && item.uploadedAt != null &&
             first.uploadedDay == item.uploadedDay &&
             Duration.between(date, item.uploadedAt).abs() <= Duration.ofMinutes(10)

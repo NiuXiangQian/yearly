@@ -29,6 +29,7 @@ import { useYearly } from "../stores/yearly";
 import { api, post, notify, bytes } from "../lib/api";
 import { inspectFile, type Inspected } from "../lib/metadata";
 import { directUpload } from "../lib/upload";
+import { UploadConfirmation, uploadId, validBatchId } from "../lib/upload-batches";
 import { iosLivePhotoBridge, pickIOSLivePhoto } from "../lib/ios-live-photo";
 import ChildPicker from "../components/ChildPicker.vue";
 const yearly = useYearly(),
@@ -123,6 +124,8 @@ function dropItem(target: any) {
 const accepted =
   "image/*,video/*,.jpg,.jpeg,.png,.heic,.heif,.webp,.dng,.cr2,.cr3,.nef,.arw,.orf,.rw2,.raf,.mp4,.mov";
 onMounted(async () => {
+  window.addEventListener("online", retryClosedBatches);
+  retryClosedBatches();
   try {
     await yearly.load();
     if (typeof route.query.folder === "string") {
@@ -316,7 +319,39 @@ function pastePhotos(event: ClipboardEvent) {
   }
   void addFiles(files, undefined, true);
 }
+const settling = new Set<string>();
+async function closeBatch(id: string, completed: number) {
+  if (settling.has(id)) return;
+  const key = family.scope + ":finish:" + id;
+  settling.add(id);
+  try {
+    localStorage.setItem(key, String(completed));
+    await post("/family/upload-batches/" + id + "/finish", { completed }, { invalidateLists: false });
+    localStorage.removeItem(key);
+  } catch (error) {
+    notify(error);
+  } finally {
+    settling.delete(id);
+  }
+}
+function retryClosedBatches() {
+  if (!family.scope || !yearly.canEdit) return;
+  const prefix = family.scope + ":finish:";
+  for (const key of Object.keys(localStorage)) {
+    if (!key.startsWith(prefix)) continue;
+    const id = validBatchId(key.slice(prefix.length));
+    const completed = Number(localStorage.getItem(key));
+    if (id && Number.isSafeInteger(completed) && completed > 0) void closeBatch(id, completed);
+  }
+}
+function settle(item: any, added: boolean) {
+  const confirmation: UploadConfirmation | undefined = item.confirmation;
+  if (!confirmation) return;
+  const completed = confirmation.settle(item.id, added);
+  if (completed !== undefined) return closeBatch(confirmation.group.id, completed);
+}
 function remove(item: any) {
+  void settle(item, false);
   if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
   queue.value = queue.value.filter((q) => q.id !== item.id);
 }
@@ -379,6 +414,14 @@ async function uploadAll(targets = pendingSelected.value, moveDates?: boolean) {
     dateReview.value = [...targets];
     return;
   }
+  const fresh = targets.filter(item => item.status !== "complete" && !item.tasks && !item.confirmation);
+  if (fresh.length) {
+    const confirmation = new UploadConfirmation(fresh.map(item => item.id));
+    for (const item of fresh) {
+      item.confirmation = confirmation;
+      item.requestKey = uploadId();
+    }
+  }
   busy.value = true;
   family.selection = [];
   duplicateNames.value = [];
@@ -402,6 +445,7 @@ async function uploadAll(targets = pendingSelected.value, moveDates?: boolean) {
                 ? targetFolder.value.id
                 : null,
             batch_name: batchName.value.trim(),
+            upload_batch: item.confirmation.group,
             timeline_date:
               moveDates && fileDay(item)
                 ? fileDay(item)
@@ -440,7 +484,7 @@ async function uploadAll(targets = pendingSelected.value, moveDates?: boolean) {
               item.corrected_offset_minutes === ""
                 ? null
                 : item.corrected_offset_minutes,
-          });
+          }, { headers: { "Idempotency-Key": item.requestKey } });
           item.tasks = data.tasks;
           item.media_id = data.media_id;
           item.timeline_day = data.timeline_day;
@@ -473,6 +517,7 @@ async function uploadAll(targets = pendingSelected.value, moveDates?: boolean) {
         item.status = "complete";
         if (!item.duplicate && item.media_id && !family.selection.includes(item.media_id)) family.selection.push(item.media_id);
         item.progress = 100;
+        await settle(item, !item.duplicate);
       } catch (e) {
         item.status = "failed";
         item.error = e instanceof Error ? e.message : t("上传失败");
@@ -529,6 +574,7 @@ async function resumeFile(e: Event) {
 }
 const notifySuccess = ref(false);
 onBeforeUnmount(() => {
+  window.removeEventListener("online", retryClosedBatches);
   nativeImport.abort();
   queue.value.forEach((q) => q.previewUrl && URL.revokeObjectURL(q.previewUrl));
 });

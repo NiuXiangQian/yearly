@@ -5,6 +5,7 @@ import UserNotifications
 struct NativeInboxSummary: Decodable {
     let unread: Int
     let latest_id: Int
+    var batches: [NativeUploadAlert]?
 }
 
 @MainActor
@@ -12,24 +13,51 @@ final class FamilyAlerts: ObservableObject {
     static let shared = FamilyAlerts()
     nonisolated static let identifier = "yearly.family.upload"
     static let refreshID = (Bundle.main.bundleIdentifier ?? "family.yearly.app") + ".family-refresh"
-    @Published var presentInbox = false
+    @Published private(set) var presentInbox = false
     @Published private(set) var newestRequest = 0
-    func showNewest() {
+    @Published private(set) var focusedBatchID: UUID?
+    @Published private(set) var toasts: [NativeUploadAlert] = []
+    private var delivering = false
+
+    func openBatch(_ id: UUID) {
+        focusedBatchID = id
         newestRequest += 1
-        consumeInboxRequest()
+        presentInbox = true
+        if toasts.first?.batch_id == id { dismissToast() }
     }
-    var viewingInbox = false
-    func consumeInboxRequest() {
-        presentInbox = false
-        toast = false
+
+    func showNewest() {
+        focusedBatchID = nil
+        newestRequest += 1
+    }
+
+    func consumeInboxRequest() { presentInbox = false }
+
+    func dismissToast() {
+        if !toasts.isEmpty { toasts.removeFirst() }
+        scheduleDismissal()
+    }
+
+    private func scheduleDismissal() {
         hideToast?.cancel()
+        guard !toasts.isEmpty else { return }
+        hideToast = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(6)) } catch { return }
+            self?.dismissToast()
+        }
+    }
+
+    private func clearDelivered() {
+        center.getDeliveredNotifications { notifications in
+            let ids = notifications.map { $0.request.identifier }.filter { $0.hasPrefix(Self.identifier + ".") }
+            if !ids.isEmpty { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids) }
+        }
     }
     @Published private(set) var unread = 0
     @Published private(set) var latest = 0
     @Published private(set) var enabled = false
     @Published private(set) var permissionDenied = false
     @Published private(set) var requestingPermission = false
-    @Published private(set) var toast = false
     private var scope: String?
     private(set) var revision = 0
     private var hideToast: Task<Void, Never>?
@@ -40,13 +68,15 @@ final class FamilyAlerts: ObservableObject {
         guard account != scope else { return }
         if scope != nil {
             presentInbox = false
-            center.removeDeliveredNotifications(withIdentifiers: [Self.identifier])
+            focusedBatchID = nil
+            clearDelivered()
         }
         revision += 1
         scope = account
         unread = 0
         latest = 0
-        toast = false
+        toasts.removeAll()
+        hideToast?.cancel()
         enabled = false
         permissionDenied = false
         if account == nil { cancelDelivery() }
@@ -93,7 +123,7 @@ final class FamilyAlerts: ObservableObject {
     private func cancelDelivery() {
         enabled = false
         BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.refreshID)
-        center.removeDeliveredNotifications(withIdentifiers: [Self.identifier])
+        clearDelivered()
     }
 
     func schedule() {
@@ -109,40 +139,45 @@ final class FamilyAlerts: ObservableObject {
         unread = result.unread
         latest = result.latest_id
         if unread == 0 {
-            toast = false
-            center.removeDeliveredNotifications(withIdentifiers: [Self.identifier])
+            toasts.removeAll()
+            hideToast?.cancel()
+            clearDelivered()
         }
-        defaults.set(result.latest_id, forKey: "family-last|" + account)
     }
 
     @discardableResult func refresh(_ session: NativeSession, background: Bool = false) async -> Bool {
         guard let account = session.cacheScope else { return false }
         bind(account)
         let request = revision
+        let key = "family-batch-last|" + account
+        let previous = defaults.integer(forKey: key)
         do {
-            let value: NativeInboxSummary = try await session.get("/family/updates/summary", refresh: true)
+            let value: NativeInboxSummary = try await session.get("/family/updates/summary?after=\(previous)", refresh: true)
             guard account == session.cacheScope, account == scope, request == revision, !Task.isCancelled else { return false }
-            let key = "family-last|" + account
-            let previous = defaults.integer(forKey: key)
-            let changed = value.latest_id > previous && value.unread > 0
+            if value.latest_id > latest { session.uploadCompleted() }
             update(value, scope: account)
-            if changed { session.uploadCompleted() }
-            if changed && !presentInbox && (background || !viewingInbox) {
-                if background && enabled {
+            // A page load or read can change the unread count but must never acknowledge an alert.
+            guard !delivering else { return true }
+            delivering = true
+            defer { delivering = false }
+            for batch in value.batches ?? [] where batch.last_id > defaults.integer(forKey: key) {
+                guard account == session.cacheScope, account == scope, !Task.isCancelled else { return false }
+                if background {
+                    guard enabled else { return false }
                     let content = UNMutableNotificationContent()
-                    content.title = "家庭相册有新上传"
-                    content.body = "家人有新上传，点按查看。"
+                    content.title = batch.caption
+                    content.body = "点按查看本次上传"
                     content.sound = .default
                     content.threadIdentifier = Self.identifier
-                    try await center.add(UNNotificationRequest(identifier: Self.identifier, content: content, trigger: nil))
-                } else if !background {
-                    toast = true
-                    hideToast?.cancel()
-                    hideToast = Task {
-                        try? await Task.sleep(for: .seconds(5))
-                        if !Task.isCancelled { toast = false }
-                    }
+                    let id = batch.batch_id.uuidString.lowercased()
+                    content.userInfo = ["upload_batch_id": id]
+                    try await center.add(UNNotificationRequest(identifier: Self.identifier + "." + id,
+                                                               content: content, trigger: nil))
+                } else {
+                    toasts.append(batch)
+                    if toasts.count == 1 { scheduleDismissal() }
                 }
+                defaults.set(batch.last_id, forKey: key)
             }
             return true
         } catch { return false }
@@ -152,6 +187,7 @@ final class FamilyAlerts: ObservableObject {
 struct NativeFamilyInbox: View {
     struct Page: Decodable {
         var items: [NativeTimelineItem]
+        var batch: NativeUploadAlert?
         let next_cursor: Int?
         let unread: Int
         let latest_id: Int
@@ -167,6 +203,7 @@ struct NativeFamilyInbox: View {
     @State private var loaded = false
     @State private var loadedKey = ""
     @State private var groups: [NativeUploadGroup] = []
+    @State private var batchSummary: NativeUploadAlert?
     @Environment(\.scenePhase) private var phase
     @State private var rows: [NativeTimelineItem] = []
     @State private var cursor: Int?
@@ -182,12 +219,15 @@ struct NativeFamilyInbox: View {
     @State private var generation = 0
     @State private var scrollReset = 0
     @State private var retryPage = false
-    @State private var queuedRefresh = false
+    private var focused: Bool { alerts.focusedBatchID != nil }
+    private var resultKey: String {
+        "\(store.session.cacheScope ?? "")|\(alerts.focusedBatchID?.uuidString ?? "all")|\(!focused && unreadOnly)"
+    }
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                NativePageHeading(title: "动态") {
+                NativePageHeading(title: focused ? "本次上传" : "动态") {
                     Button("标为已读") { confirmRead = true }
                         .font(.subheadline.weight(.medium)).frame(minHeight: 44)
                         .disabled(busy || !rows.contains { $0.unread == true })
@@ -196,11 +236,19 @@ struct NativeFamilyInbox: View {
                             .frame(width: 44, height: 44).contentShape(Rectangle())
                     }.accessibilityLabel("通知设置").accessibilityIdentifier("updates-settings")
                 }
-                Picker("通知范围", selection: $unreadOnly) {
-                    Text("全部动态").tag(false)
-                    Text("未读 \(alerts.unread)").tag(true)
-                }.pickerStyle(.segmented).padding(.horizontal, 18).padding(.vertical, 8)
-                if !busy && alerts.latest > loadedThrough && loaded && error.isEmpty {
+                if focused {
+                    Button { alerts.showNewest() } label: {
+                        Label("全部动态", systemImage: "chevron.left").frame(minHeight: 44)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 18)
+                    .accessibilityIdentifier("updates-all")
+                } else {
+                    Picker("通知范围", selection: $unreadOnly) {
+                        Text("全部动态").tag(false)
+                        Text("未读 \(alerts.unread)").tag(true)
+                    }.pickerStyle(.segmented).padding(.horizontal, 18).padding(.vertical, 8)
+                }
+                if !focused && alerts.toasts.isEmpty && !busy && alerts.latest > loadedThrough && loaded && error.isEmpty {
                     Button("有新上传，点按查看") { alerts.showNewest() }
                         .buttonStyle(NativeActionStyle(kind: .secondary)).padding(.horizontal, 16)
                 }
@@ -209,7 +257,7 @@ struct NativeFamilyInbox: View {
                         if rows.isEmpty && !busy && error.isEmpty && loaded {
                             emptyState
                         }
-                        ForEach(groups) { group in
+                        ForEach(loadedKey == resultKey ? groups : []) { group in
                             updateGroup(group)
                         }
                         if !error.isEmpty {
@@ -220,7 +268,7 @@ struct NativeFamilyInbox: View {
                         } else if busy {
                             ProgressView().frame(maxWidth: .infinity)
                         } else if cursor != nil {
-                            Button("查看更早的上传") { Task { await load(more: true) } }
+                            Button(focused ? "查看更多" : "查看更早的上传") { Task { await load(more: true) } }
                                 .frame(maxWidth: .infinity, minHeight: 44)
                                 .onAppear { Task { await load(more: true) } }
                         }
@@ -236,16 +284,20 @@ struct NativeFamilyInbox: View {
                 Button("取消", role: .cancel) {}
             }
             .sheet(isPresented: $showSettings) { alertSettings }
-            .task(id: "\(store.session.cacheScope ?? "")|\(unreadOnly)") {
-                let key = "\(store.session.cacheScope ?? "")|\(unreadOnly)"
+            .task(id: resultKey) {
+                let key = resultKey
+                if focused { unreadOnly = false }
                 if key != loadedKey {
-                    rows = []; groups = []; cursor = nil; loaded = false; expanded.removeAll()
+                    rows = []; groups = []; batchSummary = nil; cursor = nil; loaded = false; expanded.removeAll()
                     loadedKey = key
                 }
                 if !loaded || alerts.latest > loadedThrough { await load() }
             }
             .onChange(of: alerts.newestRequest) { _ in
-                if selection == nil { showNewest() } else { queuedRefresh = true }
+                showSettings = false
+                confirmRead = false
+                if selection != nil { selection = nil }
+                if resultKey == loadedKey { showNewest() }
             }
             .onChange(of: active) { nowActive in
                 if nowActive && !busy && (alerts.latest > loadedThrough || !loaded) {
@@ -259,7 +311,6 @@ struct NativeFamilyInbox: View {
             .fullScreenCover(item: $selection, onDismiss: {
                 if unreadOnly { rows.removeAll { $0.unread != true } }
                 regroup()
-                if queuedRefresh { showNewest() }
             }) { item in
                 NativeMediaCollection(session: store.session, initial: item, items: rows, profiles: store.profiles,
                     onSaved: { Task { await load() } },
@@ -278,10 +329,11 @@ struct NativeFamilyInbox: View {
         VStack(spacing: 14) {
             Image(systemName: unreadOnly ? "checkmark.circle" : "photo.stack")
                 .font(.system(size: 38, weight: .light)).foregroundStyle(NativeTheme.accent)
-            Text(unreadOnly ? "动态都看完了" : "还没有新动态").font(.title3.bold())
-            Text(unreadOnly ? "可以在全部动态里再看一次。" : "家人新上传的照片和视频会出现在这里。")
+            Text(focused ? "这批影像已不可见" : unreadOnly ? "动态都看完了" : "还没有新动态").font(.title3.bold())
+            Text(focused ? "照片可能已被删除，或查看权限已更改。" : unreadOnly ? "可以在全部动态里再看一次。" : "家人新上传的照片和视频会出现在这里。")
                 .font(.subheadline).foregroundStyle(NativeTheme.secondaryText).multilineTextAlignment(.center)
-            if unreadOnly { Button("查看全部动态") { unreadOnly = false }.frame(minHeight: 44) }
+            if focused { EmptyView() }
+            else if unreadOnly { Button("查看全部动态") { unreadOnly = false }.frame(minHeight: 44) }
             else {
                 Button(alerts.enabled ? "查看相册" : "设置上传提醒") {
                     if alerts.enabled { openAlbum() } else { showSettings = true }
@@ -295,12 +347,12 @@ struct NativeFamilyInbox: View {
             let owner = first.owner_name ?? "家人"
             let opened = expanded.contains(group.id)
             let limit = textSize.isAccessibilitySize ? 4 : 9
-            let visible = opened ? group.items : Array(group.items.prefix(limit))
+            let visible = focused || opened ? group.items : Array(group.items.prefix(limit))
             VStack(alignment: .leading, spacing: 9) {
                 let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 10))
                 layout {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(owner + " 上传了 \(group.items.count) 项").font(.headline)
+                        Text(batchSummary?.caption ?? (owner + " 上传了 \(group.items.count) 项")).font(.headline)
                         HStack(spacing: 6) {
                             if let date = first.uploadDate {
                                 Text(date.formatted(.dateTime.month().day().hour().minute().locale(Locale(identifier: "zh_CN"))))
@@ -332,7 +384,7 @@ struct NativeFamilyInbox: View {
                         .accessibilityIdentifier("updates-item-\(row.id)")
                     }
                 }
-                if group.items.count > limit {
+                if !focused && group.items.count > limit {
                     Button(opened ? "收起" : "展开其余 \(group.items.count - limit) 项") {
                         if opened { expanded.remove(group.id) } else { expanded.insert(group.id) }
                     }.font(.subheadline).frame(maxWidth: .infinity, minHeight: 44)
@@ -355,7 +407,7 @@ struct NativeFamilyInbox: View {
                         Link("在系统设置中允许通知", destination: URL(string: UIApplication.openSettingsURLString)!)
                     }
                 } footer: {
-                    Text("家人上传后会在动态里提醒你。系统通知依赖 iOS 后台刷新，可能延迟。")
+                    Text("每批完成后提醒一次，通知会显示上传人和数量。点按可查看这一批。iOS 后台刷新可能延迟。")
                 }
                 if webPushAvailable {
                     Section {
@@ -375,7 +427,6 @@ struct NativeFamilyInbox: View {
     }
 
     private func showNewest() {
-        queuedRefresh = false
         scrollReset += 1
         if unreadOnly { unreadOnly = false }
         else { Task { await load() } }
@@ -392,16 +443,19 @@ struct NativeFamilyInbox: View {
         busy = true; error = ""
         defer { if ticket == generation { busy = false } }
         do {
-            var path = "/family/updates?unread_only=\(unreadOnly)"
+            let key = resultKey
+            var path = "/family/updates?unread_only=\(!focused && unreadOnly)"
+            if let batch = alerts.focusedBatchID { path += "&batch_id=\(batch.uuidString.lowercased())" }
             if more, let cursor { path += "&before=\(cursor)" }
             let page: Page = try await store.session.get(path, refresh: true)
-            guard ticket == generation, scope == store.session.cacheScope, !Task.isCancelled else { return }
+            guard ticket == generation, key == resultKey, scope == store.session.cacheScope, !Task.isCancelled else { return }
             if !more {
                 if page.latest_id > alerts.latest { store.session.uploadCompleted() }
                 loadedThrough = page.latest_id
             }
             // Swiping through several photos can finish a read while a page is still in flight.
             let alreadyRead = Set(rows.compactMap { $0.unread == false ? $0.notice_id : nil })
+            batchSummary = page.batch
             var incoming = page.items
             for index in incoming.indices where alreadyRead.contains(incoming[index].notice_id ?? -1) {
                 incoming[index].unread = false
@@ -454,17 +508,17 @@ struct NativeFamilyAlertBar: View {
     @ObservedObject private var alerts = FamilyAlerts.shared
 
     var body: some View {
-        if alerts.toast && !alerts.presentInbox && alerts.unread > 0 {
+        if let batch = alerts.toasts.first, !alerts.presentInbox, alerts.unread > 0 {
             HStack(spacing: 4) {
-                Button { alerts.presentInbox = true } label: {
-                    Label("家人有 \(alerts.unread) 项新上传，点按查看", systemImage: "bell.fill")
+                Button { alerts.openBatch(batch.batch_id) } label: {
+                    Label(batch.caption + "，点按查看", systemImage: "bell.fill")
                         .font(.callout.weight(.medium))
                         .multilineTextAlignment(.leading)
                         .padding(.leading, 18)
                         .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
                         .contentShape(Rectangle())
                 }
-                Button { alerts.consumeInboxRequest() } label: {
+                Button { alerts.dismissToast() } label: {
                     Image(systemName: "xmark")
                         .font(.body.weight(.medium))
                         .frame(width: 48, height: 48)
@@ -490,7 +544,6 @@ struct FamilyAlertHost: ViewModifier {
         content
             .onChange(of: alerts.presentInbox) { _ in routeNotification() }
             .onChange(of: tab) { newTab in
-                alerts.viewingInbox = newTab == .updates
                 if newTab == .updates { alerts.consumeInboxRequest() }
             }
             .task(id: "\(session.cacheScope ?? "")|\(phase == .active)") {
@@ -509,6 +562,6 @@ struct FamilyAlertHost: ViewModifier {
     private func routeNotification() {
         guard alerts.presentInbox, session.account != nil else { return }
         tab = .updates
-        alerts.showNewest()
+        alerts.consumeInboxRequest()
     }
 }

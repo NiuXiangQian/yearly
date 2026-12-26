@@ -68,12 +68,14 @@ final class YearlyAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificati
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                               didReceive response: UNNotificationResponse,
                                               withCompletionHandler completionHandler: @escaping () -> Void) {
-        let openInbox = response.notification.request.identifier == FamilyAlerts.identifier &&
+        let request = response.notification.request
+        let batchID = (request.content.userInfo["upload_batch_id"] as? String).flatMap(UUID.init(uuidString:))
+        let openInbox = request.identifier.hasPrefix(FamilyAlerts.identifier + ".") &&
             response.actionIdentifier == UNNotificationDefaultActionIdentifier
         // UIKit resumes the scene from this completion. The async delegate bridge can
         // run it off the main thread even after a MainActor.run inside the method.
         DispatchQueue.main.async {
-            if openInbox { FamilyAlerts.shared.presentInbox = true }
+            if openInbox, let batchID { FamilyAlerts.shared.openBatch(batchID) }
             completionHandler()
         }
     }

@@ -61,7 +61,10 @@ class MainActivity : ComponentActivity() {
 
     @Suppress("DEPRECATION")
     private fun receiveSharedMedia(intent: Intent) {
-        if (intent.action == FamilyAlerts.OPEN) { model.openInbox = true; return }
+        if (intent.action == FamilyAlerts.OPEN) {
+            model.pendingUploadBatch = FamilyAlerts.validId(intent.data?.schemeSpecificPart)
+            return
+        }
         val type = intent.type.orEmpty()
         if (!type.startsWith("image/") && !type.startsWith("video/") && type != "*/*") return
         val streams = when (intent.action) {
@@ -208,13 +211,14 @@ fun YearlyApp(model: AppModel) {
                         val locate: (Memory) -> Unit = { memory ->
                             navigate(Destination("archive", item = memory))
                         }
-                        var newUpload by remember(accountScope) { mutableIntStateOf(0) }
-                        LaunchedEffect(newUpload, destination, model.tab, model.unread) {
-                            if (newUpload == 0) return@LaunchedEffect
-                            if (destination == null && model.tab != AlbumTab.UPDATES && model.unread > 0) {
-                                delay(5_000L)
+                        val arrivals = remember(accountScope) { mutableStateListOf<UploadBatchAlert>() }
+                        val newUpload = arrivals.firstOrNull()
+                        LaunchedEffect(newUpload, destination, model.unread) {
+                            if (model.unread == 0) arrivals.clear()
+                            else if (destination == null && newUpload != null) {
+                                delay(6_000L)
+                                arrivals.remove(newUpload)
                             }
-                            newUpload = 0
                         }
                         val app = model.getApplication<YearlyApplication>()
                         val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -224,6 +228,7 @@ fun YearlyApp(model: AppModel) {
                             owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                                 if (accountScope != model.api.scope) return@repeatOnLifecycle
                                 FamilyAlerts.startSession(app, accountScope)
+                                model.uploads.finishSettledBatches()
                                 if (Build.VERSION.SDK_INT >= 33 && FamilyAlerts.wantsAlerts(app, accountScope) &&
                                     (owner as? ComponentActivity)?.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS) != true &&
                                     FamilyAlerts.claimPermissionRequest(app)) {
@@ -235,25 +240,21 @@ fun YearlyApp(model: AppModel) {
                             owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                                 while (true) {
                                     val version = model.inboxVersion
-                                    runCatching { model.api.getObject("/family/updates/summary", true) }.onSuccess {
+                                    runCatching { model.api.getObject(FamilyAlerts.summaryPath(app, accountScope), true) }.onSuccess {
                                         if (model.inboxVersion != version) return@onSuccess
                                         val fresh = model.receivedSummary(accountScope, it)
-                                        if (fresh && routes.isEmpty() && model.tab != AlbumTab.UPDATES && !model.openInbox) {
-                                            newUpload = model.latestNotice
-                                        }
+                                        arrivals.addAll(fresh)
                                     }
                                     delay(30_000L)
                                 }
                             }
                         }
-                        LaunchedEffect(model.openInbox, accountScope) {
-                            if (model.openInbox) {
-                                model.openInbox = false
-                                if (routes.isEmpty()) {
-                                    inbox.album.showNewest()
-                                    model.tab = AlbumTab.UPDATES
+                        LaunchedEffect(model.pendingUploadBatch, accountScope) {
+                            model.pendingUploadBatch?.let { id ->
+                                model.pendingUploadBatch = null
+                                if (destination?.page != "inbox" || destination.resource != id) {
+                                    navigate(Destination("inbox", resource = id))
                                 }
-                                else if (routes.last().page != "inbox") navigate(Destination("inbox"))
                             }
                         }
                         LaunchedEffect(model.sharedMedia, activeAccount.id) {
@@ -281,7 +282,12 @@ fun YearlyApp(model: AppModel) {
                                 if (destination == null) {
                                     AlbumNavigation(
                                         model.tab, !activeAccount.canWrite, model.unread,
-                                        dismissAlert = if (newUpload == 0) null else ({ newUpload = 0 }),
+                                        alert = newUpload,
+                                        dismissAlert = { if (newUpload != null) arrivals.remove(newUpload) },
+                                        openAlert = { batch ->
+                                            arrivals.remove(batch)
+                                            navigate(Destination("inbox", resource = batch.id))
+                                        },
                                     ) { tab ->
                                         if (tab == AlbumTab.ALBUM && model.tab == tab) {
                                             if (model.filter.anchored)
@@ -293,10 +299,9 @@ fun YearlyApp(model: AppModel) {
                                                 )
                                             scope.launch { timelineState.scrollToItem(0) }
                                         }
-                                        if (tab == AlbumTab.UPDATES && (model.tab == tab || newUpload != 0)) {
+                                        if (tab == AlbumTab.UPDATES && model.tab == tab) {
                                             inbox.album.showNewest()
                                         }
-                                        newUpload = 0
                                         model.tab = tab
                                     }
                                 }

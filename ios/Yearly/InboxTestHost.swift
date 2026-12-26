@@ -19,6 +19,7 @@ struct InboxTestHost: View {
         config.protocolClasses = [InboxHTTP.self]
         let site = SiteOrigin("https://inbox.invalid/yearly/")!
         let preference = "family-alerts|" + site.url.absoluteString + "|1"
+        UserDefaults.standard.removeObject(forKey: "family-batch-last|" + site.url.absoluteString + "|1")
         if InboxHTTP.background {
             // Exercise first sign-in with no stored choice, even on repeat runs.
             UserDefaults.standard.removeObject(forKey: preference)
@@ -71,6 +72,7 @@ private struct InboxCredentials: SessionCredentialStore {
 
 /// Per-launch mailbox. The response depends on the IDs actually acknowledged by the app.
 private final class InboxHTTP: URLProtocol {
+    static let batchID = "e97be90e-1c0d-482d-87fe-38f2cebfd88f"
     static let background = CommandLine.arguments.contains("--background-inbox")
     static let review = CommandLine.arguments.contains("--share-review")
     static let rail = CommandLine.arguments.contains("--date-rail")
@@ -164,7 +166,20 @@ private final class InboxHTTP: URLProtocol {
         }
         let unread = visible && !Self.rail ? Self.unread : []
         var payload: [String: Any] = ["unread": unread.count, "latest_id": unread.max() ?? 0]
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        if url.path.hasSuffix("/summary") {
+            let after = query.first { $0.name == "after" }?.value.flatMap(Int.init) ?? 0
+            let alert: [String: Any] = ["batch_id": Self.batchID, "last_id": 103, "photos": 3,
+                                        "videos": 0, "uploader": "糖果的爸爸"]
+            payload["batches"] = !unread.isEmpty && after < 103 ? [alert] : []
+        }
         if url.path.hasSuffix("/updates") {
+            let requested = query.first { $0.name == "batch_id" }?.value
+            if let requested, requested != Self.batchID { return ["items": [], "unread": 0, "latest_id": 0] as [String: Any] }
+            if requested == Self.batchID {
+                payload["batch"] = ["batch_id": Self.batchID, "last_id": 103, "photos": 3,
+                                    "videos": 0, "uploader": "糖果的爸爸"] as [String: Any]
+            }
             let onlyUnread = url.query?.contains("unread_only=true") == true
             payload["items"] = (1...3).filter { visible && (!onlyUnread || unread.contains(104 - $0)) }.map(photo)
         }
@@ -212,7 +227,7 @@ private final class InboxHTTP: URLProtocol {
 
     private func photo(_ id: Int) -> [String: Any] {
         ["id": id, "notice_id": 104 - id, "unread": Self.unread.contains(104 - id),
-         "title": "照片 \(id)", "owner_id": 2, "owner_name": "测试家人", "kind": "media",
+         "title": "照片 \(id)", "owner_id": 2, "owner_name": "糖果的爸爸", "kind": "media", "upload_batch_id": Self.batchID,
          "media_type": "photo", "timeline_day": "2026-04-03", "uploaded_at": "2026-05-01T06:00:00"]
     }
 

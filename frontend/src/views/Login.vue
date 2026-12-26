@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { inboxRoute } from "../lib/upload-batches";
 import LanguageSwitch from "../components/LanguageSwitch.vue";
 import { t } from "../lib/i18n";
 import { ref, onMounted } from "vue";
@@ -73,7 +74,8 @@ async function login() {
       captcha_position: position.value,
     });
     setCSRF(yearly.user.csrf_token);
-    router.replace(router.currentRoute.value.query.inbox === "1" ? "/family" : "/");
+    const query = router.currentRoute.value.query;
+    router.replace(query.inbox === "1" ? inboxRoute(query.batch_id) : "/");
   } catch (e) {
     error.value = e instanceof Error ? e.message : t("操作失败");
     await refresh();

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, ref, watch } from "vue";
 import { useRoute } from "vue-router";
+import { validBatchId } from "../lib/upload-batches";
 import { ArrowLeft, Printer, RefreshCw } from "lucide-vue-next";
 import { api, post, put, notify } from "../lib/api";
 import { t } from "../lib/i18n";
@@ -19,6 +20,7 @@ const tabs = computed<Record<string, string>>(() => ({
   ...(family.selection.length ? { selection: t("本次上传") } : {}),
 }));
 const tab = computed(() => Object.hasOwn(tabs.value, String(route.query.tab)) ? String(route.query.tab) : "inbox");
+const batchId = computed(() => tab.value === "inbox" ? validBatchId(route.query.batch_id) : undefined);
 const isRecall = computed(() => tab.value === "book" || tab.value === "recall");
 const now = new Date(), today = [now.getFullYear(), now.getMonth()+1, now.getDate()].map(v => String(v).padStart(2, "0")).join("-");
 const year = ref(now.getFullYear()), years = ref<number[]>([year.value]), month = ref("");
@@ -27,7 +29,7 @@ const busy = ref(false), error = ref(""), settings = ref<any>(), saving = ref(fa
 const detail = ref<number | null>(null), journal = ref<any>();
 
 let generation = 0;
-const loadedThrough = ref(0);
+const loadedThrough = ref(0), batchTotal = ref(0);
 let readChain = Promise.resolve();
 function printBook() { window.print(); }
 function timestamp(text: string) {
@@ -35,13 +37,16 @@ function timestamp(text: string) {
 }
 async function load(more = false) {
   const ticket = ++generation, account = family.scope;
-  if (!more) { rows.value = []; cursor.value = null; settings.value = null; error.value = ""; }
+  if (!more) { rows.value = []; batchTotal.value = 0; cursor.value = null; settings.value = null; error.value = ""; }
   busy.value = true;
   try {
     let page;
     if (tab.value === "age") return;
     if (tab.value === "inbox") {
-      page = await api("/family/updates?unread_only=" + unreadOnly.value + (cursor.value ? "&before=" + cursor.value : ""));
+      const filters = new URLSearchParams({ unread_only: String(!batchId.value && unreadOnly.value) });
+      if (batchId.value) filters.set("batch_id", batchId.value);
+      if (cursor.value) filters.set("before", String(cursor.value));
+      page = await api("/family/updates?" + filters);
     } else if (tab.value === "selection") {
       const start = Number(cursor.value || 0);
       page = await post("/family/selection", { ids: family.selection.slice(start, start+100) }, { invalidateLists: false });
@@ -61,6 +66,7 @@ async function load(more = false) {
     }
     if (ticket !== generation || account !== family.scope) return;
     if (tab.value === "inbox") {
+      batchTotal.value = page.batch ? page.batch.photos + page.batch.videos : 0;
       if (!more) loadedThrough.value = page.latest_id;
       family.update(page, account);
     }
@@ -125,8 +131,8 @@ function toggleRecall(event: Event) {
   const enabled = (event.target as HTMLInputElement).checked;
   void change(p => { p.enabled = enabled; });
 }
-watch(tab, () => { month.value = ""; unreadOnly.value = false; detail.value = null; journal.value = undefined; });
-watch([tab, unreadOnly, year, month, () => family.scope], () => void load(), { immediate: true });
+watch([tab, batchId], () => { month.value = ""; unreadOnly.value = false; detail.value = null; journal.value = undefined; });
+watch([tab, batchId, unreadOnly, year, month, () => family.scope], () => void load(), { immediate: true });
 onMounted(async () => {
   navigator.serviceWorker?.addEventListener("message", pushMessage);
   try {
@@ -143,9 +149,10 @@ onMounted(async () => {
         :class="{current:tab === key}" :aria-current="tab === key ? 'page' : 'false'">{{ name }}</RouterLink>
     </nav>
     <header class="family-heading" :class="{inbox: tab === 'inbox'}">
-      <h1>{{ tabs[tab] }}<template v-if="tab === 'book'"> · {{ year }}</template></h1>
+      <h1>{{ batchId ? t("本次上传") : tabs[tab] }}<template v-if="batchId && batchTotal"> · {{ batchTotal }}</template><template v-if="tab === 'book'"> · {{ year }}</template></h1>
       <template v-if="tab === 'inbox'">
-        <label><input v-model="unreadOnly" type="checkbox" /> {{ t("只看未读") }} · {{ family.unread }}</label>
+        <RouterLink v-if="batchId" to="/family">{{ t("全部动态") }}</RouterLink>
+        <label v-else><input v-model="unreadOnly" type="checkbox" /> {{ t("只看未读") }} · {{ family.unread }}</label>
         <button class="button" :disabled="!unread.length || busy || saving" @click="markLoaded">
           {{ t("标为已读") }} · {{ unread.length }}
         </button>
@@ -160,7 +167,7 @@ onMounted(async () => {
       <button v-if="tab !== 'age'" class="icon-button" :aria-label="t('刷新')" :disabled="busy" @click="load()"><RefreshCw :size="17" /></button>
     </header>
     <FamilyPush v-if="tab === 'inbox'" />
-    <button v-if="tab === 'inbox' && !busy && family.latest > loadedThrough" class="button" @click="load()">{{ t("有新上传，点按刷新") }}</button>
+    <button v-if="tab === 'inbox' && !batchId && !busy && family.latest > loadedThrough" class="button" @click="load()">{{ t("有新上传，点按刷新") }}</button>
     <details v-if="settings && isRecall" class="recall-settings">
       <summary>{{ t("我的回顾偏好") }}</summary>
       <label><input type="checkbox" :checked="settings.enabled" :disabled="saving" @change="toggleRecall" /> {{ t("往年这周") }}</label>

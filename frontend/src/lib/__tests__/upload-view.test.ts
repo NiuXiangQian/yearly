@@ -319,6 +319,10 @@ it("queues and uploads photos and videos when randomUUID is unavailable on HTTP"
       .filter(([path]) => path === "/uploads")
       .map(([, body]) => body.media_type),
   ).toEqual(["photo", "video"]);
+  const creates = vi.mocked(post).mock.calls.filter(([path]) => path === "/uploads");
+  expect(creates[0][1].upload_batch).toEqual({ id: expect.stringMatching(/^[0-9a-f-]{36}$/), size: 2 });
+  expect(creates[0][1].upload_batch).toEqual(creates[1][1].upload_batch);
+  expect(creates[0][2]?.headers).not.toEqual(creates[1][2]?.headers);
   expect(directUpload).toHaveBeenCalledTimes(2);
   expect(notify).not.toHaveBeenCalled();
 });
@@ -405,7 +409,8 @@ it("uploads only the native Live Photo pair even without a shared metadata ident
       expect.objectContaining({ original_filename: "IMG_8014.HEIC", file_role: "original" }),
       expect.objectContaining({ original_filename: "IMG_8014.MOV", file_role: "live_video" }),
     ],
-  }));
+    upload_batch: expect.objectContaining({ size: 1 }),
+  }), { headers: { "Idempotency-Key": expect.any(String) } });
   const uploaded = vi.mocked(directUpload).mock.calls;
   expect(uploaded).toHaveLength(2);
   expect(await uploaded[0][1].file.text()).toBe("still");
@@ -653,4 +658,22 @@ it("appends to a folder but places confirmed different-date files outside it", a
     [8, "2024-05-01"],
     [null, "2024-03-31"],
   ]);
+});
+
+it("closes a short upload once, after a skipped duplicate and a successful original", async () => {
+  const host = await queueFiles(["unique.jpg", "existing.jpg"]);
+  vi.mocked(post).mockImplementation(async (path, body) => {
+    if (path !== "/uploads") return { ok: true };
+    const duplicate = body.files[0].original_filename === "existing.jpg";
+    return { media_id: duplicate ? 2 : 1, timeline_day: "2024-05-01", duplicate,
+      tasks: duplicate ? [] : [{ file_role: "original" }] };
+  });
+  (host.querySelector(".queue-heading button") as HTMLButtonElement).click();
+  await chooseDate("保留在 2024-05-01");
+  await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(3));
+  const calls = vi.mocked(post).mock.calls;
+  expect(calls[0][1].upload_batch.size).toBe(2);
+  expect(calls[1][1].upload_batch.id).toBe(calls[0][1].upload_batch.id);
+  expect(calls[2].slice(0, 2)).toEqual(["/family/upload-batches/" + calls[0][1].upload_batch.id + "/finish", { completed: 1 }]);
+  expect(directUpload).toHaveBeenCalledTimes(1);
 });
