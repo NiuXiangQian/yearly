@@ -240,8 +240,12 @@ def build_device(destination, settings, profiles, fingerprint, work):
     commit = subprocess.check_output([*git, 'rev-parse', 'HEAD'], text=True).strip()
     dirty = bool(subprocess.check_output([*git, 'status', '--porcelain'], text=True).strip())
     BUILD_ROOT.mkdir(parents=True, exist_ok=True)
+    # Only the unsigned compilation can use a generic target. Profile checks and
+    # the private build record still require the intended phone's hardware UDID.
+    without_phone = configuration == 'Release' and os.environ.get('YEARLY_BUILD_WITHOUT_PHONE') == '1'
+    xcode_destination = 'generic/platform=iOS' if without_phone else f'id={destination}'
     command = ['xcodebuild', '-project', str(IOS_ROOT / 'Yearly.xcodeproj'), '-scheme', 'Yearly',
-               '-configuration', configuration, '-destination', f'id={destination}',
+               '-configuration', configuration, '-destination', xcode_destination,
                '-derivedDataPath', str(BUILD_ROOT),
                f'DEVELOPMENT_TEAM={settings.team}', f'YEARLY_APP_BUNDLE_ID={settings.bundle}',
                'CODE_SIGNING_ALLOWED=NO']

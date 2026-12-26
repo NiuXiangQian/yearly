@@ -13,7 +13,7 @@ Usage: ./scripts/ios.sh verify | test-large | test-inbox | build | device | arch
   test-inbox  Test notification routing, photo read state and guest previews on the iPhone 15 simulator.
   test-large  Run synthetic 1 GiB streaming and multipart tests without network access.
   build    Build unsigned Debug and Release for an iPhone 15 simulator (full Xcode required).
-  device   Build for your connected iPhone using shared server profiles and save its signing record.
+  device   Build for your iPhone using shared server profiles and save its signing record.
   archive  Create a signed archive for App Store Connect; no upload.
   export   Export an existing archive as an App Store IPA; no upload.
 
@@ -24,6 +24,7 @@ Optional: YEARLY_VERSION (default 1.0), YEARLY_BUILD_NUMBER (default 1).
 export requires YEARLY_TEAM_ID and the archive created above.
 Use Xcode Organizer to validate the archive and upload after reviewing it.
 device requires YEARLY_DEVICE_ID, Python 3.10+ and SSH access to the signing server. See ios/README.md.
+Set YEARLY_DEVICE_CONFIGURATION=Release YEARLY_BUILD_WITHOUT_PHONE=1 to prebuild for a disconnected phone.
 signing-check verifies the identity and all three device profiles.
 signing-publish publishes validated device profiles and optionally a password-protected .p12.
 signing-fetch-key downloads the shared .p12 for one-time import into Keychain.
@@ -101,7 +102,7 @@ case "$ACTION" in
     ;;
   device)
     require_xcode
-    : "${YEARLY_DEVICE_ID:?Set your connected iPhone identifier from Xcode Devices}"
+    : "${YEARLY_DEVICE_ID:?Set your iPhone identifier from Xcode Devices}"
     exec python3 "$IOS_ROOT/scripts/device-signing.py" device "$YEARLY_DEVICE_ID"
     ;;
   signing-check|signing-publish|signing-fetch-key)

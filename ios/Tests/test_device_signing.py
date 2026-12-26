@@ -151,8 +151,10 @@ class DeviceSigningTests(unittest.TestCase):
             _, profiles = signing.select_profiles(
                 self.settings, {FINGERPRINT}, [profile(target, 3) for target in signing.TARGETS],
             )
-        for build_status, upload_status in ((0, 0), (65, 0), (0, 1)):
-            with self.subTest(build_status=build_status, upload_status=upload_status), tempfile.TemporaryDirectory() as directory:
+        cases = (('Debug', '0', 0, 0), ('Debug', '0', 65, 0), ('Debug', '0', 0, 1),
+                 ('Release', '0', 0, 0), ('Release', '1', 0, 0), ('Release', '1', 0, 1))
+        for configuration, without_phone, build_status, upload_status in cases:
+            with self.subTest(case=(configuration, without_phone, build_status, upload_status)), tempfile.TemporaryDirectory() as directory:
                 commands = []
                 uploads = []
 
@@ -163,7 +165,7 @@ class DeviceSigningTests(unittest.TestCase):
                     if build_status:
                         raise subprocess.CalledProcessError(build_status, command)
                     derived_data = Path(command[command.index('-derivedDataPath') + 1])
-                    app = derived_data / 'Build/Products/Debug-iphoneos/Yearly.app'
+                    app = derived_data / f'Build/Products/{configuration}-iphoneos/Yearly.app'
                     for target in ('YearlyShare', 'YearlyAction'):
                         (app / 'PlugIns' / f'{target}.appex').mkdir(parents=True)
                     (app / 'Info.plist').write_bytes(plistlib.dumps({
@@ -185,14 +187,15 @@ class DeviceSigningTests(unittest.TestCase):
                       patch.object(signing.subprocess, 'run', side_effect=run),
                       patch.object(signing.subprocess, 'check_output', side_effect=['a' * 40 + '\n', '']),
                       patch.object(signing, 'server_exchange', side_effect=request),
-                      patch.dict(os.environ, {'YEARLY_DEVICE_CONFIGURATION': 'Debug'}),
+                      patch.dict(os.environ, {'YEARLY_DEVICE_CONFIGURATION': configuration,
+                                              'YEARLY_BUILD_WITHOUT_PHONE': without_phone}),
                       redirect_stdout(stdout)):
                     if build_status or upload_status:
                         failure = subprocess.CalledProcessError if build_status else signing.SigningError
                         with self.assertRaises(failure):
                             signing.build_device('DEVICE-A', self.settings, profiles, FINGERPRINT, root)
                         self.assertNotIn('Built:', stdout.getvalue())
-                        self.assertEqual(list(root.glob('Debug-*')), [])
+                        self.assertEqual(list(root.glob(f'{configuration}-*')), [])
                     else:
                         signing.build_device('DEVICE-A', self.settings, profiles, FINGERPRINT, root)
 
@@ -200,7 +203,8 @@ class DeviceSigningTests(unittest.TestCase):
                 self.assertIn('CODE_SIGNING_ALLOWED=NO', build)
                 self.assertIn(f'DEVELOPMENT_TEAM={TEAM}', build)
                 self.assertIn(f'YEARLY_APP_BUNDLE_ID={BUNDLE}', build)
-                self.assertEqual(build[build.index('-destination') + 1], 'id=DEVICE-A')
+                expected = 'generic/platform=iOS' if without_phone == '1' else 'id=DEVICE-A'
+                self.assertEqual(build[build.index('-destination') + 1], expected)
                 self.assertNotIn('-allowProvisioningUpdates', build)
                 self.assertNotIn('-allowProvisioningDeviceRegistration', build)
                 if build_status:
@@ -227,6 +231,7 @@ class DeviceSigningTests(unittest.TestCase):
                     build = json.loads(archive.read('build.json'))
                     self.assertEqual(build['git_commit'], 'a' * 40)
                     self.assertEqual(build['build_number'], '345')
+                    self.assertEqual(build['configuration'], configuration)
                     self.assertEqual(build['destination'], 'DEVICE-A')
                     self.assertEqual(build['certificate_sha1'], FINGERPRINT)
                     self.assertEqual(build['identity'], signing.server_key(self.settings, 'identity.p12'))

@@ -70,6 +70,8 @@ xcrun devicectl device install app --device "$YEARLY_DEVICE_ID" '<Built 输出�
 xcrun devicectl device process launch --device "$YEARLY_DEVICE_ID" family.yearly.app
 ```
 
+如果已登记的手机暂时不在身边，设置好同一台手机的 `YEARLY_DEVICE_ID` 后可用 `YEARLY_DEVICE_CONFIGURATION=Release YEARLY_BUILD_WITHOUT_PHONE=1 ./scripts/ios.sh device` 提前构建。只有 Xcode 的无签名编译使用通用 iOS 目标。签名检查和构建记录仍对应这台手机，仍需通过 SSH 保存记录。安装和启动验证需等手机连接后执行。
+
 `build` 复用可用的 iPhone 15 模拟器。如果本机还没有可用实例，脚本会使用已安装的兼容 iOS 运行时创建一台，Debug 和 Release 共用这台实例。
 
 模拟器的无签名构建仅用于编译检查；运行原生登录和 Keychain 时，应在 Xcode 选择 Team 后正常 Run，或用 `xcodebuild DEVELOPMENT_TEAM=你的TeamID` 默认签名构建。无签名 App 缺少 Keychain 身份会显示安全登录状态读取失败，不能通过改存普通文件绕过。本轮已使用带身份的模拟器构建确认登录页和站点验证码正常显示。
