@@ -155,10 +155,10 @@ struct NativeMemoryReviewView: View {
             if selecting { batchActions }
         }
         .onChange(of: store.batchSelection.count) { if $0 == 0 { batchProfile = 0 } }
-        .nativeSheet(item: $previewing) { media in
+        .sheet(item: $previewing) { media in
             NativeMediaDetail(session: store.session, initial: media, profiles: store.profiles, pagePosition: nil, previous: nil, next: nil,
                 onSaved: { Task { await store.load(); onUpdated() } },
-                onDeleted: { previewing = nil; Task { await store.load(); onUpdated() } }, onLocate: nil, initialPlaybackSeconds: previewSeconds)
+                onDeleted: { previewing = nil; Task { await store.load(); onUpdated() } }, offersArchive: true, initialPlaybackSeconds: previewSeconds)
         }
     }
     @ViewBuilder private var subjectSections: some View {
@@ -738,7 +738,7 @@ private struct NativeCurationView: View {
         } message: {
             Text(pendingAction == "done" ? "所选 \(store.selected.count) 项会移出待整理列表，不改变所属相册。可以撤销。" : "所选 \(store.selected.count) 项会移出待整理列表，照片仍在时间线和原相册中。可以撤销。")
         }
-        .nativeSheet(item: $previewing) { media in
+        .sheet(item: $previewing) { media in
             let group = store.queue?.items.first { $0.items.contains { $0.id == media.id } }
             NativeMediaCollection(session: store.session, initial: media, items: group?.items.map(\.media) ?? [], profiles: store.profiles,
                 onSaved: { Task { await store.load(); onUpdated() } },

@@ -36,7 +36,7 @@ struct NativeTimelineFilterSelection: Equatable {
 
 struct NativeTimelineFilters: View {
     @ObservedObject var store: NativeTimelineStore
-    @NativeDismiss private var dismiss
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var filters: NativeTimelineFilterSelection
     private let dateTitle: String

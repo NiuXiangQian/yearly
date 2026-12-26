@@ -1,0 +1,70 @@
+package family.yearly.app
+
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.time.LocalDateTime
+
+class AlbumNavigationTest {
+    private fun photo(id: Int, minutes: Long, owner: Int? = 7, batch: String = "海边", day: String = "2026-10-01"): Memory {
+        val uploadTime = LocalDateTime.parse("2026-11-01T12:00:00").minusMinutes(minutes)
+            .atZone(ZoneId.systemDefault()).withZoneSameInstant(ZoneOffset.UTC).toLocalDateTime()
+        return Memory(JSONObject()
+            .put("id", id).put("timeline_day", day).put("uploaded_at", uploadTime.toString())
+            .put("notice_id", 100 + id).put("unread", true).put("owner_id", owner).put("batch_name", batch))
+    }
+
+    @Test
+    fun groupOnlyConsecutiveUploadsWithOneOwnerBatchAndTenMinuteWindow() {
+        val rows = listOf(photo(1, 0), photo(2, 10), photo(3, 11), photo(4, 12, owner = 5),
+            photo(5, 13), photo(6, 14, batch = "假期"), photo(7, 14, owner = null), photo(8, 14, owner = null))
+        val groups = albumGroups(rows, inbox = true, recent = false)
+        assertEquals(listOf(2, 1, 1, 1, 1, 1, 1), groups.map { it.items.size })
+        assertEquals(rows, groups.flatMap { it.items })
+        assertEquals(groups.size, groups.map { it.key }.distinct().size)
+    }
+
+    @Test
+    fun recentUsesLocalUploadDateWhileAlbumUsesArchiveDate() {
+        val rows = listOf(photo(1, 0), photo(2, 1, day = "2026-01-01"), photo(3, 2, day = "2025-01-01"))
+        assertEquals(listOf("2026-11-01"), albumGroups(rows, false, true).map { it.day })
+        assertEquals(rows.map { it.day }, albumGroups(rows, false, false).map { it.day })
+    }
+
+    @Test
+    fun standaloneRoutesUseTheirOwnPagingAndProfileScope() {
+        val album = Destination("profile-album", ids = setOf(5), day = "2025-01-12")
+        val mine = album.albumParameters(5, "page", true).toMap()
+        assertEquals("true", mine["contains_me"])
+        assertEquals("5", mine["expected_family_profile_id"])
+        assertEquals("2025-01-12", mine["anchor_day"])
+        assertEquals("page", mine["cursor"])
+        assertEquals("true", mine["before"])
+        val other = album.albumParameters(8, null, false).toMap()
+        assertEquals("5", other["child_id"])
+        assertFalse(other.containsKey("contains_me"))
+        assertFalse(other.containsKey("cursor"))
+        assertFalse(other.containsKey("before"))
+        assertEquals("upload", Destination("recent").albumParameters(5, null, false).toMap()["date_basis"])
+        assertEquals("true", Destination("favorites").albumParameters(5, null, false).toMap()["favorites_only"])
+        assertEquals("22", Destination("archive", photo(22, 0)).albumParameters(null, null, false).toMap()["anchor_media_id"])
+    }
+
+    @Test
+    fun markingViewedPhotosKeepsCurrentPagerAndDoesNotAffectAnotherRoute() {
+        val first = Destination("inbox").album
+        val second = Destination("inbox").album
+        val page = listOf(photo(1, 1), photo(2, 2), photo(3, 3))
+        first.filterUnread(true)
+        first.preparePreview(page)
+        first.markRead(listOf(101, 103))
+        assertEquals(listOf(1, 2, 3), first.rows.map { it.id })
+        assertEquals(listOf(false, true, false), first.rows.map { it.raw.getBoolean("unread") })
+        assertTrue(second.rows.isEmpty())
+        assertTrue(page.all { it.raw.getBoolean("unread") })
+        first.filterUnread(false)
+        assertTrue(first.rows.isEmpty())
+    }
+}

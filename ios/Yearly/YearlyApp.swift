@@ -239,9 +239,13 @@ struct YearlyRootView: View {
             if let site = SiteOrigin(address) {
                 NativeAppShell(session: appDelegate.session(for: site), queue: uploads, appearance: $appearance) { editingSite = true }
                     .id(address)
-                    .nativeSheet(isPresented: $editingSite) {
+                    .sheet(isPresented: $editingSite) {
                         SiteSettings(address: address, canCancel: true) { newAddress in
-                            uploads.pauseAll(); address = newAddress; editingSite = false
+                            if let target = SiteOrigin(newAddress), target.url != site.url {
+                                uploads.pauseAll()
+                                address = target.url.absoluteString
+                            }
+                            editingSite = false
                         }
                     }
             } else {
@@ -280,7 +284,7 @@ struct NativeAppShell: View {
     @Binding var appearance: NativeAppearance
     let queue: UploadQueue
     let editSite: () -> Void
-    @State private var tab = 0
+    @State private var tab: NativeAppTab = .album
     @State private var timelineTopRequest = 0
     @State private var loggingOut = false
     @State private var showingShares = false
@@ -330,160 +334,47 @@ struct NativeAppShell: View {
             } else {
                 VStack(spacing: 0) {
                     TabView(selection: $tab) {
-                        NativeTimelineView(store: timeline, isActive: tab == 0, topRequest: timelineTopRequest) { day in
+                        NativeTimelineView(store: timeline, isActive: tab == .album, topRequest: timelineTopRequest) { day in
                             uploadDay = NativeDay.date(day)
-                            tab = 1
+                            tab = .upload
                         }
-                            .tabItem { Label("时间线", systemImage: "photo.on.rectangle") }.tag(0)
+                        .tag(NativeAppTab.album)
+                        .toolbar(.hidden, for: .tabBar)
+                        NativeFamilyInbox(store: timeline, active: tab == .updates, openAlbum: { tab = .album })
+                            .tag(NativeAppTab.updates)
                             .toolbar(.hidden, for: .tabBar)
-                        Group {
-                            if session.canEdit {
-                                NativeUploadView(queue: queue, session: session, profileRevision: profileRevision, requestedDay: $uploadDay) { destination in
-                                    session.invalidateCachedLists()
-                                    switch destination {
-                                    case .timeline:
-                                        timeline.focusOnUploads([])
-                                    case .batch(let mediaIDs):
-                                        timeline.focusOnUploads(mediaIDs)
-                                    case .recentUploads:
-                                        timeline.showRecentUploads()
-                                    case .archive(let item):
-                                        timeline.locate(item)
-                                    }
-                                    tab = 0
-                                }
-                            } else {
-                                NativeFavoritesView(session: session, embedded: true)
+                        if session.canEdit {
+                            NativeUploadView(queue: queue, session: session, profileRevision: profileRevision, requestedDay: $uploadDay) {
+                                session.invalidateCachedLists()
+                                tab = .album
                             }
-                        }.tabItem { Label(session.canEdit ? "上传" : "收藏", systemImage: session.canEdit ? "square.and.arrow.up" : "heart") }.tag(1)
+                            .tag(NativeAppTab.upload)
                             .toolbar(.hidden, for: .tabBar)
-                        NativeFamilyView(store: timeline, showTimeline: { profile in
-                            timeline.focusOnUploads([])
-                            timeline.setUploadOrder(false)
-                            timeline.resetFilters()
-                            timeline.selected = [profile.id]
-                            tab = 0
-                        }, onProfileUpdated: { profileRevision += 1 })
-                        .tabItem { Label("家人", systemImage: "person.2") }.tag(2)
+                        }
+                        NativeFamilyView(store: timeline, onProfileUpdated: { profileRevision += 1 })
+                            .tag(NativeAppTab.family)
                             .toolbar(.hidden, for: .tabBar)
-                        NavigationStack {
-                            Form {
-                                Section {
-                                    HStack(spacing: 18) {
-                                        if let profile = accountFamilyProfile {
-                                            NativeFamilyAvatar(session: session, mediaID: profile.avatar_media_id,
-                                                               name: profile.displayName, pet: false, color: profile.portraitColor,
-                                                               size: 64, cornerRadius: 16)
-                                                .accessibilityHidden(true)
-                                        } else {
-                                            Text(String((session.account?.displayName ?? "家").prefix(1)))
-                                                .font(.system(.title, design: .serif).weight(.semibold))
-                                                .foregroundStyle(NativeTheme.accent).frame(width: 64, height: 64)
-                                                .background(NativeTheme.background, in: RoundedRectangle(cornerRadius: 16))
-                                                .accessibilityHidden(true)
-                                        }
-                                        VStack(alignment: .leading, spacing: 7) {
-                                            Text(session.account?.displayName ?? "家庭成员")
-                                                .font(.system(.title2, design: .serif).weight(.semibold))
-                                                .accessibilityAddTraits(.isHeader)
-                                            HStack(spacing: 8) {
-                                                Text(session.account?.roleLabel ?? "只读访客")
-                                                    .font(.caption.weight(.semibold)).foregroundStyle(NativeTheme.accent)
-                                                    .padding(.horizontal, 9).padding(.vertical, 4)
-                                                    .background(NativeTheme.accent.opacity(0.08), in: Capsule())
-                                                if let account = session.account {
-                                                    Text("ID \(account.id)").font(.caption).foregroundStyle(.secondary)
-                                                }
-                                            }
-                                        }
-                                        Spacer(minLength: 0)
-                                    }.padding(.vertical, 10)
-                                    LabeledContent("关联家人档案", value: accountFamilyProfile?.displayName
-                                                   ?? (session.account?.family_profile_id == nil ? "未关联" : "已关联"))
-                                    if let profile = accountFamilyProfile {
-                                        Button { editingFamilyAvatar = profile } label: {
-                                            NativeSettingsLabel(title: "更换家人头像", symbol: "person.crop.circle")
-                                                .frame(minHeight: 44)
-                                        }
-                                    }
-                                }
-                                Section("管理与记录") {
-                                    NavigationLink { NativeBatchesView(timeline: timeline) } label: {
-                                        NativeSettingsLabel(title: "批次查询", symbol: "square.stack")
-                                    }
-                                    if session.isAdmin {
-                                        NavigationLink { NativeOrganizationHomeView(session: session, onUpdated: { Task { await timeline.load(refresh: true) } }) } label: {
-                                            NativeSettingsLabel(title: "照片助手", symbol: "sparkles", detail: "整理家人相册 · 自动整理记录")
-                                        }
-                                        NavigationLink { NativeFamilyHealth(session: session) } label: {
-                                            NativeSettingsLabel(title: "存储与备份", symbol: "externaldrive.badge.checkmark")
-                                        }
-                                        NavigationLink { NativeAccountsView(session: session) } label: {
-                                            NativeSettingsLabel(title: "账号管理", symbol: "person.2.badge.gearshape")
-                                        }
-                                    }
-                                    NavigationLink { NativeAuditView(session: session) } label: {
-                                        NativeSettingsLabel(title: "修改记录", symbol: "clock.arrow.circlepath")
-                                    }
-                                    if session.canEdit {
-                                        Button { showingShares = true } label: {
-                                            HStack {
-                                                NativeSettingsLabel(title: "分享管理", symbol: "link")
-                                                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
-                                            }
-                                        }.buttonStyle(.plain)
-                                    }
-                                }
-                                Section {
-                                    appearanceSettings
-                                    NavigationLink { NativePasswordView(session: session) } label: {
-                                        NativeSettingsLabel(title: "修改密码", symbol: "lock.shield")
-                                    }
-                                    Button { queue.pauseAll(); editSite() } label: {
-                                        HStack {
-                                            NativeSettingsLabel(title: "站点与关于", symbol: "globe", detail: session.site.url.host)
-                                            Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
-                                        }
-                                    }.buttonStyle(.plain)
-                                } header: { Text("安全与设置") }
-                                Section {
-                                    Button { loggingOut = true } label: {
-                                        Label("退出登录", systemImage: "rectangle.portrait.and.arrow.right").frame(maxWidth: .infinity)
-                                    }.buttonStyle(NativeActionStyle(kind: .destructive))
-                                }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
-                                if !message.isEmpty { Text(message).foregroundStyle(.red) }
-                            }.scrollContentBackground(.hidden).background(NativeTheme.background)
-                                .toolbar(.hidden, for: .navigationBar)
-                                .confirmationDialog("退出后上传将安全暂停", isPresented: $loggingOut, titleVisibility: .visible) {
-                                    Button("退出登录", role: .destructive) {
-                                        queue.pauseAll()
-                                        Task { do { try await session.logout() } catch { session.error = friendly(error) } }
-                                    }
-                                }
-                        }.tabItem { Label("账号", systemImage: "person.crop.circle") }.tag(3)
+                        accountPage
+                            .tag(NativeAppTab.account)
                             .toolbar(.hidden, for: .tabBar)
-                            .task(id: tab == 3) {
-                                guard tab == 3 else { return }
+                            .task(id: tab == .account) {
+                                guard tab == .account else { return }
                                 try? await session.refreshAccount()
                                 await timeline.loadProfiles(refresh: true)
                             }
-                        if session.isAdmin {
-                            NavigationStack {
-                                NativeOrganizationHomeView(session: session, onUpdated: { Task { await timeline.load(refresh: true) } })
-                                    .toolbar(.hidden, for: .navigationBar)
-                            }.tabItem { Label("照片助手", systemImage: "sparkles") }.tag(4)
-                                .toolbar(.hidden, for: .tabBar)
-                        }
                     }
                     .clipped()
-                    NativeLiquidNavigation(selection: $tab, showsMemoryReview: session.isAdmin, readOnly: !session.canEdit) { timelineTopRequest += 1 }
+                    NativeAlbumNavigation(selection: $tab, readOnly: !session.canEdit) { timelineTopRequest += 1 }
                 }
                 .background(NativeTheme.background)
             }
         }
-        .modifier(FamilyAlertHost(session: session, timeline: timeline, tab: $tab))
-        .nativeSheet(isPresented: $showingShares) { NativeSharingView(session: session) }
-        .nativeSheet(item: $editingFamilyAvatar) { profile in
+        .modifier(FamilyAlertHost(session: session, tab: $tab))
+        .onChange(of: session.canEdit) { canEdit in
+            if !canEdit && tab == .upload { tab = .album }
+        }
+        .sheet(isPresented: $showingShares) { NativeSharingView(session: session) }
+        .sheet(item: $editingFamilyAvatar) { profile in
             NativeFamilyEditor(session: session, profile: profile, avatarOnly: true) { updated in
                 if let index = timeline.profiles.firstIndex(where: { $0.id == updated.id }) {
                     timeline.profiles[index] = updated
@@ -500,7 +391,110 @@ struct NativeAppShell: View {
             queue.configure(session: session)
             showingShares = false
             editingFamilyAvatar = nil
-            timeline.resetForAccountChange(); tab = 0
+            timeline.resetForAccountChange()
+            if session.account == nil { tab = .album }
+            uploadDay = nil
+        }
+    }
+
+    private var accountPage: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                NativePageHeading(title: "我的") { EmptyView() }
+                Form {
+                    Section {
+                        HStack(spacing: 18) {
+                            if let profile = accountFamilyProfile {
+                                NativeFamilyAvatar(session: session, mediaID: profile.avatar_media_id,
+                                                   name: profile.displayName, pet: false, color: profile.portraitColor,
+                                                   size: 64, cornerRadius: 16)
+                                    .accessibilityHidden(true)
+                            } else {
+                                Text(String((session.account?.displayName ?? "家").prefix(1)))
+                                    .font(.system(.title, design: .serif).weight(.semibold))
+                                    .foregroundStyle(NativeTheme.accent).frame(width: 64, height: 64)
+                                    .background(NativeTheme.background, in: RoundedRectangle(cornerRadius: 16))
+                                    .accessibilityHidden(true)
+                            }
+                            VStack(alignment: .leading, spacing: 7) {
+                                Text(session.account?.displayName ?? "家庭成员")
+                                    .font(.system(.title2, design: .serif).weight(.semibold))
+                                    .accessibilityAddTraits(.isHeader)
+                                HStack(spacing: 8) {
+                                    Text(session.account?.roleLabel ?? "只读访客")
+                                        .font(.caption.weight(.semibold)).foregroundStyle(NativeTheme.accent)
+                                        .padding(.horizontal, 9).padding(.vertical, 4)
+                                        .background(NativeTheme.accent.opacity(0.08), in: Capsule())
+                                    if let account = session.account {
+                                        Text("ID \(account.id)").font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                            Spacer(minLength: 0)
+                        }.padding(.vertical, 10)
+                        LabeledContent("关联家人档案", value: accountFamilyProfile?.displayName
+                                       ?? (session.account?.family_profile_id == nil ? "未关联" : "已关联"))
+                        if let profile = accountFamilyProfile {
+                            Button { editingFamilyAvatar = profile } label: {
+                                NativeSettingsLabel(title: "更换家人头像", symbol: "person.crop.circle")
+                                    .frame(minHeight: 44)
+                            }
+                        }
+                    }
+                    Section("管理与记录") {
+                        NavigationLink { NativeBatchesView(timeline: timeline) } label: {
+                            NativeSettingsLabel(title: "批次查询", symbol: "square.stack")
+                        }
+                        if session.isAdmin {
+                            NavigationLink { NativeOrganizationHomeView(session: session, onUpdated: { Task { await timeline.load(refresh: true) } }) } label: {
+                                NativeSettingsLabel(title: "照片助手", symbol: "sparkles", detail: "整理家人相册 · 自动整理记录")
+                            }
+                            NavigationLink { NativeFamilyHealth(session: session) } label: {
+                                NativeSettingsLabel(title: "存储与备份", symbol: "externaldrive.badge.checkmark")
+                            }
+                            NavigationLink { NativeAccountsView(session: session) } label: {
+                                NativeSettingsLabel(title: "账号管理", symbol: "person.2.badge.gearshape")
+                            }
+                        }
+                        NavigationLink { NativeAuditView(session: session) } label: {
+                            NativeSettingsLabel(title: "修改记录", symbol: "clock.arrow.circlepath")
+                        }
+                        if session.canEdit {
+                            Button { showingShares = true } label: {
+                                HStack {
+                                    NativeSettingsLabel(title: "分享管理", symbol: "link")
+                                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                                }
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                    Section {
+                        appearanceSettings
+                        NavigationLink { NativePasswordView(session: session) } label: {
+                            NativeSettingsLabel(title: "修改密码", symbol: "lock.shield")
+                        }
+                        Button(action: editSite) {
+                            HStack {
+                                NativeSettingsLabel(title: "站点与关于", symbol: "globe", detail: session.site.url.host)
+                                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                            }
+                        }.buttonStyle(.plain).accessibilityIdentifier("settings-site")
+                    } header: { Text("安全与设置") }
+                    Section {
+                        Button { loggingOut = true } label: {
+                            Label("退出登录", systemImage: "rectangle.portrait.and.arrow.right").frame(maxWidth: .infinity)
+                        }.buttonStyle(NativeActionStyle(kind: .destructive))
+                    }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+                    if !message.isEmpty { Text(message).foregroundStyle(.red) }
+                }.scrollContentBackground(.hidden).background(NativeTheme.groupedBackground)
+            }
+            .toolbar(.hidden, for: .navigationBar)
+            .confirmationDialog("退出后上传将安全暂停", isPresented: $loggingOut, titleVisibility: .visible) {
+                Button("退出登录", role: .destructive) {
+                    queue.pauseAll()
+                    Task { do { try await session.logout() } catch { session.error = friendly(error) } }
+                }
+            }
         }
     }
 
@@ -877,7 +871,7 @@ private struct NativeCaptchaSlider: View {
 }
 
 struct SiteSettings: View {
-    @NativeDismiss private var dismiss
+    @Environment(\.dismiss) private var dismiss
     @State private var draft: String
     private let address: String
     let canCancel: Bool
@@ -931,7 +925,7 @@ struct SiteSettings: View {
                 }
                 Section("数据与隐私") {
                     Label("照片仅在你选择并上传后发送至家庭站点配置的存储。", systemImage: "photo.on.rectangle")
-                    Label("登录会话和账号密码分开保存在此设备的钥匙串。", systemImage: "lock.shield")
+                    Label("登录会话保存在此设备的钥匙串。", systemImage: "lock.shield")
                     if let privacy = AppConfiguration.url(for: "YearlyPrivacyPolicyURL") {
                         Link("隐私政策", destination: privacy)
                     }

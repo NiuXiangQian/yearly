@@ -196,6 +196,44 @@ private final class SessionHTTP: URLProtocol {
     override func stopLoading() { }
 }
 @main struct NativeSessionTests {
+    @MainActor private static func verifyAlbumNavigation(_ session: NativeSession) throws {
+        let source = NativeTimelineStore(session: session)
+        source.setYear(2024)
+        source.selected = [12]
+        source.mediaType = "photo"
+        let key = source.queryKey
+        let rows = try JSONDecoder().decode([NativeTimelineItem].self, from: Data(#"""
+        [
+          {"id":10,"owner_id":2,"notice_id":100,"unread":true,"batch_name":"海边","uploaded_at":"2026-05-10T16:06:00"},
+          {"id":9,"owner_id":2,"notice_id":99,"unread":false,"batch_name":"海边","uploaded_at":"2026-05-10T16:05:32.000"},
+          {"id":8,"owner_id":2,"notice_id":98,"unread":true,"batch_name":"海边","uploaded_at":"2026-05-10T15:59:00"},
+          {"id":7,"owner_id":2,"notice_id":97,"unread":true,"batch_name":"海边","uploaded_at":"2026-05-10T15:45:00"},
+          {"id":6,"owner_id":2,"notice_id":96,"unread":true,"batch_name":"新的一天","uploaded_at":"2026-05-10T15:44:00"},
+          {"id":5,"owner_id":3,"notice_id":95,"unread":true,"batch_name":"新的一天","uploaded_at":"2026-05-10T15:43:00"},
+          {"id":4,"owner_id":3,"notice_id":94,"unread":true,"batch_name":"新的一天"}
+        ]
+        """#.utf8))
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
+        let groups = NativeUploadGroup.grouped(rows, calendar: calendar)
+        precondition(groups.map(\.id) == [100, 98, 97, 96, 95, 94])
+        precondition(groups[0].unread == 1 && groups[0].items.count == 2)
+        precondition(groups.flatMap(\.items).map(\.id) == rows.map(\.id))
+        let recent = NativeAlbumRoute.recent.makeStore(session: session)
+        precondition(recent.usesUploadOrder && !recent.hasFilters)
+        let saved = NativeAlbumRoute.favorites.makeStore(session: session)
+        precondition(saved.favoritesOnly && !saved.usesUploadOrder)
+        let profile = NativeAlbumRoute.profile(8, "小禾").makeStore(session: session)
+        precondition(profile.selected == [8] && profile.year == nil)
+        let result = NativeAlbumRoute.uploaded([9, 10, 9]).makeStore(session: session)
+        precondition(result.uploadedMediaIDs == [9, 10])
+        let archive = NativeAlbumRoute.archive(rows[0]).makeStore(session: session)
+        precondition(archive.anchorMediaID == 10 && archive.isFocused)
+        let day = NativeAlbumRoute.day("2024-08-09").makeStore(session: session)
+        precondition(day.useDateRange && day.startDate == day.endDate && NativeDay.string(day.startDate) == "2024-08-09")
+        precondition(source.queryKey == key && source.year == 2024 && source.selected == [12] && source.mediaType == "photo")
+    }
+
     @MainActor static func main() async throws {
         for value in ["", "a", "has space", "invalid!", String(repeating: "a", count: 81)] {
             precondition(NativeAccountValidation.username(value) != nil)
@@ -356,6 +394,7 @@ private final class SessionHTTP: URLProtocol {
         precondition(NativeTimelineScale(days: []).nearest(to: 0) == nil)
         precondition(NativeTimelineScale(days: ["日期未知"]).days.isEmpty)
         let timeline = NativeTimelineStore(session: session)
+        try verifyAlbumNavigation(session)
         func profileFixture(_ count: Int) -> String {
             let rows = (1...count).map { index in
                 ["id": index, "name": "示例成员\(index)", "nickname": "", "profile_type": index == 10 ? "pet" : "person"] as [String: Any]

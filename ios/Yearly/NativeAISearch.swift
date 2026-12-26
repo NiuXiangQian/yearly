@@ -8,12 +8,12 @@ struct NativeAISearch: View {
 
     @ObservedObject var store: NativeTimelineStore
     let onUpdated: () -> Void
-    @State private var location: NativeTimelineItem?
+    @State private var location: NativeAlbumRoute?
+    @State private var hasPresentedSearch = false
     @State private var words: NativeKeywordQuery?
     @State private var wordsOnly = false
     @State private var uploadDecision: Bool?
     @State private var wordMedia: Set<Int> = []
-    @NativeDismiss private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var queryFocused: Bool
@@ -68,88 +68,74 @@ struct NativeAISearch: View {
     }
 
     var body: some View {
-        NavigationStack {
-            searchableContent
-                .onSubmit(of: .search) { submit() }
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        if showsCloseButton {
-                            Button("关闭搜索页", systemImage: "xmark") { dismiss() }
-                                .labelStyle(.iconOnly)
-                        }
-                    }
-                    ToolbarItem(placement: .principal) {
-                        Text(scopeText(filters))
-                            .font(.subheadline.weight(.semibold))
-                            .lineLimit(1)
-                            .accessibilityAddTraits(.isHeader)
-                    }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("搜索筛选", systemImage: "line.3.horizontal.decrease") {
-                            queryFocused = false
-                            showingFilters = true
-                        }
-                        .disabled(busy)
-                        .accessibilityValue(scopeText(filters))
-                    }
+        searchableContent
+            .onSubmit(of: .search) { submit() }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.visible, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    Text(scopeText(filters))
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .accessibilityAddTraits(.isHeader)
                 }
-        }
-        .task {
-            searchPresented = true
-        }
-        .onChange(of: searchPresented) { presented in
-            if #available(iOS 26.0, *), !presented, selected == nil, location == nil, !showingFilters, words == nil { dismiss() }
-        }
-        .onChange(of: query) { value in
-            searchFailure = nil
-            guard value.isEmpty else { return }
-            stopSearch()
-            cancelPageLoad()
-            results = nil
-            streamedItems = []
-            words = nil; wordMedia = []
-            resultScope = nil
-            pageFailure = nil
-        }
-        .task(id: statusRefresh) {
-            if let value: NativeSearchStatus = try? await store.session.get("/ai-search/status", refresh: true) {
-                status = value
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("搜索筛选", systemImage: "line.3.horizontal.decrease") {
+                        queryFocused = false
+                        showingFilters = true
+                    }
+                    .disabled(busy)
+                    .accessibilityValue(scopeText(filters))
+                }
             }
-        }
-        .onDisappear { stopSearch(); cancelPageLoad() }
-        .nativeSheet(isPresented: $showingFilters) {
-            NativeTimelineFilters(store: store, filters: filters, dateTitle: "归档日期", showsRestriction: true, showsBatch: true) { selection in
-                guard filters != selection else { return }
-                filters = selection; uploadDecision = true
-                if canSearch { submit(recordHistory: false) }
+            .albumDestination($location, session: store.session)
+            .task {
+                if !hasPresentedSearch {
+                    hasPresentedSearch = true
+                    searchPresented = true
+                }
             }
-            .task { await store.loadProfiles() }
-            .task { await store.loadUploaders() }
-        }
-        .fullScreenCover(item: $selected) { item in
-            NativeMediaCollection(session: store.session, initial: item, items: (results?.items ?? []) + streamedItems,
-                profiles: store.profiles, onSaved: {
-                    onUpdated()
-                    if let results { repeatSearch(results) }
-                }, onDeleted: { deleted in
-                    selected = nil
-                    onUpdated()
-                    streamedItems.removeAll { $0.id == deleted.id }
-                    results?.remove(deleted.id)
-                    cancelPageLoad()
-                    if let page = results?.page { loadPage(page) }
-                }, onLocate: { current in selected = nil; location = current },
-                initialPlaybackSeconds: item.search_hit_seconds)
-        }
-        .fullScreenCover(item: $location) { item in
-            NativeSearchArchive(session: store.session, initial: item)
-        }
-    }
-
-    private var showsCloseButton: Bool {
-        if #available(iOS 26.0, *) { return !searchPresented }
-        return true
+            .onChange(of: query) { value in
+                searchFailure = nil
+                guard value.isEmpty else { return }
+                stopSearch()
+                cancelPageLoad()
+                results = nil
+                streamedItems = []
+                words = nil; wordMedia = []
+                resultScope = nil
+                pageFailure = nil
+            }
+            .task(id: statusRefresh) {
+                if let value: NativeSearchStatus = try? await store.session.get("/ai-search/status", refresh: true) {
+                    status = value
+                }
+            }
+            .onDisappear { stopSearch(); cancelPageLoad() }
+            .sheet(isPresented: $showingFilters) {
+                NativeTimelineFilters(store: store, filters: filters, dateTitle: "归档日期", showsRestriction: true, showsBatch: true) { selection in
+                    guard filters != selection else { return }
+                    filters = selection; uploadDecision = true
+                    if canSearch { submit(recordHistory: false) }
+                }
+                .task { await store.loadProfiles() }
+                .task { await store.loadUploaders() }
+            }
+            .fullScreenCover(item: $selected) { item in
+                NativeMediaCollection(session: store.session, initial: item, items: (results?.items ?? []) + streamedItems,
+                    profiles: store.profiles, onSaved: {
+                        onUpdated()
+                        if let results { repeatSearch(results) }
+                    }, onDeleted: { deleted in
+                        selected = nil
+                        onUpdated()
+                        streamedItems.removeAll { $0.id == deleted.id }
+                        results?.remove(deleted.id)
+                        cancelPageLoad()
+                        if let page = results?.page { loadPage(page) }
+                    },
+                    initialPlaybackSeconds: item.search_hit_seconds)
+            }
     }
 
     @ViewBuilder
@@ -186,7 +172,7 @@ struct NativeAISearch: View {
                 }
                 if let words {
                     NativeKeywordResults(store: store, request: words, sceneIDs: Set(((results?.items ?? []) + streamedItems).map(\.id)),
-                                         wordIDs: $wordMedia, locate: { location = $0 }, onUpdated: onUpdated).id(words.id)
+                                         wordIDs: $wordMedia, onUpdated: onUpdated).id(words.id)
                 }
                 if let searchFailure {
                     VStack(alignment: .leading, spacing: 6) {
@@ -332,6 +318,7 @@ struct NativeAISearch: View {
                         }
                     }
             }
+            .accessibilityIdentifier("scene-result-\(item.id)")
             .buttonStyle(.borderless).accessibilityLabel("查看\(Self.mediaNames[item.media_type ?? ""] ?? "影像") \(item.label)")
             .accessibilityValue(item.mediaAccessibilityValue).accessibilityHint(item.day)
             if wordMedia.contains(item.id) { Text("也有文字命中").font(.caption).foregroundStyle(.secondary) }
@@ -351,7 +338,7 @@ struct NativeAISearch: View {
                 }
                 .foregroundStyle(NativeTheme.secondaryText)
                 Spacer(minLength: 0)
-                Button { location = item } label: {
+                Button { location = .archive(item) } label: {
                     ViewThatFits(in: .horizontal) {
                         Label("时间线", systemImage: "scope").fixedSize()
                         Image(systemName: "scope")
@@ -542,23 +529,6 @@ private extension NativeAISearch {
     }
 }
 
-private struct NativeSearchArchive: View {
-    @StateObject private var timeline: NativeTimelineStore
-    @Environment(\.dismiss) private var dismiss
-
-    init(session: NativeSession, initial: NativeTimelineItem) {
-        _timeline = StateObject(wrappedValue: {
-            let result = NativeTimelineStore(session: session)
-            result.locate(initial)
-            return result
-        }())
-    }
-
-    var body: some View {
-        AnyView(NativeTimelineView(store: timeline, isActive: true, returnToSearch: { dismiss() }, appendToDay: { _ in }))
-    }
-}
-
 private struct NativeKeywordQuery {
     let id = UUID()
     let term: String
@@ -587,7 +557,6 @@ private struct NativeKeywordResults: View {
     let request: NativeKeywordQuery
     let sceneIDs: Set<Int>
     @Binding var wordIDs: Set<Int>
-    let locate: (NativeTimelineItem) -> Void
     let onUpdated: () -> Void
     @State private var selected: NativeTimelineItem?
     @State private var diary: NativeTimelineItem?
@@ -619,6 +588,7 @@ private struct NativeKeywordResults: View {
                             Spacer()
                         }.contentShape(Rectangle()).padding(.vertical, 4)
                     }.buttonStyle(.plain)
+                        .accessibilityIdentifier("keyword-result-\(row.stableID)")
                 }
                 if !wordIDs.isDisjoint(with: sceneIDs) {
                     Text("重复的影像合并在画面结果中。").font(.footnote).foregroundStyle(.secondary)
@@ -634,13 +604,12 @@ private struct NativeKeywordResults: View {
             .font(.headline)
         }
         .task { if !loaded { await load() } }
-        .nativeSheet(item: $diary) { entry in
+        .sheet(item: $diary) { entry in
             NativeDiaryPreview(session: store.session, initial: entry, profiles: store.profiles, onChanged: refresh)
         }
         .fullScreenCover(item: $selected) { row in
             NativeMediaCollection(session: store.session, initial: row, items: items.filter { $0.kind == "media" },
-                                  profiles: store.profiles, onSaved: refresh, onDeleted: { _ in refresh() },
-                                  onLocate: { current in selected = nil; locate(current) })
+                                  profiles: store.profiles, onSaved: refresh, onDeleted: { _ in refresh() })
         }
     }
     private func refresh() {

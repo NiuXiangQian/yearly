@@ -2,19 +2,23 @@
 
 [简体中文](../family-updates.md) · [Home](../../README.en.md)
 
-Open the bell on the timeline to see uploads from other accounts, newest completion first. Use a separate account for each person. Read status follows the account across devices. Opening an item marks it read. Bulk actions only mark the loaded entries. Items that are no longer visible disappear from the inbox. Uploads before this feature went live do not generate notifications. A Live Photo creates one entry when both resources pass verification. Avatars, duplicates and unfinished uploads do not generate entries.
+[Album](../images/demo-ios-timeline.png) · [Updates](../images/demo-ios-updates.png) · [Photo viewer](../images/demo-ios-preview.png)
+
+Open **Updates** in the bottom bar on iPhone or Android, or the bell on the web timeline. Uploads from other accounts appear newest first. The apps group consecutive uploads from the same person and batch within ten minutes. Tap the unread count to start with the first unread photo. Tap a still photo to hide or show the controls. Open the archive date below a photo to find it on the timeline, then go back to the same photo. Use a separate account for each person. Read status follows the account across devices. Opening an item marks it read. Bulk actions only mark the loaded entries. Items that are no longer visible disappear from the inbox. Uploads before this feature went live do not generate notifications. A Live Photo creates one entry when both resources pass verification. Avatars, duplicates and unfinished uploads do not generate entries.
 
 **Recently added** includes your own uploads. **This upload** shows the new items that completed in that batch. Adding an old photo leaves it on its archive day.
 
 ## Alerts
 
-- iPhone users can turn on system alerts from the bell. The app checks about every 30 seconds in the foreground. Local notifications depend on iOS background refresh and can be delayed. This build does not use APNs remote notifications. Android also relies on system scheduling for background checks.
+- On iPhone, tap the bell in **Updates** to turn on system alerts. The app checks about every 30 seconds in the foreground. Local notifications depend on iOS background refresh and can be delayed. This build does not use APNs remote notifications. Android also relies on system scheduling for background checks.
 - For web push on iOS 16.4 or later, open the family site in Safari, choose **Share → Add to Home Screen**, open the new icon, sign in and enable notifications in the inbox. Grant permission separately on each device. Choose one alert channel to avoid duplicate reminders. Re-enable web push after signing out or when starting a new session.
 - The site needs HTTPS, an accurate `ALLOWED_ORIGIN` and both `manifest.webmanifest` and `family-sw.js` in the app’s base path. Run migrations through `0040_web_push` and install the pinned backend requirements. When `WEB_PUSH_PRIVATE_KEY_PATH` is unset the in-app inbox still works.
 - Generate a dedicated P-256 VAPID key once with `openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256` under `umask 077`. Keep the PEM file private, outside the web root. Mount it read-only and point `WEB_PUSH_PRIVATE_KEY_PATH` at the path inside the API container. Keep the key stable across releases. Never publish it, include it in a portable manifest or upload it to media storage.
 - The API combines uploads for about 15 seconds and polls for pending deliveries every 5 seconds. It rechecks the user, session, unread status and media visibility before sending a generic encrypted event. Only approved Apple, Google and Mozilla subscription endpoints are accepted. Redirects are disabled. Temporary failures have bounded retries. Expired subscriptions are removed. The service worker does not cache content.
 
 ## Browsing
+
+The mobile album groups photos by date in a three-column grid. Open Recently Added, Favorites or Map at the top. In Family, tap a portrait or name for photos, or Profile for details. Administrators can find Photo Assistant under Me.
 
 If your account is linked to a family profile, open **Memories with me** from the family page. Add your own profile to the timeline filter to find memories with both you and the selected people.
 

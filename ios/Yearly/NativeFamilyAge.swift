@@ -2,7 +2,7 @@ import SwiftUI
 
 struct NativeFamilyAge: View {
     @ObservedObject var store: NativeTimelineStore
-    @NativeDismiss private var dismiss
+    @Environment(\.dismiss) private var dismiss
     @State private var primary: Int?
     @State private var secondary: Int?
     @State private var months = false
@@ -47,7 +47,7 @@ struct NativeFamilyAge: View {
                         Text("按各自生日和实际拍摄日期计算。拍摄时间未知的影像不参与对比。").font(.footnote).foregroundStyle(.secondary)
                         HStack(alignment: .top, spacing: 10) {
                             ForEach([first, secondary].compactMap { $0 }, id: \.self) { id in
-                                NativeAgeColumn(store: store, child: id, age: age, monthly: months, close: { dismiss() })
+                                NativeAgeColumn(store: store, child: id, age: age, monthly: months)
                                     .frame(maxWidth: .infinity)
                             }
                         }
@@ -66,7 +66,6 @@ private struct NativeAgeColumn: View {
     let store: NativeTimelineStore
     let child, age: Int
     let monthly: Bool
-    let close: () -> Void
     @State private var items: [NativeTimelineItem] = []
     @State private var selected: NativeTimelineItem?
     @State private var cursor: String?
@@ -100,10 +99,9 @@ private struct NativeAgeColumn: View {
             else if cursor != nil { Button("加载更多") { Task { await load(more: true) } } }
         }
         .task(id: query) { await load() }
-        .nativeSheet(item: $selected) { item in
+        .fullScreenCover(item: $selected) { item in
             NativeMediaCollection(session: store.session, initial: item, items: items, profiles: store.profiles,
-                onSaved: { Task { await load() } }, onDeleted: { _ in Task { await load() } },
-                onLocate: { current in selected = nil; close(); store.locate(current) })
+                onSaved: { Task { await load() } }, onDeleted: { _ in Task { await load() } })
         }
     }
 

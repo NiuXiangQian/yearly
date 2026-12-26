@@ -3,10 +3,6 @@ package family.yearly.app
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -21,7 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
@@ -45,50 +41,60 @@ fun FamilyScreen(model: AppModel, navigate: (Destination) -> Unit) {
         "宠物" to model.profiles.filter { it.type == "pet" && it.raw.text("status") != "archived" },
         "已归档" to model.profiles.filter { it.raw.text("status") == "archived" },
     )
+    fun openAlbum(profile: Profile) {
+        navigate(Destination("profile-album", raw = profile.raw, ids = setOf(profile.id)))
+    }
     Column(Modifier.fillMaxSize()) {
-        PageBar("家人与宠物", actions = {
+        AlbumHeading("家人") {
+            TextButton({ navigate(Destination("ages")) }) { Text("同龄对比") }
             IconButton({
                 model.run { model.api.refreshAccount(); model.profiles = model.api.getArray("/children", true).map(::Profile) }
             }) { Icon(Icons.Outlined.Refresh, "刷新家人资料") }
             if (account?.canWrite == true) IconButton({ navigate(Destination("profile")) }) {
                 Icon(Icons.Outlined.PersonAdd, "添加家人或宠物")
             }
-        })
-        LazyVerticalGrid(
-            columns = if (LocalDensity.current.fontScale >= 1.5f) GridCells.Fixed(1) else GridCells.Adaptive(134.dp),
-            contentPadding = PaddingValues(16.dp), horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            if (model.profiles.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+        }
+        LazyColumn(contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)) {
+            if (model.profiles.isNotEmpty()) item {
                 val me = model.profiles.firstOrNull { it.id == account?.familyProfileId && it.type != "pet" }
                 if (me != null) {
-                    OutlinedButton({
-                        model.applyFilter(TimelineFilter(people = setOf(me.id)))
-                        model.tab = 0
-                    }, Modifier.fillMaxWidth()) { Text("有我的回忆 · " + me.label) }
+                    FilledTonalButton({ openAlbum(me) }, Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = MaterialTheme.shapes.small) {
+                        Icon(Icons.Outlined.Collections, null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("有我的回忆 · " + me.label)
+                    }
                 } else if (account?.familyProfileId == null) Text("让管理员为账号关联家人档案，就能直接查看有你的回忆。",
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (model.profiles.isEmpty() && !model.busy && model.error.isBlank()) {
-                item(span = { GridItemSpan(maxLineSpan) }) { EmptyState("还没有家人或宠物资料") }
+                item { EmptyState("还没有家人或宠物资料") }
             }
             sections.forEach { (title, profiles) ->
                 if (profiles.isNotEmpty()) {
-                    item(key = title, span = { GridItemSpan(maxLineSpan) }) {
-                        Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                    item(key = title) {
+                        Text(title, Modifier.padding(top = 22.dp, bottom = 8.dp),
+                            style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                     }
                     items(profiles, key = { it.id }) { profile ->
-                        Surface(onClick = { navigate(Destination("profile-detail", raw = profile.raw)) }, shape = MaterialTheme.shapes.medium) {
-                            Column {
-                                FamilyPortrait(model, profile, Modifier.fillMaxWidth().aspectRatio(1f))
-                                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                Modifier.weight(1f).clickable(role = Role.Button, onClickLabel = "查看相册") {
+                                    openAlbum(profile)
+                                }.padding(vertical = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                FamilyPortrait(model, profile, Modifier.size(60.dp), CircleShape)
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(profile.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                                     Text(profile.summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
+                                Icon(Icons.Outlined.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
+                            TextButton({ navigate(Destination("profile-detail", raw = profile.raw)) }) { Text("档案") }
                         }
+                        HorizontalDivider(Modifier.padding(start = 72.dp), color = MaterialTheme.colorScheme.outlineVariant)
                     }
-                    item(span = { GridItemSpan(maxLineSpan) }) { Spacer(Modifier.height(2.dp)) }
                 }
             }
         }
@@ -237,6 +243,7 @@ fun SettingsScreen(model: AppModel, theme: String, navigate: (Destination) -> Un
         }
     }
     Column(Modifier.fillMaxSize()) {
+        AlbumHeading("我的")
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp)) {
             Surface(shape = MaterialTheme.shapes.medium) {

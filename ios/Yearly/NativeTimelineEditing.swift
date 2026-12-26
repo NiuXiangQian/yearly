@@ -38,7 +38,7 @@ struct NativeDiaryPreview: View {
     let onChanged: () -> Void
     var restoreFromTrash: (() async throws -> Void)? = nil
 
-    @NativeDismiss private var dismiss
+    @Environment(\.dismiss) private var dismiss
     @State private var detail: NativeTimelineItem?
     @State private var media: [NativeTimelineItem]?
     @State private var panel: Panel?
@@ -117,7 +117,7 @@ struct NativeDiaryPreview: View {
             }
         }
         .background { NativeTheme.surface.ignoresSafeArea() }
-        .nativeInteractiveDismissDisabled(restoring)
+        .interactiveDismissDisabled(restoring)
         .task { if !inTrash && hasMedia { await load() } }
         .sheet(item: $panel, onDismiss: refreshEditedDiary) { destination in
             switch destination {
@@ -312,7 +312,7 @@ struct NativeDiaryEditor: View {
     var existing: NativeTimelineItem?
     var request: NativeDiaryRequest?
     let onSaved: () -> Void
-    @NativeDismiss private var dismiss
+    @Environment(\.dismiss) private var dismiss
     @State private var title = ""
     @State private var content = ""
     @State private var start = NativeLocalDateTime.localNow
@@ -439,7 +439,7 @@ struct NativeDiaryEditor: View {
                                   title.unicodeScalars.count > 255 || content.unicodeScalars.count > 50_000 || (useStart && useEnd && end < start))
                 }
             }
-            .nativeInteractiveDismissDisabled(busy)
+            .interactiveDismissDisabled(busy)
             .task { await load() }
             .confirmationDialog("将日记移到回收站？", isPresented: $deleting, titleVisibility: .visible) {
                 Button("移到回收站", role: .destructive) { Task { await save(remove: true) } }
@@ -519,7 +519,7 @@ struct NativeFolder: Decodable, Identifiable {
 struct NativeDaySettings: View {
     @ObservedObject var store: NativeTimelineStore
     let day: String
-    @NativeDismiss private var dismiss
+    @Environment(\.dismiss) private var dismiss
     @State private var folders: [NativeFolder] = []
     @State private var busy = false
     @State private var status = ""
@@ -574,10 +574,10 @@ struct NativeDaySettings: View {
                     }
                 }
             } message: { Text("当天的影像及文件夹会恢复默认排序。") }
-            .nativeSheet(item: $editingFolder) { folder in
+            .sheet(item: $editingFolder) { folder in
                 NativeFolderEditor(session: store.session, day: day, folder: folder, onSaved: folderChanged)
             }
-            .nativeSheet(isPresented: $creatingFolder) {
+            .sheet(isPresented: $creatingFolder) {
                 NativeFolderEditor(session: store.session, day: day, folder: nil, onSaved: folderChanged)
             }
         }
@@ -605,7 +605,7 @@ private struct NativeFolderEditor: View {
     let day: String
     let folder: NativeFolder?
     let onSaved: () -> Void
-    @NativeDismiss private var dismiss
+    @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var allowed = true
     @State private var busy = false
@@ -645,7 +645,7 @@ private struct NativeFolderEditor: View {
                 }
             }
             .onAppear { name = folder?.name ?? ""; allowed = folder?.share_allowed ?? true }
-            .nativeInteractiveDismissDisabled(busy)
+            .interactiveDismissDisabled(busy)
             .confirmationDialog("删除文件夹？", isPresented: $deleting, titleVisibility: .visible) {
                 Button("删除文件夹", role: .destructive) { Task { await save(remove: true) } }
             } message: { Text("文件夹内的影像会回到当天时间线。") }
@@ -673,7 +673,7 @@ struct NativeFolderMove: View {
     let session: NativeSession
     let items: [NativeTimelineItem]
     let onSaved: () -> Void
-    @NativeDismiss private var dismiss
+    @Environment(\.dismiss) private var dismiss
     @State private var folders: [NativeFolder] = []
     @State private var busy = false
     @State private var failure = ""
@@ -707,7 +707,7 @@ struct NativeFolderMove: View {
                 do { folders = try await session.get("/folders?day=\(day)") }
                 catch { failure = friendly(error) }
             }
-            .nativeInteractiveDismissDisabled(busy)
+            .interactiveDismissDisabled(busy)
         }
     }
 
@@ -759,7 +759,7 @@ struct NativeBatchMediaEditor: View {
     @ObservedObject var store: NativeTimelineStore
     let items: [NativeTimelineItem]
     let onSaved: () -> Void
-    @NativeDismiss private var dismiss
+    @Environment(\.dismiss) private var dismiss
     @State private var archive = ArchiveChange.keep
     @State private var batchName = BatchNameChange.keep
     @State private var date = Date()
@@ -859,11 +859,11 @@ struct NativeBatchMediaEditor: View {
                     Text("将从所选 \(items.count) 项影像移除这 \(people.count) 个档案的关联。")
                 }
             }
-            .nativeSheet(isPresented: $moving, onDismiss: finishFolderMove) {
+            .sheet(isPresented: $moving, onDismiss: finishFolderMove) {
                 NativeFolderMove(session: store.session, items: items) { moved = true }
             }
         }
-        .nativeInteractiveDismissDisabled(busy || archiveChanged || !people.isEmpty)
+        .interactiveDismissDisabled(busy || archiveChanged || !people.isEmpty)
     }
 
     private var archiveForm: some View {

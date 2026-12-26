@@ -73,44 +73,44 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun YearlyTheme(mode: String, content: @Composable () -> Unit) {
     val dark = mode == "dark" || (mode == "system" && isSystemInDarkTheme())
-    val accent = if (dark) Color(0xFFA6CCF0) else Color(0xFF2E577D)
+    val accent = if (dark) Color(0xFF83D9CF) else Color(0xFF09605F)
     val colors =
         if (dark)
             darkColorScheme(
                 primary = accent,
-                onPrimary = Color(0xFF14263B),
-                primaryContainer = Color(0xFF2D4259),
-                onPrimaryContainer = Color(0xFFD9E9FA),
+                onPrimary = Color(0xFF062322),
+                primaryContainer = Color(0xFF16413F),
+                onPrimaryContainer = Color(0xFFC5F6EF),
                 secondary = accent,
-                secondaryContainer = Color(0xFF2D4259),
-                onSecondaryContainer = Color(0xFFD9E9FA),
-                background = Color(0xFF141F2B),
-                onBackground = Color(0xFFF2F5F8),
-                surface = Color(0xFF1F2E40),
-                onSurface = Color(0xFFF2F5F8),
-                surfaceVariant = Color(0xFF293747),
-                onSurfaceVariant = Color(0xFFB5C4D6),
-                outline = Color(0xFF8292A4),
-                outlineVariant = Color(0xFF425165),
+                secondaryContainer = Color(0xFF16413F),
+                onSecondaryContainer = Color(0xFFC5F6EF),
+                background = Color(0xFF101313),
+                onBackground = Color(0xFFF1F4F4),
+                surface = Color(0xFF191E1E),
+                onSurface = Color(0xFFF1F4F4),
+                surfaceVariant = Color(0xFF262E2E),
+                onSurfaceVariant = Color(0xFFB5C2C2),
+                outline = Color(0xFF859292),
+                outlineVariant = Color(0xFF384444),
                 error = Color(0xFFFF9E99),
             )
         else
             lightColorScheme(
                 primary = accent,
                 onPrimary = Color.White,
-                primaryContainer = Color(0xFFE2EBF4),
-                onPrimaryContainer = Color(0xFF193957),
+                primaryContainer = Color(0xFFE2F1F0),
+                onPrimaryContainer = Color(0xFF0B3E3D),
                 secondary = accent,
-                secondaryContainer = Color(0xFFE2EBF4),
-                onSecondaryContainer = Color(0xFF193957),
-                background = Color(0xFFF2F5F7),
-                onBackground = Color(0xFF19232D),
+                secondaryContainer = Color(0xFFE2F1F0),
+                onSecondaryContainer = Color(0xFF0B3E3D),
+                background = Color(0xFFFFFFFF),
+                onBackground = Color(0xFF171E20),
                 surface = Color.White,
-                onSurface = Color(0xFF19232D),
-                surfaceVariant = Color(0xFFE7EDF2),
-                onSurfaceVariant = Color(0xFF526378),
-                outline = Color(0xFF6C7B89),
-                outlineVariant = Color(0xFFD0DAE3),
+                onSurface = Color(0xFF171E20),
+                surfaceVariant = Color(0xFFEEF1F2),
+                onSurfaceVariant = Color(0xFF536067),
+                outline = Color(0xFF697679),
+                outlineVariant = Color(0xFFD6DDDF),
                 error = Color(0xFFAB2B33),
             )
     val activity = LocalContext.current as android.app.Activity
@@ -126,7 +126,7 @@ fun YearlyTheme(mode: String, content: @Composable () -> Unit) {
         colorScheme = colors,
         typography =
             Typography(
-                displaySmall = Typography().displaySmall.copy(fontFamily = FontFamily.Serif)
+                displaySmall = Typography().displaySmall.copy(fontFamily = FontFamily.SansSerif)
             ),
         shapes = Shapes(small = RoundedCornerShape(12.dp), medium = RoundedCornerShape(16.dp)),
         content = content,
@@ -142,7 +142,12 @@ data class Destination(
     val resource: String = "",
     val collection: List<Memory> = emptyList(),
     val mapPreview: MapPreview? = null,
-)
+    val albumSource: Destination? = null,
+) {
+    // Only keep the visible account's in-memory pages while this route is on the stack.
+    internal val album by lazy { AlbumFeed() }
+    val search by lazy { SearchSession() }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -158,12 +163,16 @@ fun YearlyApp(model: AppModel) {
     val accountScope = model.api.scope
     val owner = LocalLifecycleOwner.current
     val routes = remember(accountScope) { mutableStateListOf<Destination>() }
+    val inbox = remember(accountScope) { Destination("inbox") }
     var uploadDay by rememberSaveable(accountScope) { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     LaunchedEffect(model.filter, accountScope) {
         if (!model.filter.anchored) timelineState.scrollToItem(0)
     }
-    LaunchedEffect(accountScope) { model.tab = 0 }
+    LaunchedEffect(accountScope) { model.tab = AlbumTab.ALBUM }
+    LaunchedEffect(account?.canWrite) {
+        if (account?.canWrite != true && model.tab == AlbumTab.UPLOAD) model.tab = AlbumTab.ALBUM
+    }
     val backdrop = remember { MotionBackdrop() }
     CompositionLocalProvider(LocalMotionBackdrop provides backdrop) {
         YearlyTheme(theme) {
@@ -187,15 +196,13 @@ fun YearlyApp(model: AppModel) {
                             when (next.page) {
                                 "upload-day" -> {
                                     uploadDay = next.day
-                                    model.tab = 1
+                                    model.tab = AlbumTab.UPLOAD
                                 }
                                 else -> routes.add(next)
                             }
                         }
                         val locate: (Memory) -> Unit = { memory ->
-                            repeat(routes.size) { close() }
-                            model.tab = 0
-                            model.applyFilter(TimelineFilter(anchorMedia = memory.id))
+                            navigate(Destination("archive", item = memory))
                         }
                         LaunchedEffect(owner, accountScope) {
                             val context = model.getApplication<YearlyApplication>()
@@ -213,7 +220,11 @@ fun YearlyApp(model: AppModel) {
                         LaunchedEffect(model.openInbox, accountScope) {
                             if (model.openInbox) {
                                 model.openInbox = false
-                                if (routes.lastOrNull()?.page != "inbox") navigate(Destination("inbox"))
+                                if (routes.isEmpty()) {
+                                    inbox.album.showNewest()
+                                    model.tab = AlbumTab.UPDATES
+                                }
+                                else if (routes.last().page != "inbox") navigate(Destination("inbox"))
                             }
                         }
                         LaunchedEffect(model.sharedMedia, activeAccount.id) {
@@ -222,7 +233,7 @@ fun YearlyApp(model: AppModel) {
                                 model.sharedMedia = emptyList()
                                 if (activeAccount.canWrite) {
                                     repeat(routes.size) { close() }
-                                    model.tab = 1
+                                    model.tab = AlbumTab.UPLOAD
                                     model.run { model.uploads.select(shared, UploadSelectionSource.SHARE) }
                                 } else model.error = "当前账号没有上传权限。"
                             }
@@ -239,8 +250,8 @@ fun YearlyApp(model: AppModel) {
                             containerColor = MaterialTheme.colorScheme.background,
                             bottomBar = {
                                 if (destination == null) {
-                                    LiquidNavigation(model.tab, activeAccount.admin, !activeAccount.canWrite) { tab ->
-                                        if (tab == 0 && model.tab == 0) {
+                                    AlbumNavigation(model.tab, !activeAccount.canWrite, model.unread) { tab ->
+                                        if (tab == AlbumTab.ALBUM && model.tab == tab) {
                                             if (model.filter.anchored)
                                                 model.applyFilter(
                                                     model.filter.copy(
@@ -250,6 +261,7 @@ fun YearlyApp(model: AppModel) {
                                                 )
                                             scope.launch { timelineState.scrollToItem(0) }
                                         }
+                                        if (tab == AlbumTab.UPDATES && model.tab == tab) inbox.album.showNewest()
                                         model.tab = tab
                                     }
                                 }
@@ -264,37 +276,22 @@ fun YearlyApp(model: AppModel) {
                                         "tab:$accountScope:${model.tab}"
                                     ) {
                                         when (model.tab) {
-                                            0 ->
-                                                TimelineScreen(model, navigate, timelineState)
-                                            1 -> if (!activeAccount.canWrite) {
-                                                FamilyList(model, Destination("favorites"), null, navigate)
-                                            } else UploadScreen(
+                                            AlbumTab.ALBUM -> TimelineScreen(model, navigate, timelineState)
+                                            AlbumTab.UPDATES -> FamilyList(model, inbox, null, navigate)
+                                            AlbumTab.UPLOAD -> if (activeAccount.canWrite) {
+                                                UploadScreen(
                                                     model,
                                                     uploadDay,
                                                     consumeDay = { uploadDay = "" },
                                                     showSelection = { ids -> navigate(Destination("selection", ids = ids)) },
-                                                    showRecent = {
-                                                        model.tab = 0
-                                                        model.applyFilter(
-                                                            TimelineFilter(byUpload = true)
-                                                        )
-                                                    },
+                                                    showRecent = { navigate(Destination("recent")) },
                                                     locateMedia = { id ->
-                                                        model.run {
-                                                            locate(
-                                                                Memory(
-                                                                    model.api.getObject(
-                                                                        "/media/$id",
-                                                                        true,
-                                                                    )
-                                                                )
-                                                            )
-                                                        }
+                                                        model.run { locate(Memory(model.api.getObject("/media/$id", true))) }
                                                     },
                                                 )
-                                            2 -> FamilyScreen(model, navigate)
-                                            3 -> SettingsScreen(model, theme, navigate)
-                                            4 -> PhotoAssistantScreen(model, navigate)
+                                            }
+                                            AlbumTab.FAMILY -> FamilyScreen(model, navigate)
+                                            AlbumTab.ACCOUNT -> SettingsScreen(model, theme, navigate)
                                         }
                                     }
                                 } else {
@@ -302,7 +299,8 @@ fun YearlyApp(model: AppModel) {
                                         "route:$accountScope:${routes.size}"
                                     ) {
                                         when (destination.page) {
-                                            "inbox", "favorites", "selection" -> FamilyList(model, destination, close, navigate)
+                                            "inbox", "favorites", "selection", "recent", "archive", "profile-album" ->
+                                                FamilyList(model, destination, close, navigate)
                                             "recall" -> RecallScreen(model, close, navigate)
                                             "ages" -> AgeScreen(model, close, navigate, destination.raw?.optionalInt("id"))
                                             "family-notes" -> FamilyNotes(model, requireNotNull(destination.item), close)
@@ -316,13 +314,14 @@ fun YearlyApp(model: AppModel) {
                                                     locate,
                                                     destination.collection,
                                                     destination.mapPreview,
+                                                    destination.albumSource,
                                                 )
                                             "media-edit" ->
                                                 MediaEditor(
                                                     model,
                                                     requireNotNull(destination.item),
                                                     close,
-                                                    locate,
+                                                    { saved -> close(); locate(saved) },
                                                 )
                                             "event",
                                             "event-edit" ->
@@ -344,14 +343,7 @@ fun YearlyApp(model: AppModel) {
                                                     close,
                                                     navigate,
                                                 ) { id, day ->
-                                                    close()
-                                                    model.tab = 0
-                                                    model.applyFilter(
-                                                        TimelineFilter(
-                                                            people = setOf(id),
-                                                            anchor = day,
-                                                        )
-                                                    )
+                                                    navigate(Destination("profile-album", raw = destination.raw, ids = setOf(id), day = day))
                                                 }
                                             "folder" ->
                                                 FolderScreen(model, destination, close, navigate)
@@ -380,7 +372,7 @@ fun YearlyApp(model: AppModel) {
                                                     navigate,
                                                 )
                                             "map" -> PhotoMapScreen(model, close, navigate)
-                                            "search" -> AISearchScreen(model, close, navigate)
+                                            "search" -> AISearchScreen(model, destination.search, close, navigate)
                                             "assistant" ->
                                                 PhotoAssistantScreen(model, navigate, close)
                                             "duplicate-review" -> DuplicateReviewScreen(model, close, navigate)
@@ -482,7 +474,7 @@ internal fun CompactPageBar(
     compactTitle: Boolean = false,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
-    val tint = if (immersive) Color(0xFFA6CCF0) else MaterialTheme.colorScheme.primary
+    val tint = if (immersive) Color(0xFF83D9CF) else MaterialTheme.colorScheme.primary
     val pill = when {
         immersive -> Modifier.background(Color.White.copy(alpha = .12f), CircleShape)
         closeText -> Modifier.background(tint.copy(alpha = .12f), CircleShape)

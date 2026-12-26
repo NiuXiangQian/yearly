@@ -10,22 +10,22 @@ Yearly 是一个可自行部署的家庭影像档案。照片、视频、实况�
 
 ### iPhone
 
-从顶部选年份，搭配人物、影像类型或日期范围筛选，沿左侧日期轴回看家人的照片与日记。
+想知道家人刚传了什么，点「动态」。打开一张照片就能左右翻看、写补记或跳到原来的归档日期。返回后可以接着看。
 
-| 成长时间线 | 照片地图 | 成长日记 |
+| 相册 | 家人动态 | 照片预览 |
 | :---: | :---: | :---: |
-| <a href="docs/images/demo-ios-timeline.png"><img src="docs/images/demo-ios-timeline.png" width="230" alt="成长时间线顶部有年份和搜索入口，按日期展示照片与拍摄时年龄，左侧为日期轴"></a> | <a href="docs/images/demo-ios-map.png"><img src="docs/images/demo-ios-map.png" width="230" alt="照片地图显示拍摄地点、缩略图和地点列表"></a> | <a href="docs/images/demo-ios-diary.png"><img src="docs/images/demo-ios-diary.png" width="230" alt="成长日记阅读页展示正文及关联照片"></a> |
-
-| 智能搜索 | 家人与宠物 | 限时分享 |
-| :---: | :---: | :---: |
-| <a href="docs/images/demo-ios-search.png"><img src="docs/images/demo-ios-search.png" width="230" alt="智能搜索用一句话找回忆，结果以照片网格展示"></a> | <a href="docs/images/demo-ios-family.png"><img src="docs/images/demo-ios-family.png" width="230" alt="家人与宠物页展示孩子、其他家人和宠物档案"></a> | <a href="docs/images/demo-ios-share.png"><img src="docs/images/demo-ios-share.png" width="230" alt="分享管理可选择多个档案并设置分享的起始日期"></a> |
+| <a href="docs/images/demo-ios-timeline.png"><img src="docs/images/demo-ios-timeline.png" width="230" alt="按日期展示三列影像，相册顶部可直接打开最近加入、收藏和地图"></a> | <a href="docs/images/demo-ios-updates.png"><img src="docs/images/demo-ios-updates.png" width="230" alt="动态按上传人和时间分组，圆点标出未读影像"></a> | <a href="docs/images/demo-ios-preview.png"><img src="docs/images/demo-ios-preview.png" width="230" alt="全屏照片下方可以收藏、补记、跳到归档日、编辑和分享"></a> |
 
 <details>
-<summary>查看原片上传、媒体预览、照片助手与账号</summary>
+<summary>查看地图、日记、搜索、家人、上传、分享与管理</summary>
 
-| 原片上传 | 媒体预览 | 照片助手 | 账号 |
+| 照片地图 | 成长日记 | 智能搜索 | 家人与宠物 |
 | :---: | :---: | :---: | :---: |
-| <a href="docs/images/demo-ios-upload.png"><img src="docs/images/demo-ios-upload.png" width="175" alt="原片上传列表显示待上传的照片"></a> | <a href="docs/images/demo-ios-preview.png"><img src="docs/images/demo-ios-preview.png" width="175" alt="全屏照片预览和影像浏览控件"></a> | <a href="docs/images/demo-ios-assistant.png"><img src="docs/images/demo-ios-assistant.png" width="175" alt="照片助手可以选择影像并整理到家人相册"></a> | <a href="docs/images/demo-ios-account.png"><img src="docs/images/demo-ios-account.png" width="175" alt="账号页显示角色、关联家人档案和管理入口"></a> |
+| <a href="docs/images/demo-ios-map.png"><img src="docs/images/demo-ios-map.png" width="175" alt="照片地图显示拍摄地点、缩略图和地点列表"></a> | <a href="docs/images/demo-ios-diary.png"><img src="docs/images/demo-ios-diary.png" width="175" alt="成长日记阅读页展示正文及关联照片"></a> | <a href="docs/images/demo-ios-search.png"><img src="docs/images/demo-ios-search.png" width="175" alt="智能搜索用一句话找回忆，结果以照片网格展示"></a> | <a href="docs/images/demo-ios-family.png"><img src="docs/images/demo-ios-family.png" width="175" alt="家人与宠物页展示孩子、其他家人和宠物档案"></a> |
+
+| 原片上传 | 限时分享 | 照片助手 | 我的 |
+| :---: | :---: | :---: | :---: |
+| <a href="docs/images/demo-ios-upload.png"><img src="docs/images/demo-ios-upload.png" width="175" alt="原片上传列表显示待上传的照片"></a> | <a href="docs/images/demo-ios-share.png"><img src="docs/images/demo-ios-share.png" width="175" alt="分享管理可选择多个档案并设置分享的起始日期"></a> | <a href="docs/images/demo-ios-assistant.png"><img src="docs/images/demo-ios-assistant.png" width="175" alt="照片助手可以选择影像并整理到家人相册"></a> | <a href="docs/images/demo-ios-account.png"><img src="docs/images/demo-ios-account.png" width="175" alt="我的页面显示关联家人档案、照片助手和账号管理"></a> |
 
 </details>
 
@@ -39,7 +39,7 @@ Yearly 是一个可自行部署的家庭影像档案。照片、视频、实况�
 
 ## 功能
 
-- **家人新上传。** 从时间线铃铛查看家人刚传的影像，补传老照片也能找到。可以开启提醒、按相同年龄对比、看往年这周和家庭年册，或在照片下写家人补记。[通知设置与使用说明](docs/family-updates.md)
+- **家人新上传。** 在手机底部「动态」或网页时间线的铃铛里查看家人刚传的影像，补传老照片也能找到。可以开启提醒、按相同年龄对比、看往年这周和家庭年册，或在照片下写家人补记。[通知设置与使用说明](docs/family-updates.md)
 
 - **浏览与整理。** 按天归档照片、视频、实况和日记，按月折叠，用日期轴快速跳转。同一天内可混排媒体和文件夹，批量移动并调整顺序。iOS 照片地图按拍摄坐标聚合影像，点开地点可浏览同地点照片。 [存储与地图](docs/storage-and-metadata.md)
 - **记录成长。** 为孩子、其他家人和宠物建立独立档案。一项回忆可关联多个档案，沿各自时间线浏览；孩子档案可查看拍摄时年龄与成长节点。生日可留空。 [人物与宠物](docs/pets.md)

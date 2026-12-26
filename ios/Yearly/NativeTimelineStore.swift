@@ -422,7 +422,7 @@ enum NativeMediaRestriction: String, CaseIterable {
     private var mediaVisitSubscription: AnyCancellable?
     private var accountSubscription: AnyCancellable?
     let session: NativeSession
-    private let favoritesOnly: Bool
+    let favoritesOnly: Bool
     init(session: NativeSession, favoritesOnly: Bool = false) {
         self.session = session
         self.favoritesOnly = favoritesOnly
@@ -528,7 +528,8 @@ enum NativeMediaRestriction: String, CaseIterable {
     var needsLoad: Bool { !hasLoadedQuery || loadedCacheRevision != session.cacheRevision }
     func loadIfNeeded() async {
         guard needsLoad else { return }
-        await load(refresh: hasLoadedQuery)
+        if hasLoadedQuery { await reloadLoadedPages() }
+        else { await load() }
     }
     func load(more: Bool = false, refresh: Bool = false) async {
         if !more, let dateAnchor, dateAnchor.filters != filterKey { self.dateAnchor = nil }
@@ -862,5 +863,66 @@ struct NativeCaptureStacks {
             guard seen.insert(key).inserted else { return nil }
             return members.first { $0.id == covers[key] } ?? row
         }
+    }
+}
+
+/// A drill-down always owns its query. Popping it restores the source's exact viewport and filters.
+enum NativeAlbumRoute {
+    case recent
+    case favorites
+    case profile(Int, String)
+    case uploaded([Int])
+    case archive(NativeTimelineItem)
+    case day(String)
+
+    var title: String {
+        switch self {
+        case .recent: "最近加入"
+        case .favorites: "我的收藏"
+        case .profile(_, let name): name + "的相册"
+        case .uploaded: "本次上传"
+        case .archive: "归档位置"
+        case .day(let day): day
+        }
+    }
+
+    @MainActor func makeStore(session: NativeSession) -> NativeTimelineStore {
+        if case .favorites = self { return NativeTimelineStore(session: session, favoritesOnly: true) }
+        let result = NativeTimelineStore(session: session)
+        switch self {
+        case .recent: result.showRecentUploads()
+        case .profile(let id, _): result.selected = [id]
+        case .uploaded(let ids): result.focusOnUploads(ids)
+        case .archive(let item): result.locate(item)
+        case .day(let day): result.showDay(day)
+        case .favorites: break
+        }
+        return result
+    }
+}
+
+/// Consecutive notifications from a single uploader, preserving server order across pages.
+struct NativeUploadGroup: Identifiable {
+    let id: Int
+    var items: [NativeTimelineItem]
+    var unread: Int { items.lazy.filter { $0.unread == true }.count }
+
+    static func grouped(_ rows: [NativeTimelineItem], calendar: Calendar = .current) -> [Self] {
+        var groups: [Self] = []
+        var firstDate: Date?
+        for row in rows {
+            let date = row.uploadDate
+            if let first = groups.last?.items.first, let firstDate, let date,
+               let owner = first.owner_id, owner == row.owner_id,
+               first.batch_name == row.batch_name,
+               calendar.isDate(firstDate, inSameDayAs: date),
+               abs(firstDate.timeIntervalSince(date)) <= 10 * 60 {
+                groups[groups.count - 1].items.append(row)
+            } else {
+                firstDate = date
+                groups.append(.init(id: row.notice_id ?? row.id, items: [row]))
+            }
+        }
+        return groups
     }
 }

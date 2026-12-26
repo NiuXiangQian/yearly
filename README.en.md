@@ -10,22 +10,22 @@ Yearly is a self-hosted family photo archive. Photos, videos, Live Photos, and j
 
 ### iPhone
 
-Pick a year at the top, combine it with filters for people, media types, or a date range, and use the date rail to jump through family photos and journals.
+Open Updates to see what other family members just added. Tap a photo to browse the group, add a note, or jump to its archive date. Go back to pick up where you left off.
 
-| Growth timeline | Photo map | Growth journal |
+| Album | Updates | Photo viewer |
 | :---: | :---: | :---: |
-| <a href="docs/images/demo-ios-timeline.png"><img src="docs/images/demo-ios-timeline.png" width="230" alt="Growth timeline with year and search controls at the top, ages at capture, and a date rail"></a> | <a href="docs/images/demo-ios-map.png"><img src="docs/images/demo-ios-map.png" width="230" alt="Photo map with capture locations, thumbnails, and a list of places"></a> | <a href="docs/images/demo-ios-diary.png"><img src="docs/images/demo-ios-diary.png" width="230" alt="Journal reader with the full entry and attached photos"></a> |
-
-| Smart search | People and pets | Expiring shares |
-| :---: | :---: | :---: |
-| <a href="docs/images/demo-ios-search.png"><img src="docs/images/demo-ios-search.png" width="230" alt="Smart search for a scene, with results in a photo grid"></a> | <a href="docs/images/demo-ios-family.png"><img src="docs/images/demo-ios-family.png" width="230" alt="Profiles for children, other family members, and pets"></a> | <a href="docs/images/demo-ios-share.png"><img src="docs/images/demo-ios-share.png" width="230" alt="Share settings with profile selection and an archive start date"></a> |
+| <a href="docs/images/demo-ios-timeline.png"><img src="docs/images/demo-ios-timeline.png" width="230" alt="Three columns of photos by date with links to Recently Added, Favorites, and Map"></a> | <a href="docs/images/demo-ios-updates.png"><img src="docs/images/demo-ios-updates.png" width="230" alt="New uploads grouped by family member and time with unread markers"></a> | <a href="docs/images/demo-ios-preview.png"><img src="docs/images/demo-ios-preview.png" width="230" alt="Full-screen photo with actions for favorites, family notes, archive date, editing and sharing"></a> |
 
 <details>
-<summary>See original uploads, media preview, Photo Assistant, and account settings</summary>
+<summary>Explore map, journal, search, family profiles, uploads, sharing, and settings</summary>
 
-| Original uploads | Media preview | Photo Assistant | Account |
+| Photo map | Growth journal | Smart search | People and pets |
 | :---: | :---: | :---: | :---: |
-| <a href="docs/images/demo-ios-upload.png"><img src="docs/images/demo-ios-upload.png" width="175" alt="Original-file upload queue with photos ready to upload"></a> | <a href="docs/images/demo-ios-preview.png"><img src="docs/images/demo-ios-preview.png" width="175" alt="Full-screen photo preview with browsing controls"></a> | <a href="docs/images/demo-ios-assistant.png"><img src="docs/images/demo-ios-assistant.png" width="175" alt="Photo Assistant selecting media to add to family albums"></a> | <a href="docs/images/demo-ios-account.png"><img src="docs/images/demo-ios-account.png" width="175" alt="Account role, linked family profile, and management options"></a> |
+| <a href="docs/images/demo-ios-map.png"><img src="docs/images/demo-ios-map.png" width="175" alt="Photo map with capture locations, thumbnails, and a list of places"></a> | <a href="docs/images/demo-ios-diary.png"><img src="docs/images/demo-ios-diary.png" width="175" alt="Journal reader with the full entry and attached photos"></a> | <a href="docs/images/demo-ios-search.png"><img src="docs/images/demo-ios-search.png" width="175" alt="Smart search for a scene, with results in a photo grid"></a> | <a href="docs/images/demo-ios-family.png"><img src="docs/images/demo-ios-family.png" width="175" alt="Profiles for children, other family members, and pets"></a> |
+
+| Original uploads | Expiring shares | Photo Assistant | Me |
+| :---: | :---: | :---: | :---: |
+| <a href="docs/images/demo-ios-upload.png"><img src="docs/images/demo-ios-upload.png" width="175" alt="Original-file upload queue with photos ready to upload"></a> | <a href="docs/images/demo-ios-share.png"><img src="docs/images/demo-ios-share.png" width="175" alt="Share settings with profile selection and an archive start date"></a> | <a href="docs/images/demo-ios-assistant.png"><img src="docs/images/demo-ios-assistant.png" width="175" alt="Photo Assistant selecting media to add to family albums"></a> | <a href="docs/images/demo-ios-account.png"><img src="docs/images/demo-ios-account.png" width="175" alt="Profile, linked family member, Photo Assistant, and account management"></a> |
 
 </details>
 
@@ -39,7 +39,7 @@ These screenshots show the app running on an iPhone 15 simulator and in a browse
 
 ## Features
 
-- **Family uploads.** Open the bell for new uploads, including recently added older photos. Enable alerts, compare photos at the same age, browse yearbooks and add private family notes. [Setup and usage](docs/en/family-updates.md)
+- **Family uploads.** Tap Updates in the mobile app or the bell on the web to find new uploads, including older photos added today. Enable alerts, compare photos at the same age, browse yearbooks and add private family notes. [Setup and usage](docs/en/family-updates.md)
 
 - **Browse and organize.** Group photos, videos, Live Photos, and journals by day, collapse months, and jump with the date rail. Mix folders and media within a day, move several items together, and reorder them. The iOS photo map groups geotagged media and lets you browse everything captured at a location. [iOS photo map](docs/en/storage-and-metadata.md#ios-photo-map)
 - **Record growth.** Create individual profiles for children, other family members, and pets. Link a memory to several profiles and browse their timelines. Children's profiles support ages at capture and growth milestones. Birthdays are optional. [People and pets](docs/en/pets.md)

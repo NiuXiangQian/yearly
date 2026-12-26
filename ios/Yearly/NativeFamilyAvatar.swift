@@ -165,7 +165,7 @@ struct NativeFamilyPhotoSearch: View {
     let session: NativeSession
     let selectedID: Int?
     let select: (Int) -> Void
-    @NativeDismiss private var dismiss
+    @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @FocusState private var queryFocused: Bool
     @State private var loadedQuery: String?
@@ -290,7 +290,7 @@ struct NativeFamilyPhotoSearch: View {
 struct NativeAvatarCropView: View {
     private let image: UIImage?
     let save: (NativeAvatarDraft) -> Void
-    @NativeDismiss private var dismiss
+    @Environment(\.dismiss) private var dismiss
     @State private var zoom: CGFloat = 1
     @State private var initialZoom: CGFloat = 1
     @State private var offset: CGSize = .zero

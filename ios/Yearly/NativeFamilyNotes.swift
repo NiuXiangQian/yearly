@@ -12,7 +12,7 @@ struct NativeFamilyNotes: View {
     }
     @ObservedObject var session: NativeSession
     let mediaID: Int
-    @NativeDismiss private var dismiss
+    @Environment(\.dismiss) private var dismiss
     @State private var notes: [Note] = []
     @State private var editing: Int?
     @State private var draft = ""

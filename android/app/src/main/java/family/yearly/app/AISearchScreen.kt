@@ -30,7 +30,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
-private data class SearchResults(val id: String, val page: Int, val total: Int, val pageSize: Int, val items: List<Memory>) {
+internal data class SearchResults(val id: String, val page: Int, val total: Int, val pageSize: Int, val items: List<Memory>) {
     val next get() = (page + 1).takeIf { page * pageSize < total }
 }
 
@@ -38,8 +38,15 @@ private fun JSONObject.results() = SearchResults(
     getString("search_id"), getInt("page"), getInt("total"), getInt("page_size"), objects("items").map(::Memory),
 )
 
+class SearchSession {
+    internal val textPage = mutableStateOf<TimelinePage?>(null)
+    internal val results = mutableStateOf<SearchResults?>(null)
+    internal val streamed = mutableStateOf<List<Memory>>(emptyList())
+    internal val preview = mutableStateOf<Memory?>(null)
+}
+
 @Composable
-fun AISearchScreen(model: AppModel, close: () -> Unit, navigate: (Destination) -> Unit) {
+fun AISearchScreen(model: AppModel, session: SearchSession, close: () -> Unit, navigate: (Destination) -> Unit) {
     val account by model.api.account.collectAsStateWithLifecycle()
     val focus = LocalFocusManager.current
     val scope = rememberCoroutineScope()
@@ -51,15 +58,14 @@ fun AISearchScreen(model: AppModel, close: () -> Unit, navigate: (Destination) -
     var filters by rememberSaveable {
         mutableStateOf(model.filter.copy(byUpload = false, anchor = "", anchorMedia = null))
     }
-    var submitted by remember { mutableStateOf("") }
+    var submitted by rememberSaveable { mutableStateOf("") }
     var chooseDates by rememberSaveable { mutableStateOf(model.filter.byUpload && (filters.year != null ||
         filters.start.isNotBlank() || filters.end.isNotBlank())) }
-    var original by rememberSaveable { mutableStateOf<TimelineFilter?>(null) }
     var wordsOnly by rememberSaveable { mutableStateOf(false) }
-    var textPage by remember { mutableStateOf<TimelinePage?>(null) }
+    var textPage by session.textPage
     var textError by remember { mutableStateOf("") }
     var textJob by remember { mutableStateOf<Job?>(null) }
-    var textFilter by remember { mutableStateOf(filters) }
+    var textFilter by rememberSaveable { mutableStateOf(filters) }
     var filterPanel by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<JSONObject?>(null) }
     var statusRevision by remember { mutableIntStateOf(0) }
@@ -70,9 +76,9 @@ fun AISearchScreen(model: AppModel, close: () -> Unit, navigate: (Destination) -
     var pageError by remember { mutableStateOf("") }
     var expired by remember { mutableStateOf(false) }
     var elapsed by remember { mutableIntStateOf(0) }
-    var streamed by remember { mutableStateOf<List<Memory>>(emptyList()) }
-    var results by remember { mutableStateOf<SearchResults?>(null) }
-    var preview by remember { mutableStateOf<Memory?>(null) }
+    var streamed by session.streamed
+    var results by session.results
+    var preview by session.preview
     val busy = searchJob != null
     val resultItems = results?.items ?: streamed
 
@@ -180,20 +186,7 @@ fun AISearchScreen(model: AppModel, close: () -> Unit, navigate: (Destination) -
         }
     }
 
-    fun locate(item: Memory) {
-        preview = null
-        original = model.filter
-        model.applyFilter(TimelineFilter(anchorMedia = item.id))
-    }
-    original?.let { previous ->
-        val back: () -> Unit = { original = null; model.applyFilter(previous) }
-        BackHandler { back() }
-        Column(Modifier.fillMaxSize()) {
-            TextButton(back) { Text("返回搜索结果") }
-            TimelineScreen(model, navigate, rememberLazyListState())
-        }
-        return
-    }
+    fun locate(item: Memory) = navigate(Destination("archive", item = item))
     preview?.let { item ->
         BackHandler { preview = null }
         if (item.kind == "event") EventScreen(model, Destination("event", item), { preview = null }, navigate)

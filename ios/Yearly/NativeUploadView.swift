@@ -2,8 +2,6 @@ import SwiftUI
 import PhotosUI
 
 struct NativeUploadView: View {
-    enum Destination { case timeline, recentUploads, batch([Int]), archive(NativeTimelineItem) }
-
     private enum Stage: String, CaseIterable {
         case selection = "待上传"
         case transfers = "上传任务"
@@ -22,7 +20,8 @@ struct NativeUploadView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let profileRevision: Int
     @Binding var requestedDay: Date?
-    let onTimeline: (Destination) -> Void
+    let onTimeline: () -> Void
+    @State private var album: NativeAlbumRoute?
     @State private var account: UploadAccount?
     @State private var profiles: [UploadProfile] = []
     @State private var showPicker = false
@@ -271,7 +270,8 @@ struct NativeUploadView: View {
                 Text(result.detail).font(.subheadline)
                 if !result.ids.isEmpty {
                     Button {
-                        onTimeline(.batch(result.ids))
+                        session.invalidateCachedLists()
+                        album = .uploaded(result.ids)
                     } label: {
                         Label("查看本次上传 · \(result.ids.count) 项", systemImage: "photo.on.rectangle")
                             .frame(maxWidth: .infinity)
@@ -319,27 +319,30 @@ struct NativeUploadView: View {
                 }
                 .buttonStyle(NativeActionStyle(kind: .secondary, compact: true))
             } else {
-                HStack(spacing: 4) {
+                HStack(spacing: 14) {
                     ForEach(Stage.allCases, id: \.self) { stage in
                         let selected = currentStage == stage
                         Button { showStage(stage) } label: {
-                            VStack(spacing: 2) {
-                                Text(stage.rawValue).lineLimit(1).minimumScaleFactor(0.8)
-                                Text(stageCount(stage), format: .number)
-                                    .font(.caption2.weight(.semibold))
-                                    .monospacedDigit()
+                            HStack(spacing: 4) {
+                                Text(stage.rawValue)
+                                if stageCount(stage) > 0 {
+                                    Text(stageCount(stage), format: .number)
+                                        .font(.caption.weight(.medium)).monospacedDigit()
+                                }
                             }
+                            .lineLimit(1).minimumScaleFactor(0.8)
+                            .font(.subheadline.weight(selected ? .bold : .medium))
                             .foregroundStyle(selected ? NativeTheme.accent : NativeTheme.secondaryText)
-                            .frame(maxWidth: .infinity)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .contentShape(Rectangle())
+                            .overlay(alignment: .bottom) { if selected { Capsule().fill(NativeTheme.accent).frame(width: 22, height: 3) } }
                         }
-                        .buttonStyle(NativeActionStyle(kind: selected ? .secondary : .quiet, compact: true))
+                        .buttonStyle(.plain)
                         .accessibilityLabel("\(stage.rawValue) \(stageCount(stage)) 项")
                         .accessibilityAddTraits(selected ? .isSelected : [])
                         .accessibilityIdentifier("upload-stage-\(String(describing: stage))")
                     }
                 }
-                .padding(4)
-                .background(NativeTheme.surface, in: RoundedRectangle(cornerRadius: 14))
             }
         }
         .padding(.horizontal, 16)
@@ -369,7 +372,7 @@ struct NativeUploadView: View {
                 Label("后台上传通知", systemImage: "bell")
             }
         } label: {
-            Label("任务操作", systemImage: "ellipsis.circle")
+            Label("任务操作", systemImage: "ellipsis.circle").frame(minWidth: 44, minHeight: 44)
         }
         .labelStyle(.iconOnly)
         .accessibilityIdentifier("upload-task-menu")
@@ -465,22 +468,45 @@ struct NativeUploadView: View {
     }
 
     private var emptySelection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Image(systemName: "photo.on.rectangle.angled")
-                .font(.title2)
-                .foregroundStyle(NativeTheme.accent)
-                .accessibilityHidden(true)
-            Text("待上传的照片与视频").font(.title3.weight(.semibold))
-            Text("从系统相册选择文件，准备好后即可上传。")
+        let compact = dynamicTypeSize.isAccessibilitySize || verticalSizeClass == .compact
+        return VStack(spacing: compact ? 10 : 14) {
+            if !compact {
+                Image(systemName: "photo.badge.plus")
+                    .font(.system(size: 40, weight: .light))
+                    .foregroundStyle(NativeTheme.accent)
+                    .frame(width: 82, height: 82)
+                    .background(NativeTheme.accent.opacity(0.08), in: Circle())
+                    .accessibilityHidden(true)
+            }
+            Text("添加到家庭相册").font(.title3.bold()).multilineTextAlignment(.center)
+            if compact { emptySelectionButton }
+            Text("选好照片后，再确认家人、日期和可见范围。")
                 .font(.subheadline).foregroundStyle(NativeTheme.secondaryText)
-            addMediaButton.buttonStyle(NativeActionStyle(kind: .primary))
+                .multilineTextAlignment(.center)
+            if !compact { emptySelectionButton }
+            if hasLimitedAccess {
+                Button("管理允许访问的照片") { presentLimitedPicker() }.frame(minHeight: 44)
+            }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .background(NativeTheme.surface, in: RoundedRectangle(cornerRadius: 16))
-        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 12).padding(.vertical, compact ? 8 : 44)
         .listRowBackground(NativeTheme.background)
         .listRowSeparator(.hidden)
+    }
+
+    private var emptySelectionButton: some View {
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                Button { Task { await choosePhotos() } } label: {
+                    Text("选择照片与视频").lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+                }
+                .disabled(!canAdd)
+                .accessibilityIdentifier("upload-add-media")
+            } else {
+                addMediaButton
+            }
+        }
+        .buttonStyle(NativeActionStyle(kind: .primary)).padding(.top, 4)
     }
 
     private var batchActions: some View {
@@ -885,7 +911,7 @@ struct NativeUploadView: View {
                         .listRowBackground(NativeTheme.background)
                 }
                 ForEach(finished.reversed()) { taskRow($0) }
-                Button("查看家庭时间线") { onTimeline(.timeline) }
+                Button("查看家庭时间线") { onTimeline() }
                     .listRowBackground(NativeTheme.background)
                     .listRowSeparator(.hidden)
             }
@@ -899,20 +925,19 @@ struct NativeUploadView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
+                NativePageHeading(title: "上传") {
+                    if currentStage == .selection && (!selections.isEmpty || addingCount > 0 || openingPicker) {
+                        addMediaButton.labelStyle(.iconOnly).frame(width: 44, height: 44)
+                    }
+                    taskMenu.frame(width: 44, height: 44)
+                }
                 taskFilters
                 taskList
             }
-            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.hidden, for: .navigationBar)
             .background(NativeTheme.background)
             .tint(NativeTheme.accent)
-            .toolbar {
-                ToolbarItemGroup(placement: .navigationBarTrailing) {
-                    taskMenu
-                    if currentStage == .selection && (!selections.isEmpty || addingCount > 0 || openingPicker) {
-                        addMediaButton.labelStyle(.iconOnly)
-                    }
-                }
-            }
+            .albumDestination($album, session: session)
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if currentStage == .selection && account != nil && (draft.useArchiveDate || !selections.isEmpty) {
                     batchActions
@@ -922,7 +947,7 @@ struct NativeUploadView: View {
                 let active = items.first { $0.id == item.id } ?? item
                 UploadTaskPreview(initial: active, items: visibleTasks, queue: queue, session: session)
             }
-            .nativeSheet(isPresented: $showingBatchSettings) {
+            .sheet(isPresented: $showingBatchSettings) {
                 batchSettings
             }
             .confirmationDialog("删除本机缓存后，上传需重新选择原件", isPresented: Binding(get: { deletingCache != nil }, set: { if !$0 { deletingCache = nil } }), titleVisibility: .visible) {
@@ -931,7 +956,7 @@ struct NativeUploadView: View {
             .sheet(isPresented: $showingDuplicate, onDismiss: {
                 if let item = duplicateToLocate {
                     duplicateToLocate = nil
-                    onTimeline(.archive(item))
+                    album = .archive(item)
                 }
             }) {
                 UploadDuplicateList(queue: queue, session: session) { item in

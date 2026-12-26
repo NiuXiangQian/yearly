@@ -35,6 +35,8 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Velocity
@@ -52,41 +54,55 @@ class MotionBackdrop {
 }
 val LocalMotionBackdrop = staticCompositionLocalOf { MotionBackdrop() }
 
+enum class AlbumTab(val title: String) {
+    ALBUM("相册"), UPDATES("动态"), UPLOAD("上传"), FAMILY("家人"), ACCOUNT("我的")
+}
+
 @Composable
-fun LiquidNavigation(selected: Int, admin: Boolean, readOnly: Boolean, select: (Int) -> Unit) {
-    val left = remember { Animatable(selected.toFloat()) }
-    val right = remember { Animatable(selected.toFloat()) }
-    LaunchedEffect(selected) {
-        val forward = selected >= (left.value + right.value) / 2
-        launch { (if (forward) right else left).animateTo(selected.toFloat(), motionSpring()) }
-        launch { kotlinx.coroutines.delay(55); (if (forward) left else right).animateTo(selected.toFloat(), motionSpring()) }
-    }
-    val titles = listOf("时间线", if (readOnly) "收藏" else "上传", "家人", "账号") + if (admin) listOf("照片助手") else emptyList()
-    val icons = listOf(Icons.Outlined.PhotoLibrary, if (readOnly) Icons.Outlined.FavoriteBorder else Icons.Outlined.FileUpload, Icons.Outlined.People, Icons.Outlined.AccountCircle, Icons.Outlined.AutoAwesome)
-    val color = MaterialTheme.colorScheme.primary.copy(alpha = .12f)
-    Surface(color = MaterialTheme.colorScheme.surface) {
-        Box(Modifier.navigationBarsPadding().fillMaxWidth().padding(horizontal = 8.dp).heightIn(min = 60.dp)) {
-            Canvas(Modifier.matchParentSize()) {
-                val cell = size.width / titles.size
-                val flatten = min(10.dp.toPx(), abs(right.value - left.value) * 8.dp.toPx())
-                drawRoundRect(color, Offset(min(left.value, right.value) * cell + 5.dp.toPx(), 4.dp.toPx() + flatten / 2),
-                    Size((1 + abs(right.value - left.value)) * cell - 10.dp.toPx(), size.height - 10.dp.toPx() - flatten), CornerRadius(25.dp.toPx()))
-            }
-            Row(Modifier.fillMaxWidth().selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
-                titles.forEachIndexed { index, title ->
-                    val active = selected == index
-                    val tint by animateColorAsState(if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, tween(400), label = "tab label")
-                    val scale = remember { Animatable(1f) }
-                    LaunchedEffect(active) {
-                        if (active) { scale.animateTo(.78f, tween(75)); scale.animateTo(1f, motionSpring()) }
-                        else scale.snapTo(1f)
+fun AlbumNavigation(selected: AlbumTab, readOnly: Boolean, unread: Int, select: (AlbumTab) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val tabs = AlbumTab.entries.filter { it != AlbumTab.UPLOAD || !readOnly }
+    Surface(color = colors.background) {
+        Column {
+            HorizontalDivider(color = colors.outlineVariant.copy(alpha = .55f))
+            Row(Modifier.navigationBarsPadding().fillMaxWidth().selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
+                tabs.forEach { tab ->
+                    val active = selected == tab
+                    val upload = tab == AlbumTab.UPLOAD
+                    val count = if (tab == AlbumTab.UPDATES) unread else 0
+                    val icon = when (tab) {
+                        AlbumTab.ALBUM -> Icons.Outlined.PhotoLibrary
+                        AlbumTab.UPDATES -> Icons.Outlined.Notifications
+                        AlbumTab.UPLOAD -> Icons.Outlined.Add
+                        AlbumTab.FAMILY -> Icons.Outlined.People
+                        AlbumTab.ACCOUNT -> Icons.Outlined.AccountCircle
                     }
-                    Column(Modifier.weight(1f).heightIn(min = 60.dp)
-                        .selectable(active, role = Role.Tab) { select(index) }.padding(vertical = 6.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                        Icon(icons[index], null, Modifier.size(22.dp).graphicsLayer { scaleX = scale.value; scaleY = scale.value }, tint = tint)
-                        Spacer(Modifier.height(4.dp))
-                        Text(title, color = tint, style = MaterialTheme.typography.labelSmall, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    val tint by animateColorAsState(
+                        if (active) colors.primary else colors.onSurfaceVariant, tween(140), label = "tab"
+                    )
+                    Column(
+                        Modifier.weight(1f).heightIn(min = 62.dp)
+                            .selectable(active, role = Role.Tab) { select(tab) }
+                            .semantics { if (count > 0) stateDescription = "${count} 项未读" }
+                            .padding(vertical = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        BadgedBox(badge = {
+                            if (count > 0) Badge(Modifier.clearAndSetSemantics {}) {
+                                Text(if (count > 99) "99+" else count.toString())
+                            }
+                        }) {
+                            Box(
+                                Modifier.size(40.dp, 28.dp).then(
+                                    if (upload) Modifier.background(colors.primary, RoundedCornerShape(10.dp)) else Modifier
+                                ), contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(icon, null, Modifier.size(24.dp), tint = if (upload) colors.onPrimary else tint)
+                            }
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        Text(tab.title, color = tint, style = MaterialTheme.typography.labelMedium,
                             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
                     }
                 }

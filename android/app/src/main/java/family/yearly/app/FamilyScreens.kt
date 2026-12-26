@@ -53,50 +53,65 @@ private fun FamilyAlertToggle(model: AppModel) {
 @Composable
 fun FamilyList(model: AppModel, destination: Destination, close: (() -> Unit)?, navigate: (Destination) -> Unit) {
     val inbox = destination.page == "inbox"
-    val selection = destination.page == "selection"
-    val title = when { inbox -> "家人新上传"; selection -> "本次上传"; else -> "我的收藏" }
-    val scope = model.api.scope
-    var unreadOnly by rememberSaveable { mutableStateOf(false) }
-    var loadedThrough by remember { mutableIntStateOf(0) }
-    var confirmRead by remember { mutableStateOf<List<Int>>(emptyList()) }
-    var rows by remember { mutableStateOf(emptyList<Memory>()) }
-    var cursor by remember { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf("") }
-    var attempt by remember { mutableIntStateOf(0) }
-    val task = rememberCoroutineScope()
-
-    suspend fun load(more: Boolean = false) {
-        if (busy) return
-        busy = true
-        error = ""
-        try {
-            val next = if (more) cursor else null
-            val response = when {
-                inbox -> model.api.getObject("/family/updates?unread_only=$unreadOnly" + (next?.let { "&before=$it" } ?: ""), true)
-                selection -> {
-                    val start = next?.toInt() ?: 0
-                    val chunk = destination.ids.drop(start).take(100)
-                    model.api.write("/family/selection", "POST", json("ids" to chunk), invalidateLists = false)
-                        .apply { if (start + chunk.size < destination.ids.size) put("next_cursor", start + chunk.size) }
-                }
-                else -> model.api.getObject(YearlyApi.query("/timeline", buildList {
-                    add("favorites_only" to "true")
-                    if (next != null) add("cursor" to next)
-                }), true)
-            }
-            if (scope != model.api.scope) return
-            if (inbox) {
-                if (!more) loadedThrough = response.getInt("latest_id")
-                model.receivedSummary(scope, response)
-            }
-            val page = response.objects("items").map(::Memory)
-            rows = ((if (more) rows else emptyList()) + page).distinctBy { it.id }
-            cursor = response.text("next_cursor").ifEmpty { null }
-        } catch (cancel: CancellationException) { throw cancel }
-        catch (failure: Exception) { error = failure.message ?: "加载失败" }
-        finally { busy = false }
+    val recent = destination.page == "recent"
+    val title = when (destination.page) {
+        "inbox" -> "动态"
+        "recent" -> "最近加入"
+        "selection" -> "本次上传"
+        "profile-album" -> Profile(requireNotNull(destination.raw)).label + "的相册"
+        "archive" -> "归档位置"
+        else -> "我的收藏"
     }
+    val feed = destination.album
+    val task = rememberCoroutineScope()
+    val list = rememberLazyListState()
+    val columns = if (androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.65f) 2 else 3
+    var confirmRead by remember { mutableStateOf<List<Int>>(emptyList()) }
+    var settings by rememberSaveable { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf<Set<String>>(emptySet()) }
+    val visible = remember(feed.rows, feed.unreadOnly, model.unread) {
+        feed.rows.filter {
+            (!feed.unreadOnly || it.raw.optBoolean("unread")) &&
+                (destination.page != "favorites" || it.raw.optBoolean("is_favorite", true))
+        }
+    }
+    val groups = remember(visible, inbox, recent) { albumGroups(visible, inbox, recent) }
+    val unread = if (inbox) visible.filter { it.raw.optBoolean("unread") } else emptyList()
+    fun open(row: Memory) {
+        if (row.kind == "event") navigate(Destination("event", item = row, day = row.day))
+        else {
+            feed.preparePreview(visible)
+            navigate(Destination("media", item = row, collection = visible, albumSource = destination))
+        }
+    }
+    fun refresh() {
+        task.launch {
+            feed.load(model, destination)
+            if (feed.failure.isEmpty()) list.scrollToItem(0)
+        }
+    }
+    fun changeMode(value: Boolean) {
+        feed.filterUnread(value)
+        expanded = emptySet()
+        task.launch { list.scrollToItem(0) }
+    }
+    var handledRequest by rememberSaveable { mutableIntStateOf(0) }
+    LaunchedEffect(feed.unreadOnly, feed.newestRequest, model.revision) {
+        val revealNewest = handledRequest != feed.newestRequest || (inbox && model.latestNotice > feed.loadedThrough)
+        if (revealNewest) {
+            handledRequest = feed.newestRequest
+            list.scrollToItem(0)
+        }
+        if (revealNewest || feed.revision != model.revision) {
+            feed.load(model, destination)
+        }
+    }
+    if (settings) AlertDialog(
+        onDismissRequest = { settings = false },
+        title = { Text("上传提醒") },
+        text = { Column { FamilyAlertToggle(model) } },
+        confirmButton = { TextButton({ settings = false }) { Text("完成") } },
+    )
     if (confirmRead.isNotEmpty()) {
         AlertDialog(onDismissRequest = { confirmRead = emptyList() },
             title = { Text("标记当前列表中的 ${confirmRead.size} 项未读通知？") },
@@ -104,55 +119,84 @@ fun FamilyList(model: AppModel, destination: Destination, close: (() -> Unit)?, 
                 TextButton({
                     val ids = confirmRead
                     confirmRead = emptyList()
-                    model.markNoticesRead(ids) {
-                        rows = rows.map { if (it.raw.optionalInt("notice_id") in ids)
-                            Memory(JSONObject(it.raw.toString()).put("unread", false)) else it }
-                            .filter { !unreadOnly || it.raw.optBoolean("unread") }
-                    }
+                    model.markNoticesRead(ids) { feed.markRead(ids) }
                 }) { Text("标为已读") }
             },
             dismissButton = { TextButton({ confirmRead = emptyList() }) { Text("取消") } })
     }
-    LaunchedEffect(unreadOnly, attempt) { rows = emptyList(); cursor = null; load() }
     Column(Modifier.fillMaxSize()) {
-        PageBar(title, close, actions = {
-            IconButton({ attempt++ }, enabled = !busy) { Icon(Icons.Outlined.Refresh, "刷新") }
-        })
-        LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (inbox) item {
-                FamilyAlertToggle(model)
-                if (!busy && model.latestNotice > loadedThrough) TextButton({ attempt++ }) { Text("有新上传，点按刷新") }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    FilterChip(unreadOnly, { unreadOnly = !unreadOnly }, { Text("只看未读 · ${model.unread}") }, enabled = !busy)
-                    Spacer(Modifier.weight(1f))
-                    val unread = rows.filter { it.raw.optBoolean("unread") }
-                    TextButton({ confirmRead = unread.mapNotNull { it.raw.optionalInt("notice_id") } }, enabled = !busy && unread.isNotEmpty() && !model.busy) {
-                        Text("标记已读 · ${unread.size} 项")
+        val actions: @Composable RowScope.() -> Unit = {
+            if (inbox) {
+                TextButton({ confirmRead = unread.mapNotNull { it.raw.optionalInt("notice_id") } },
+                    enabled = !feed.loading && unread.isNotEmpty() && !model.busy) { Text("标为已读") }
+                IconButton({ settings = true }) { Icon(Icons.Outlined.Notifications, "通知设置") }
+            }
+            IconButton(::refresh, enabled = !feed.loading) { Icon(Icons.Outlined.Refresh, "刷新") }
+        }
+        if (close == null) AlbumHeading(title, actions) else PageBar(title, close, actions = actions)
+        if (inbox) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(!feed.unreadOnly, { changeMode(false) }, { Text("全部动态") }, Modifier.weight(1f))
+                FilterChip(feed.unreadOnly, { changeMode(true) }, { Text("未读 ${model.unread}") }, Modifier.weight(1f))
+            }
+            if (!feed.loading && model.latestNotice > feed.loadedThrough) {
+                TextButton(feed::showNewest, Modifier.fillMaxWidth()) { Text("有新上传，点按查看") }
+            }
+        }
+        LazyColumn(state = list, contentPadding = PaddingValues(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            if (visible.isEmpty() && !feed.loading && feed.failure.isBlank() && feed.next == null) item {
+                EmptyState(when {
+                    feed.unreadOnly -> "动态都看完了"
+                    inbox -> "还没有新动态"
+                    destination.page == "favorites" -> "点照片下方的爱心，就能在这里找到它"
+                    else -> "这里还没有影像"
+                })
+                if (inbox) TextButton({
+                    if (feed.unreadOnly) changeMode(false) else settings = true
+                }, Modifier.fillMaxWidth()) { Text(if (feed.unreadOnly) "查看全部动态" else "设置上传提醒") }
+            }
+            if (feed.previous != null) item("newer") {
+                TextButton({ task.launch { feed.load(model, destination, AlbumLoad.NEWER) } },
+                    Modifier.fillMaxWidth(), enabled = !feed.loading) { Text("查看更近的日期") }
+            }
+            groups.forEach { group ->
+                val first = group.items.first()
+                val groupUnread = if (inbox) group.items.filter { it.raw.optBoolean("unread") } else emptyList()
+                item("header-" + group.key) {
+                    Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 10.dp, top = 12.dp, bottom = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        if (inbox) {
+                            Column(Modifier.weight(1f)) {
+                                Text("${first.uploader} 上传了 ${group.items.size} 项", style = MaterialTheme.typography.titleMedium)
+                                val date = first.uploadedAt?.format(DateTimeFormatter.ofPattern("M月d日 HH:mm")).orEmpty()
+                                Text(listOf(date, first.raw.text("batch_name")).filter { it.isNotBlank() }.joinToString(" · "),
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            if (groupUnread.isNotEmpty()) TextButton({ open(groupUnread.first()) }) { Text("看未读 ${groupUnread.size}") }
+                        } else AlbumDate(group.day, group.items.size)
                     }
                 }
-            }
-            if (rows.isEmpty() && !busy && error.isBlank()) item { EmptyState("暂无内容", title) }
-            items(rows, key = { it.id }) { row ->
-                Row(Modifier.fillMaxWidth().clickable {
-                    navigate(Destination("media", item = row, collection = rows))
-                }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    PreviewImage(model.api, row, Modifier.size(105.dp, 82.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(if (inbox) "${row.uploader} 上传了${typeLabel(row.type)}" else row.label,
-                            style = MaterialTheme.typography.titleSmall)
-                        if (inbox) row.uploadedAt?.let {
-                            Text(it.format(DateTimeFormatter.ofPattern("MM-dd HH:mm")), style = MaterialTheme.typography.bodySmall)
-                        }
-                        Text("归档 · ${row.day}", style = MaterialTheme.typography.bodySmall)
+                val limit = columns * 3
+                val collapsed = inbox && group.items.size > limit && group.key !in expanded
+                val shown = if (collapsed) group.items.take(limit) else group.items
+                shown.chunked(columns).forEach { row ->
+                    item("row-" + row.first().key) {
+                        AlbumGridRow(model.api, row, columns, destination.item?.id, ::open)
                     }
-                    if (inbox && row.raw.optBoolean("unread")) Badge { Text("新") }
+                }
+                if (collapsed) item("more-" + group.key) {
+                    TextButton({ expanded = expanded + group.key }, Modifier.fillMaxWidth()) { Text("查看全部 ${group.items.size} 项") }
                 }
             }
-            if (busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-            if (error.isNotEmpty()) item { Text(error, color = MaterialTheme.colorScheme.error) }
-            if (cursor != null || error.isNotEmpty()) item {
-                TextButton({ task.launch { load(cursor != null) } }, enabled = !busy) { Text(if (error.isEmpty()) "加载更多" else "重试") }
+            if (feed.loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            else if (feed.failure.isNotBlank()) item {
+                ErrorBanner(feed.failure)
+                TextButton({ task.launch { feed.load(model, destination, feed.retry) } }, Modifier.fillMaxWidth()) { Text("重试") }
+            } else if (feed.next != null) item("more") {
+                LaunchedEffect(feed.next) { task.launch { feed.load(model, destination, AlbumLoad.OLDER) } }
+                TextButton({ task.launch { feed.load(model, destination, AlbumLoad.OLDER) } }, Modifier.fillMaxWidth()) {
+                    Text("查看更早的影像")
+                }
             }
         }
     }

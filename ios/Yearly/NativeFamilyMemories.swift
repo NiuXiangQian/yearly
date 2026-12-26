@@ -20,7 +20,7 @@ private struct RecallPage: Decodable {
 
 struct NativeFamilyMemories: View {
     @ObservedObject var store: NativeTimelineStore
-    @NativeDismiss private var dismiss
+    @Environment(\.dismiss) private var dismiss
     @State private var yearbook = false
     @State private var year = Calendar(identifier: .gregorian).component(.year, from: .now)
     @State private var options = RecallPreferences()
@@ -72,22 +72,21 @@ struct NativeFamilyMemories: View {
             }
             .task(id: "\(yearbook)-\(year)") { await load() }
             .refreshable { await load() }
-            .nativeSheet(item: $replacement) { item in
+            .sheet(item: $replacement) { item in
                 MonthlyChoices(session: store.session, month: String(item.day.prefix(7))) { next in
                     replacement = nil
                     change { $0.covers[String(item.day.prefix(7))] = next.id }
                 }
             }
-            .nativeSheet(item: $diary) { entry in
+            .sheet(item: $diary) { entry in
                 NativeDiaryPreview(session: store.session, initial: entry, profiles: store.profiles, onChanged: reload)
             }
-            .nativeSheet(item: $compose) { request in
+            .sheet(item: $compose) { request in
                 NativeDiaryEditor(session: store.session, profiles: store.profiles, request: request, onSaved: reload)
             }
-            .nativeSheet(item: $selected) { item in
+            .fullScreenCover(item: $selected) { item in
                 NativeMediaCollection(session: store.session, initial: item, items: items, profiles: store.profiles,
-                    onSaved: reload, onDeleted: { _ in reload() },
-                    onLocate: { current in selected = nil; dismiss(); store.locate(current) })
+                    onSaved: reload, onDeleted: { _ in reload() })
             }
         }
     }
@@ -181,7 +180,7 @@ private struct MonthlyChoices: View {
     let session: NativeSession
     let month: String
     let choose: (NativeTimelineItem) -> Void
-    @NativeDismiss private var dismiss
+    @Environment(\.dismiss) private var dismiss
     @State private var items: [NativeTimelineItem] = []
     @State private var offset: Int? = 0
     @State private var busy = false

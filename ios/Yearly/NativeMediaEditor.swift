@@ -154,7 +154,7 @@ struct NativeMediaInfo: View {
     let item: NativeTimelineItem
     let profiles: [UploadProfile]
     let onSaved: (NativeTimelineItem?) -> Void
-    @NativeDismiss private var dismiss
+    @Environment(\.dismiss) private var dismiss
     @State private var draft: NativeTimelineItem?
     @State private var tags = ""
     @State private var latitude = ""
@@ -248,9 +248,9 @@ struct NativeMediaInfo: View {
                     }
                 }
             }
-            .nativeInteractiveDismissDisabled(saving)
+            .interactiveDismissDisabled(saving)
             .task { if draft == nil { await load() } }
-            .nativeSheet(isPresented: $moving) {
+            .sheet(isPresented: $moving) {
                 NativeFolderMove(session: session, items: [current]) { onSaved(nil) }
             }
         }
@@ -425,7 +425,7 @@ struct NativeMediaInfo: View {
 
 struct NativeMediaTrash: View {
     @ObservedObject var store: NativeTimelineStore
-    @NativeDismiss private var dismiss
+    @Environment(\.dismiss) private var dismiss
     @State private var items: [NativeTimelineItem] = []
     @State private var cursor: String?
     @State private var busy = false
@@ -487,7 +487,7 @@ struct NativeMediaTrash: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
             .task { await load() }
             .refreshable { await load() }
-            .nativeSheet(item: $selectedItem) { item in
+            .sheet(item: $selectedItem) { item in
                 if item.kind == "event" {
                     NativeDiaryPreview(session: store.session, initial: item, profiles: store.profiles,
                                        onChanged: {}, restoreFromTrash: { try await restore(item) })

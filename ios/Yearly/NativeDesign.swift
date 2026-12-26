@@ -67,23 +67,23 @@ struct UploadPermissionControls: View {
 enum NativeTheme {
     static let unreadBadge = Color(red: 0.73, green: 0.13, blue: 0.18)
     static let accent = Color(UIColor { $0.userInterfaceStyle == .dark
-        ? UIColor(red: 0.65, green: 0.80, blue: 0.94, alpha: 1)
-        : UIColor(red: 0.18, green: 0.34, blue: 0.49, alpha: 1) })
+        ? UIColor(red: 0.42, green: 0.84, blue: 0.80, alpha: 1)
+        : UIColor(red: 0.035, green: 0.36, blue: 0.36, alpha: 1) })
     static let onAccent = Color(UIColor { $0.userInterfaceStyle == .dark
-        ? UIColor(red: 0.08, green: 0.15, blue: 0.23, alpha: 1) : .white })
+        ? UIColor(red: 0.025, green: 0.13, blue: 0.13, alpha: 1) : .white })
+    static let groupedBackground = Color(uiColor: .systemGroupedBackground)
     static let background = Color(UIColor { $0.userInterfaceStyle == .dark
-        ? UIColor(red: 0.08, green: 0.12, blue: 0.17, alpha: 1)
-        : UIColor(red: 0.95, green: 0.96, blue: 0.97, alpha: 1) })
+        ? UIColor(red: 0.052, green: 0.065, blue: 0.072, alpha: 1) : .white })
     static let surface = Color(UIColor { $0.userInterfaceStyle == .dark
-        ? UIColor(red: 0.12, green: 0.18, blue: 0.25, alpha: 1) : .white })
+        ? UIColor(red: 0.12, green: 0.14, blue: 0.15, alpha: 1) : .white })
     static let secondaryText = Color(UIColor { $0.userInterfaceStyle == .dark
-        ? UIColor(red: 0.71, green: 0.77, blue: 0.84, alpha: 1)
-        : UIColor(red: 0.32, green: 0.39, blue: 0.47, alpha: 1) })
+        ? UIColor(red: 0.71, green: 0.74, blue: 0.76, alpha: 1)
+        : UIColor(red: 0.35, green: 0.39, blue: 0.42, alpha: 1) })
     static let inputSecondaryText = Color.primary.opacity(0.64)
     static let inputError = Color(UIColor { $0.userInterfaceStyle == .dark
         ? UIColor(red: 1, green: 0.62, blue: 0.60, alpha: 1)
         : UIColor(red: 0.67, green: 0.17, blue: 0.20, alpha: 1) })
-    static let display = Font.system(.largeTitle, design: .serif).weight(.semibold)
+    static let display = Font.largeTitle.bold()
     static let line = Color(UIColor.separator).opacity(0.35)
     static let timelineBadgeBackground = Color.white.opacity(0.88)
 

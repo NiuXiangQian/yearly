@@ -13,12 +13,23 @@ final class FamilyAlerts: ObservableObject {
     nonisolated static let identifier = "yearly.family.upload"
     static let refreshID = (Bundle.main.bundleIdentifier ?? "family.yearly.app") + ".family-refresh"
     @Published var presentInbox = false
+    @Published private(set) var newestRequest = 0
+    func showNewest() {
+        newestRequest += 1
+        consumeInboxRequest()
+    }
+    var viewingInbox = false
+    func consumeInboxRequest() {
+        presentInbox = false
+        toast = false
+        hideToast?.cancel()
+    }
     @Published private(set) var unread = 0
     @Published private(set) var latest = 0
     @Published private(set) var enabled = false
     @Published private(set) var toast = false
     private var scope: String?
-    private var revision = 0
+    private(set) var revision = 0
     private var hideToast: Task<Void, Never>?
     private let defaults = UserDefaults.standard
     private let center = UNUserNotificationCenter.current()
@@ -85,7 +96,8 @@ final class FamilyAlerts: ObservableObject {
             let previous = defaults.integer(forKey: key)
             let changed = value.latest_id > previous && value.unread > 0
             update(value, scope: account)
-            if changed && !presentInbox {
+            if changed { session.uploadCompleted() }
+            if changed && !presentInbox && (background || !viewingInbox) {
                 if background && enabled {
                     let content = UNMutableNotificationContent()
                     content.title = "家庭相册有新上传"
@@ -115,9 +127,16 @@ struct NativeFamilyInbox: View {
         let latest_id: Int
     }
     @ObservedObject var store: NativeTimelineStore
-    var returnToTimeline: () -> Void = {}
+    var active = true
+    var openAlbum: () -> Void = {}
     @ObservedObject var alerts = FamilyAlerts.shared
-    @NativeDismiss private var dismiss
+    @State private var showSettings = false
+    @State private var expanded: Set<Int> = []
+    @State private var marking: Set<Int> = []
+    @State private var pendingRead: Set<Int> = []
+    @State private var loaded = false
+    @State private var loadedKey = ""
+    @State private var groups: [NativeUploadGroup] = []
     @Environment(\.scenePhase) private var phase
     @State private var rows: [NativeTimelineItem] = []
     @State private var cursor: Int?
@@ -133,10 +152,170 @@ struct NativeFamilyInbox: View {
     @Environment(\.dynamicTypeSize) private var textSize
     private struct PushStatus: Decodable { let available: Bool }
     @State private var generation = 0
+    @State private var scrollReset = 0
+    @State private var retryPage = false
+    @State private var queuedRefresh = false
 
     var body: some View {
         NavigationStack {
-            List {
+            VStack(spacing: 0) {
+                NativePageHeading(title: "动态") {
+                    Button("标为已读") { confirmRead = true }
+                        .font(.subheadline.weight(.medium)).frame(minHeight: 44)
+                        .disabled(busy || !rows.contains { $0.unread == true })
+                    Button { showSettings = true } label: {
+                        Image(systemName: alerts.enabled ? "bell.badge" : "bell")
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }.accessibilityLabel("通知设置").accessibilityIdentifier("updates-settings")
+                }
+                Picker("通知范围", selection: $unreadOnly) {
+                    Text("全部动态").tag(false)
+                    Text("未读 \(alerts.unread)").tag(true)
+                }.pickerStyle(.segmented).padding(.horizontal, 18).padding(.vertical, 8)
+                if !busy && alerts.latest > loadedThrough && loaded && error.isEmpty {
+                    Button("有新上传，点按查看") { alerts.showNewest() }
+                        .buttonStyle(NativeActionStyle(kind: .secondary)).padding(.horizontal, 16)
+                }
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 20) {
+                        if rows.isEmpty && !busy && error.isEmpty && loaded {
+                            emptyState
+                        }
+                        ForEach(groups) { group in
+                            updateGroup(group)
+                        }
+                        if !error.isEmpty {
+                            VStack(spacing: 8) {
+                                Text(error).foregroundStyle(NativeTheme.inputError)
+                                Button("重新加载") { Task { await load(more: retryPage) } }
+                            }.frame(maxWidth: .infinity)
+                        } else if busy {
+                            ProgressView().frame(maxWidth: .infinity)
+                        } else if cursor != nil {
+                            Button("查看更早的上传") { Task { await load(more: true) } }
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .onAppear { Task { await load(more: true) } }
+                        }
+                    }.padding(.top, 10).padding(.bottom, 24)
+                }
+                .id("\(loadedKey)|\(scrollReset)")
+                .refreshable { await load() }
+            }
+            .toolbar(.hidden, for: .navigationBar)
+            .background(NativeTheme.background)
+            .confirmationDialog("标记当前列表中的未读动态？", isPresented: $confirmRead, titleVisibility: .visible) {
+                Button("将这 \(rows.filter { $0.unread == true }.count) 项标为已读") { Task { await read(rows) } }
+                Button("取消", role: .cancel) {}
+            }
+            .sheet(isPresented: $showSettings) { alertSettings }
+            .task(id: "\(store.session.cacheScope ?? "")|\(unreadOnly)") {
+                let key = "\(store.session.cacheScope ?? "")|\(unreadOnly)"
+                if key != loadedKey {
+                    rows = []; groups = []; cursor = nil; loaded = false; expanded.removeAll()
+                    loadedKey = key
+                }
+                if !loaded || alerts.latest > loadedThrough { await load() }
+            }
+            .onChange(of: alerts.newestRequest) { _ in
+                if selection == nil { showNewest() } else { queuedRefresh = true }
+            }
+            .onChange(of: active) { nowActive in
+                if nowActive && !busy && (alerts.latest > loadedThrough || !loaded) {
+                    scrollReset += 1
+                    Task { await load() }
+                }
+            }
+            .onChange(of: phase) { phase in
+                if phase == .active && active && selection == nil && !busy { Task { await alerts.refresh(store.session) } }
+            }
+            .fullScreenCover(item: $selection, onDismiss: {
+                if unreadOnly { rows.removeAll { $0.unread != true } }
+                regroup()
+                if queuedRefresh { showNewest() }
+            }) { item in
+                NativeMediaCollection(session: store.session, initial: item, items: rows, profiles: store.profiles,
+                    onSaved: { Task { await load() } },
+                    onDeleted: { deleted in rows.removeAll { $0.id == deleted.id }; regroup() },
+                    onViewed: { current in
+                        Task { await read([current]) }
+                        if !busy, cursor != nil, rows.suffix(5).contains(where: { $0.id == current.id }) {
+                            Task { await load(more: true) }
+                        }
+                    })
+            }
+        }
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 14) {
+            Image(systemName: unreadOnly ? "checkmark.circle" : "photo.stack")
+                .font(.system(size: 38, weight: .light)).foregroundStyle(NativeTheme.accent)
+            Text(unreadOnly ? "动态都看完了" : "还没有新动态").font(.title3.bold())
+            Text(unreadOnly ? "可以在全部动态里再看一次。" : "家人新上传的照片和视频会出现在这里。")
+                .font(.subheadline).foregroundStyle(NativeTheme.secondaryText).multilineTextAlignment(.center)
+            if unreadOnly { Button("查看全部动态") { unreadOnly = false }.frame(minHeight: 44) }
+            else {
+                Button(alerts.enabled ? "查看相册" : "设置上传提醒") {
+                    if alerts.enabled { openAlbum() } else { showSettings = true }
+                }.buttonStyle(NativeActionStyle(kind: .secondary))
+            }
+        }.padding(.horizontal, 24).frame(maxWidth: .infinity).padding(.top, 74)
+    }
+
+    @ViewBuilder private func updateGroup(_ group: NativeUploadGroup) -> some View {
+        if let first = group.items.first {
+            let owner = first.owner_name ?? "家人"
+            let opened = expanded.contains(group.id)
+            let limit = textSize.isAccessibilitySize ? 4 : 9
+            let visible = opened ? group.items : Array(group.items.prefix(limit))
+            VStack(alignment: .leading, spacing: 9) {
+                let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 10))
+                layout {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(owner + " 上传了 \(group.items.count) 项").font(.headline)
+                        HStack(spacing: 6) {
+                            if let date = first.uploadDate {
+                                Text(date.formatted(.dateTime.month().day().hour().minute().locale(Locale(identifier: "zh_CN"))))
+                            }
+                            if let name = first.batch_name, !name.isEmpty { Text("· " + name).lineLimit(1) }
+                        }.font(.caption).foregroundStyle(NativeTheme.secondaryText)
+                    }
+                    if !textSize.isAccessibilitySize { Spacer(minLength: 0) }
+                    if group.unread > 0 {
+                        Button("看未读 \(group.unread)") { selection = group.items.first { $0.unread == true } }
+                            .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+                    }
+                }
+                .padding(.horizontal, 14)
+                LazyVGrid(columns: NativeAlbumPhoto.columns(for: textSize), alignment: .leading, spacing: 3) {
+                    ForEach(visible) { row in
+                        Button { selection = row } label: {
+                            NativeAlbumPhoto(session: store.session, item: row, file: row.primary)
+                                .overlay(alignment: .topTrailing) {
+                                    if row.unread == true {
+                                        Circle().fill(NativeTheme.accent).frame(width: 11, height: 11)
+                                            .overlay(Circle().stroke(.white, lineWidth: 2)).padding(7)
+                                    }
+                                }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(owner + "，" + row.label + "，归档于" + row.day)
+                        .accessibilityValue(row.unread == true ? "未读" : "已读")
+                        .accessibilityIdentifier("updates-item-\(row.id)")
+                    }
+                }
+                if group.items.count > limit {
+                    Button(opened ? "收起" : "展开其余 \(group.items.count - limit) 项") {
+                        if opened { expanded.remove(group.id) } else { expanded.insert(group.id) }
+                    }.font(.subheadline).frame(maxWidth: .infinity, minHeight: 44)
+                }
+            }.padding(.horizontal, 5)
+        }
+    }
+
+    private var alertSettings: some View {
+        NavigationStack {
+            Form {
                 Section {
                     Toggle("系统通知", isOn: Binding(get: { alerts.enabled }, set: { value in
                         changingPermission = true
@@ -151,127 +330,105 @@ struct NativeFamilyInbox: View {
                     if permissionDenied {
                         Link("在系统设置中允许通知", destination: URL(string: UIApplication.openSettingsURLString)!)
                     }
-                    if webPushAvailable {
-                        DisclosureGroup("需要更及时的锁屏提醒？") {
-                            Text("在 Safari 的分享菜单选择“添加到主屏幕”。从主屏幕打开，登录后开启网页推送。两个入口可单独开关，选一个即可。")
-                                .font(.subheadline)
-                            Link("打开家庭站点", destination: store.session.site.url.appendingPathComponent("family"))
-                        }
-                    }
                 } footer: {
-                    Text("家人上传后会在这里提醒你。系统通知依赖 iOS 后台刷新，可能延迟。")
+                    Text("家人上传后会在动态里提醒你。系统通知依赖 iOS 后台刷新，可能延迟。")
                 }
-                Section {
-                    Picker("通知范围", selection: $unreadOnly) {
-                        Text("全部").tag(false)
-                        Text("未读 \(alerts.unread)").tag(true)
-                    }.pickerStyle(.segmented)
-                    if !error.isEmpty {
-                        Text(error).foregroundStyle(.red)
-                        Button("重新加载") { Task { await load() } }
+                if webPushAvailable {
+                    Section {
+                        Text("用 Safari 打开家庭站点，选择分享菜单里的“添加到主屏幕”。从新图标登录，进入铃铛的通知设置，开启此设备的网页推送。")
+                        Link("打开家庭站点", destination: store.session.site.url.appendingPathComponent("family"))
+                    } header: { Text("网页推送") } footer: {
+                        Text("选一种提醒方式即可，避免重复通知。")
                     }
-                    if !busy && alerts.latest > loadedThrough && error.isEmpty {
-                        Button("有新上传，点按刷新") { Task { await load() } }
-                    }
-                    if rows.isEmpty && !busy && error.isEmpty && alerts.latest == 0 {
-                        Label(unreadOnly ? "没有未读通知" : "暂时没有家人新上传的影像", systemImage: "bell")
-                            .foregroundStyle(.secondary)
-                    }
-                    ForEach(rows) { row in
-                        Button { selection = row } label: {
-                            let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 12))
-                            layout {
-                                NativeTimelineThumbnail(session: store.session, item: row, file: row.primary)
-                                    .frame(width: 100)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text((row.owner_name ?? "家人") + " 上传了" + (row.media_type == "video" ? "视频" : row.media_type == "live_photo" ? "实况" : "照片"))
-                                        .font(.subheadline.weight(.medium))
-                                    if let date = row.uploadDate {
-                                        Text(date, format: .dateTime.month().day().hour().minute()).font(.caption).foregroundStyle(.secondary)
-                                    }
-                                    Text("归档 · " + row.day).font(.caption).foregroundStyle(.secondary)
-                                }
-                                if !textSize.isAccessibilitySize { Spacer(minLength: 0) }
-                                if row.unread == true { Text("未读").font(.caption.bold()).foregroundStyle(NativeTheme.accent).fixedSize() }
-                            }.contentShape(Rectangle())
-                        }.buttonStyle(.plain)
-                    }
-                    if busy { ProgressView() }
-                    else if cursor != nil { Button("更早的上传") { Task { await load(more: true) } } }
                 }
-            }
-            .navigationTitle("家人新上传")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
-                ToolbarItem(placement: .primaryAction) {
-                    Button("标为已读") { confirmRead = true }
-                        .disabled(busy || !rows.contains { $0.unread == true })
-                }
-            }
-            .confirmationDialog("标记当前列表中的未读通知？", isPresented: $confirmRead, titleVisibility: .visible) {
-                Button("将这 \(rows.filter { $0.unread == true }.count) 项标为已读") { Task { await read(rows) } }
-                Button("取消", role: .cancel) {}
-            }
+            }.navigationTitle("通知设置").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { showSettings = false } } }
             .task {
                 let status: PushStatus? = try? await store.session.get("/family/push", refresh: true)
                 webPushAvailable = status?.available == true
             }
-            .refreshable { await load() }
-            .task(id: unreadOnly) { rows = []; cursor = nil; await load() }
-            .onChange(of: phase) { phase in if phase == .active { Task { await load() } } }
-            .fullScreenCover(item: $selection, onDismiss: {
-                if unreadOnly { rows.removeAll { $0.unread != true } }
-            }) { item in
-                NativeMediaCollection(session: store.session, initial: item, items: rows, profiles: store.profiles,
-                    onSaved: { Task { await load() } }, onDeleted: { deleted in rows.removeAll { $0.id == deleted.id } },
-                    onLocate: { current in selection = nil; dismiss(); returnToTimeline(); store.locate(current) },
-                    onViewed: { current in Task { await read([current]) } })
-            }
         }
     }
 
+    private func showNewest() {
+        queuedRefresh = false
+        scrollReset += 1
+        if unreadOnly { unreadOnly = false }
+        else { Task { await load() } }
+    }
+
+    private func regroup() {
+        groups = NativeUploadGroup.grouped(rows)
+    }
+
     private func load(more: Bool = false) async {
+        if more && (cursor == nil || busy) { return }
         generation += 1
-        let ticket = generation, scope = store.session.cacheScope
+        let ticket = generation, scope = store.session.cacheScope, revision = alerts.revision
         busy = true; error = ""
         defer { if ticket == generation { busy = false } }
         do {
             var path = "/family/updates?unread_only=\(unreadOnly)"
             if more, let cursor { path += "&before=\(cursor)" }
             let page: Page = try await store.session.get(path, refresh: true)
-            guard ticket == generation, scope == store.session.cacheScope else { return }
-            if !more { loadedThrough = page.latest_id }
-            rows = more ? rows + page.items : page.items
+            guard ticket == generation, scope == store.session.cacheScope, !Task.isCancelled else { return }
+            if !more {
+                if page.latest_id > alerts.latest { store.session.uploadCompleted() }
+                loadedThrough = page.latest_id
+            }
+            // Swiping through several photos can finish a read while a page is still in flight.
+            let alreadyRead = Set(rows.compactMap { $0.unread == false ? $0.notice_id : nil })
+            var incoming = page.items
+            for index in incoming.indices where alreadyRead.contains(incoming[index].notice_id ?? -1) {
+                incoming[index].unread = false
+            }
+            rows = more ? rows + incoming : incoming
+            if unreadOnly && selection == nil { rows.removeAll { $0.unread != true } }
+            loaded = true
+            regroup()
             cursor = page.next_cursor
-            alerts.update(.init(unread: page.unread, latest_id: page.latest_id), scope: scope)
+            if revision == alerts.revision {
+                alerts.update(.init(unread: page.unread, latest_id: page.latest_id), scope: scope)
+            } else {
+                await alerts.refresh(store.session)
+            }
         } catch {
-            if ticket == generation, !Task.isCancelled { self.error = error.localizedDescription }
+            if ticket == generation, !Task.isCancelled {
+                retryPage = more
+                self.error = friendly(error)
+            }
         }
     }
 
     private func read(_ selected: [NativeTimelineItem]) async {
         let ids = selected.filter { $0.unread == true }.compactMap(\.notice_id)
-        guard !ids.isEmpty else { return }
+        pendingRead.formUnion(ids.filter { !marking.contains($0) })
+        guard marking.isEmpty, !pendingRead.isEmpty else { return }
         let scope = store.session.cacheScope
-        do {
-            for offset in stride(from: 0, to: ids.count, by: 200) {
-                guard scope == store.session.cacheScope else { return }
-                let chunk = Array(ids[offset..<min(ids.count, offset + 200)])
+        while !pendingRead.isEmpty, scope == store.session.cacheScope {
+            let chunk = Array(pendingRead.prefix(200))
+            marking = Set(chunk)
+            pendingRead.subtract(marking)
+            do {
                 let result: NativeInboxSummary = try await store.session.personal("/family/updates/read", json: ["ids": chunk])
+                guard scope == store.session.cacheScope else { return }
                 alerts.update(result, scope: scope)
-                for i in rows.indices where chunk.contains(rows[i].notice_id ?? -1) { rows[i].unread = false }
+                for i in rows.indices where marking.contains(rows[i].notice_id ?? -1) { rows[i].unread = false }
+                if selection == nil {
+                    if unreadOnly { rows.removeAll { $0.unread != true } }
+                    regroup()
+                }
+            } catch {
+                if scope == store.session.cacheScope { self.error = friendly(error) }
             }
-            if unreadOnly && selection == nil { rows.removeAll { $0.unread != true } }
-        } catch { self.error = error.localizedDescription }
+            marking.removeAll()
+        }
     }
 }
 
-
 struct FamilyAlertHost: ViewModifier {
     @ObservedObject var session: NativeSession
-    let timeline: NativeTimelineStore
-    @Binding var tab: Int
+    @Binding var tab: NativeAppTab
     @ObservedObject private var alerts = FamilyAlerts.shared
     @Environment(\.scenePhase) private var phase
 
@@ -287,45 +444,26 @@ struct FamilyAlertHost: ViewModifier {
                     .padding(.top, 8)
                 }
             }
-            .nativeSheet(isPresented: Binding(get: { session.account != nil && alerts.presentInbox }, set: { alerts.presentInbox = $0 })) {
-                NativeFamilyInbox(store: timeline, returnToTimeline: { tab = 0 })
+            .onChange(of: alerts.presentInbox) { _ in routeNotification() }
+            .onChange(of: tab) { newTab in
+                alerts.viewingInbox = newTab == .updates
+                if newTab == .updates { alerts.consumeInboxRequest() }
             }
             .task(id: "\(session.cacheScope ?? "")|\(phase == .active)") {
                 let scope = session.cacheScope
                 alerts.bind(scope)
                 guard scope != nil, phase == .active else { return }
+                routeNotification()
                 while !Task.isCancelled, scope == session.cacheScope {
                     await alerts.refresh(session)
                     do { try await Task.sleep(for: .seconds(30)) } catch { return }
                 }
             }
     }
-}
 
-struct NativeFamilyBar: View {
-    @ObservedObject var store: NativeTimelineStore
-    @ObservedObject private var alerts = FamilyAlerts.shared
-    @Environment(\.dynamicTypeSize) private var textSize
-
-    var body: some View {
-        let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 12))
-        layout {
-            Text((store.usesUploadOrder ? "上传记录" : store.hasFilters ? "回忆" : "所有回忆") + " · \(store.total)")
-                .foregroundStyle(NativeTheme.secondaryText).monospacedDigit()
-            if !textSize.isAccessibilitySize { Spacer(minLength: 0) }
-            if !store.usesUploadOrder {
-                Button("最近加入") { store.showRecentUploads() }
-                    .frame(minHeight: 44).accessibilityIdentifier("timeline-recent")
-            }
-            Button { alerts.presentInbox = true } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: alerts.unread == 0 ? "bell" : "bell.fill")
-                    if alerts.unread > 0 {
-                        Text(alerts.unread > 99 ? "99+" : "\(alerts.unread)").font(.caption.bold()).foregroundStyle(.white)
-                            .padding(.horizontal, 6).padding(.vertical, 2).background(NativeTheme.unreadBadge, in: Capsule())
-                    }
-                }.frame(minWidth: 44, minHeight: 44)
-            }.accessibilityLabel("家人新上传，\(alerts.unread) 项未读").accessibilityIdentifier("timeline-updates")
-        }.font(.subheadline.weight(.medium)).buttonStyle(.borderless)
+    private func routeNotification() {
+        guard alerts.presentInbox, session.account != nil else { return }
+        tab = .updates
+        alerts.showNewest()
     }
 }

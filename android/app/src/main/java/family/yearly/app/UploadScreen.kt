@@ -195,7 +195,7 @@ fun UploadScreen(
         if (pages.any { it.id == id }) UploadTaskPreview(model.api, queue, pages, id) { previewId = null }
     }
     Column(Modifier.fillMaxSize()) {
-        PageBar(
+        AlbumHeading(
             "上传",
             actions = {
                 if (canWrite) {
@@ -345,15 +345,23 @@ fun UploadScreen(
             if (queue.loadError.isNotBlank()) item { ErrorBanner(queue.loadError) }
             if (stage == UploadStage.Selection && selections.isEmpty()) {
                 item {
-                    Surface(shape = MaterialTheme.shapes.medium) {
-                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Icons.Outlined.AddPhotoAlternate, null, tint = MaterialTheme.colorScheme.primary)
-                            Text("还没选照片或视频", style = MaterialTheme.typography.titleMedium)
-                            Button(pickPhotos, Modifier.heightIn(min = 48.dp), shape = MaterialTheme.shapes.small) {
-                                Text("选择照片与视频")
-                            }
-                            TextButton(pickFiles) { Text("从文件导入") }
+                    Column(
+                        Modifier.fillMaxWidth().padding(top = 44.dp, start = 12.dp, end = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Surface(Modifier.size(78.dp), shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
+                            Icon(Icons.Outlined.AddPhotoAlternate, null, Modifier.padding(19.dp), tint = MaterialTheme.colorScheme.primary)
                         }
+                        Text("添加到家庭相册", style = MaterialTheme.typography.titleLarge)
+                        Text("选好照片后，再确认家人、日期和可见范围。", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodyMedium)
+                        Button(pickPhotos, Modifier.heightIn(min = 48.dp), shape = MaterialTheme.shapes.small) {
+                            Icon(Icons.Outlined.Add, null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("选择照片与视频")
+                        }
+                        TextButton(pickFiles) { Text("从文件导入") }
                     }
                 }
             }

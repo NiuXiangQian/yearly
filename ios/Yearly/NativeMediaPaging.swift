@@ -343,7 +343,6 @@ struct NativeMediaCollection: View {
     let profiles: [UploadProfile]
     let onSaved: () -> Void
     let onDeleted: (NativeTimelineItem) -> Void
-    var onLocate: ((NativeTimelineItem) -> Void)? = nil
     var onArchiveMoved: ((NativeTimelineItem) -> Void)? = nil
     var initialPlaybackSeconds: Double? = nil
     var restore: ((NativeTimelineItem) async throws -> Void)? = nil
@@ -360,7 +359,7 @@ struct NativeMediaCollection: View {
                           pagePosition: index.flatMap { items.count > 1 ? NativePreviewPosition(overall: "\($0 + 1) / \(items.count)") : nil },
                           previous: previous.map { page in { selection = page } },
                           next: next.map { page in { selection = page } },
-                          onSaved: onSaved, onDeleted: { onDeleted(item) }, onLocate: onLocate,
+                          onSaved: onSaved, onDeleted: { onDeleted(item) }, offersArchive: restore == nil,
                           onArchiveMoved: onArchiveMoved,
                           initialPlaybackSeconds: item.id == initial.id ? initialPlaybackSeconds : nil,
                           restoreFromTrash: restore.map { action in { try await action(item) } },

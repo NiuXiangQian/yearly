@@ -46,7 +46,7 @@ struct NativeSharingView: View {
     let selectedItems: [NativeTimelineItem]?
     let batch: BatchScope?
     @StateObject private var store: NativeSharingStore
-    @NativeDismiss private var dismiss
+    @Environment(\.dismiss) private var dismiss
     @State private var path: [Route] = []
     @State private var title = ""
     @State private var generateCardCopy = true
@@ -208,7 +208,7 @@ struct NativeSharingView: View {
                 }
             }
         }
-        .nativeInteractiveDismissDisabled(creating)
+        .interactiveDismissDisabled(creating)
         .task { await loadProfiles() }
         .task { if selectedItems == nil && batch == nil { await loadBounds() } }
         .onChange(of: store.created?.id) { id in

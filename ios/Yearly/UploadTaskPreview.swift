@@ -215,7 +215,7 @@ struct UploadTaskPreview: View {
     let items: [UploadItem]
     let queue: UploadQueue
     @ObservedObject var session: NativeSession
-    @NativeDismiss private var dismiss
+    @Environment(\.dismiss) private var dismiss
     @State private var selection: UploadItem?
 
     var body: some View {

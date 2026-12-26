@@ -414,7 +414,7 @@ private struct NativeBatchSettings: View {
     let session: NativeSession
     let batch: NativeBatch
     let onSaved: () -> Void
-    @NativeDismiss private var dismiss
+    @Environment(\.dismiss) private var dismiss
     @State private var hidden: Bool
     @State private var shareAllowed: Bool
     @State private var note: String

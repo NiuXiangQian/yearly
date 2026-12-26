@@ -238,14 +238,14 @@ struct NativeTimelineView: View {
     @ObservedObject var store: NativeTimelineStore
     let isActive: Bool
     var topRequest = 0
-    var returnToSearch: (() -> Void)?
+    var source: NativeAlbumRoute?
+    @State private var destination: NativeAlbumRoute?
     let appendToDay: (String) -> Void
     @Environment(\.scenePhase) private var timelineScenePhase
     @Environment(\.dynamicTypeSize) private var fontSize
     @State private var showingFilter = false
     @State private var showingAISearch = false
     @State private var showingPhotoMap = false
-    @State private var showingFavorites = false
     @State private var showingMemories = false
     @State private var showingAge = false
     @State private var shareRequest: NativeShareRequest?
@@ -322,7 +322,7 @@ struct NativeTimelineView: View {
                     loadMoreIfNeeded()
                 }
                 .safeAreaInset(edge: .leading, spacing: 0) {
-                    if !store.isFocused && store.railDays.count > 1 {
+                    if showDateRail && !store.isFocused && store.railDays.count > 1 {
                         NativeTimelineRail(days: store.railDays, current: currentDay, hold: { held in
                             railHeld = held
                             guard !held else { return }
@@ -337,6 +337,12 @@ struct NativeTimelineView: View {
                 }
                 .overlay(alignment: .bottom) { pagingStatus }
                 .onChange(of: topRequest) { _ in
+                    if destination != nil || showingPhotoMap || showingAISearch {
+                        destination = nil
+                        showingPhotoMap = false
+                        showingAISearch = false
+                        return
+                    }
                     scrubDay = nil
                     readingPosition = nil
                     railHeld = false
@@ -384,22 +390,21 @@ struct NativeTimelineView: View {
         let days = store.orderedDays(groups.keys)
         let months = Dictionary(grouping: days) { String($0.prefix(7)) }
         let rows: [TimelineRow] = store.orderedDays(months.keys).flatMap { month in
-            var rows: [TimelineRow] = store.showingUploads ? [] : [.month(month)]
+            var rows: [TimelineRow] = showMonths && !store.showingUploads ? [.month(month)] : []
             if !monthIsCollapsed(month) {
                 rows += (months[month] ?? []).map(TimelineRow.day)
             }
             return rows
         }
-        return LazyVStack(alignment: .leading, spacing: 14) {
+        return LazyVStack(alignment: .leading, spacing: 8) {
             if store.showingUploads {
-                HStack {
-                    Text("按归档日期查看刚上传的影像").font(.subheadline).foregroundStyle(.secondary)
-                    Spacer()
-                    Button("返回时间线") { store.focusOnUploads([]) }.font(.subheadline)
-                }
+                Text("本次上传成功的 \(store.items.count) 项，按归档日期排列")
+                    .font(.subheadline).foregroundStyle(NativeTheme.secondaryText).padding(.horizontal, 15)
             } else if store.anchorMediaID != nil {
                 HStack {
-                    Label(store.archiveExpanded ? "完整时间线" : "归档位置", systemImage: "scope").foregroundStyle(.tint)
+                    if source == nil || store.archiveExpanded {
+                        Label(store.archiveExpanded ? "完整时间线" : "归档位置", systemImage: "scope").foregroundStyle(.tint)
+                    }
                     Spacer()
                     if store.archiveExpanded || store.items.isEmpty {
                         Button("回到最新") { store.focusOnUploads([]) }.font(.subheadline)
@@ -407,15 +412,14 @@ struct NativeTimelineView: View {
                         Button("查看完整时间线") { prependNewer(expandingArchive: true) }
                             .font(.subheadline).disabled(store.loading)
                     }
-                }
+                }.padding(.horizontal, 14).frame(minHeight: 44)
             } else {
                 if !store.loading || !store.items.isEmpty {
-                    NativeFamilyBar(store: store)
-                    if !selecting && !store.hasFilters && !store.usesUploadOrder && store.anchorDay == nil {
-                        NativeRecallLink(store: store, showing: $showingMemories)
+                    if showRecaps && source == nil && !selecting && !store.hasFilters && !store.usesUploadOrder && store.anchorDay == nil {
+                        NativeRecallLink(store: store, showing: $showingMemories).padding(.horizontal, 14)
                     }
                 }
-                if filterCount > 0 {
+                if filterCount > 0 && source == nil {
                     HStack(alignment: .top, spacing: 10) {
                         Text(filterSummary).font(.footnote).foregroundStyle(NativeTheme.secondaryText)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -440,11 +444,11 @@ struct NativeTimelineView: View {
                 VStack(spacing: 16) {
                     Image(systemName: store.hasFilters ? "line.3.horizontal.decrease.circle" : "photo.on.rectangle.angled")
                         .font(.system(size: 40, weight: .light)).foregroundStyle(NativeTheme.accent)
-                    Text(store.hasFilters ? "没有符合条件的影像" : "还没有家庭回忆")
+                    Text(store.favoritesOnly ? "还没有收藏" : store.hasFilters ? "没有符合条件的影像" : "还没有家庭回忆")
                         .font(.headline).multilineTextAlignment(.center)
-                    Text(store.showingUploads ? "这批影像已移除或暂时无法查看。" : store.hasFilters ? "试试调整筛选条件。" : "从上传页添加第一张照片或视频。")
+                    Text(store.favoritesOnly ? "点按照片里的爱心即可收藏，只有你能看到。" : store.showingUploads ? "这批影像已移除或暂时无法查看。" : store.hasFilters ? "试试调整筛选条件。" : store.session.canEdit ? "从上传页添加第一张照片或视频。" : "家人上传的照片会显示在这里。")
                         .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    if store.hasFilters {
+                    if store.hasFilters && source == nil {
                         Button("清除筛选") { store.resetFilters() }.buttonStyle(NativeActionStyle())
                     }
                 }.frame(maxWidth: .infinity).padding(.vertical, 40)
@@ -463,7 +467,7 @@ struct NativeTimelineView: View {
                     .onDisappear { if visibleEndItem == last { visibleEndItem = nil } }
                     .id("timeline-end-\(last)")
             }
-        }.padding().id("timeline-start")
+        }.padding(.horizontal, 6).padding(.top, 4).padding(.bottom, 20).id("timeline-start")
     }
 
     @ViewBuilder private var pagingStatus: some View {
@@ -482,7 +486,7 @@ struct NativeTimelineView: View {
     }
 
     private func monthIsCollapsed(_ month: String) -> Bool {
-        !store.showingUploads && !selecting && (collapsedMonths[month] ?? collapseAllMonths)
+        showMonths && !store.showingUploads && !selecting && (collapsedMonths[month] ?? collapseAllMonths)
     }
 
     private func monthHeader(_ month: String, days: Int) -> some View {
@@ -535,40 +539,33 @@ struct NativeTimelineView: View {
         let expanded = selecting || store.isFocused || (expandedDays[day] ?? expandAllDays)
         let stacks = NativeCaptureStacks(dayItems, enabled: foldShots && !selecting && !store.isFocused && !store.usesUploadOrder,
                                          expanded: unfoldedShots, covers: shotCovers)
-        let visibleItems = expanded ? stacks.visible : Array(stacks.visible.prefix(8))
+        let visibleItems = expanded ? stacks.visible : Array(stacks.visible.prefix(9))
         // Only the first day can grow ahead of existing cards when loading a preceding page.
         let trackCards = viewport.cardAnchorDay == day
             || ((store.hasNewer || store.anchorMediaID != nil) && store.items.first.map(store.groupDay) == day)
-        return VStack(alignment: .leading, spacing: 14) {
+        return VStack(alignment: .leading, spacing: 3) {
             HStack {
-                if !fontSize.isAccessibilitySize { Circle().fill(.tint).frame(width: 7, height: 7) }
-                let layout = fontSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout())
-                layout {
-                Text(day.replacingOccurrences(of: "-", with: "."))
-                    .font(.system(.headline, design: .serif))
-                    .monospacedDigit().lineLimit(1).minimumScaleFactor(0.65)
-                    .accessibilityAddTraits(.isHeader)
-                if !fontSize.isAccessibilitySize { Spacer(minLength: 4) }
-                Text("\(dayItems.count) 项").font(.caption).foregroundStyle(NativeTheme.secondaryText)
-                }
-                if fontSize.isAccessibilitySize { Spacer(minLength: 0) }
+                NativeAlbumDate(day: day, count: dayItems.count, includeYear: store.year == nil)
+                Spacer(minLength: 0)
                 if store.showingUploads && NativeDay.date(day) != nil {
-                    Button("查看当天全部") { store.showDay(day) }.font(.caption)
+                    Button("查看当天全部") { destination = .day(day) }.font(.caption)
                 } else if !store.usesUploadOrder && store.session.canEdit {
                     Menu {
                         if NativeDay.date(day) != nil {
                             Button("分享当天", systemImage: "square.and.arrow.up") { shareRequest = NativeShareRequest(day: day) }
-                            if returnToSearch == nil { Button("上传到当天", systemImage: "plus") { appendToDay(day) } }
+                            if atRoot { Button("上传到当天", systemImage: "plus") { appendToDay(day) } }
                             Button("给当天写日记", systemImage: "book") { diaryRequest = NativeDiaryRequest(day: day) }
                         }
                         Button("选择当天已加载的影像", systemImage: "checkmark.circle") { selectLoadedDay(dayItems) }
                         Button("当天设置", systemImage: "slider.horizontal.3") { daySettings = day }
-                    } label: { Image(systemName: "ellipsis.circle").frame(width: 44, height: 44) }
+                    } label: { Image(systemName: "ellipsis").font(.system(size: 19, weight: .medium)).foregroundStyle(.primary).frame(width: 44, height: 44) }
                     .accessibilityLabel("当天操作")
                 }
             }
+            .frame(minHeight: 44)
+            .padding(.leading, 13).padding(.trailing, 4)
 
-            LazyVGrid(columns: fontSize.isAccessibilitySize ? [GridItem(.flexible())] : [GridItem(.adaptive(minimum: 120, maximum: 240), spacing: 10)], spacing: 12) {
+            LazyVGrid(columns: NativeAlbumPhoto.columns(for: fontSize), alignment: .leading, spacing: showDetails || showAge ? 11 : 3) {
                 ForEach(visibleItems, id: \.stableID) { item in
                     let canSelect = selecting && isSelectableMedia(item)
                     let selected = canSelect && chosen.contains { $0.id == item.id }
@@ -579,7 +576,18 @@ struct NativeTimelineView: View {
                         } label: {
                             VStack(alignment: .leading, spacing: 7) {
                                 if let file = item.primary {
-                                    NativeTimelineThumbnail(session: store.session, item: item, file: file, usesLightBadges: true)
+                                    NativeAlbumPhoto(session: store.session, item: item, file: file, showsFavorite: !canSelect)
+                                        .overlay {
+                                            if store.anchorMediaID == item.id {
+                                                RoundedRectangle(cornerRadius: 4).strokeBorder(NativeTheme.accent, lineWidth: 3)
+                                            }
+                                        }
+                                        .overlay(alignment: .topLeading) {
+                                            if store.anchorMediaID == item.id {
+                                                Image(systemName: "scope").font(.caption.bold()).foregroundStyle(NativeTheme.onAccent)
+                                                    .padding(5).background(NativeTheme.accent, in: Circle()).padding(5)
+                                            }
+                                        }
                                 } else {
                                     VStack(alignment: .leading, spacing: 6) {
                                         Text("成长日记").font(.caption2).foregroundStyle(.tint)
@@ -588,15 +596,13 @@ struct NativeTimelineView: View {
                                         Spacer(minLength: 0)
                                     }
                                     .padding(12).frame(maxWidth: .infinity, alignment: .topLeading)
-                                    .aspectRatio(4 / 3, contentMode: .fit)
-                                    .background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
-                                }
-                                if item.kind == "media" && store.anchorMediaID == item.id {
-                                    Label("当前影像", systemImage: "scope").font(.caption.bold()).foregroundStyle(.tint)
+                                    .aspectRatio(1, contentMode: .fit)
+                                    .background(NativeTheme.accent.opacity(0.07), in: RoundedRectangle(cornerRadius: 4))
                                 }
                             }
                         }.buttonStyle(.plain)
-                        .accessibilityLabel(item.label)
+                        .accessibilityLabel((item.kind == "media" && store.anchorMediaID == item.id ? "当前影像，" : "") + item.label)
+                        .accessibilityIdentifier("album-item-\(item.stableID)")
                         .accessibilityValue(item.kind == "media" ? item.mediaAccessibilityValue : "")
                         .accessibilityAddTraits(selected ? .isSelected : [])
                         .disabled(selecting && item.kind != "media")
@@ -613,11 +619,6 @@ struct NativeTimelineView: View {
                                 VStack(alignment: .trailing, spacing: 4) {
                                     if store.session.canEdit, let restriction = item.privacyRestriction {
                                         NativeMediaPrivacyBadge(restriction: restriction, usesLightPalette: true).accessibilityHidden(true)
-                                    }
-                                    if item.is_favorite == true && !canSelect {
-                                        Image(systemName: "heart.fill").font(.caption.bold()).foregroundStyle(.red)
-                                            .padding(6).background(NativeTheme.timelineBadgeBackground, in: Circle())
-                                            .accessibilityHidden(true)
                                     }
                                     if canSelect {
                                         Image(systemName: selected ? "checkmark.circle.fill" : "circle")
@@ -650,29 +651,32 @@ struct NativeTimelineView: View {
                             shotActions(item: item, key: key, count: group.count, day: day)
                         }
                         if item.kind == "media" {
+                            if showDetails, let title = item.title, !title.isEmpty {
+                                Text(title).font(.caption.weight(.medium)).lineLimit(2).padding(.horizontal, 2)
+                            }
                             if showDetails, let count = store.visitCount(for: item) {
                                 Text("浏览 \(count.formatted()) 次")
                                     .font(.caption).monospacedDigit().foregroundStyle(NativeTheme.secondaryText)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                             let ageCaption = item.childAgeCaption
-                            if !ageCaption.isEmpty {
+                            if showAge && !ageCaption.isEmpty {
                                 Text(verbatim: ageCaption)
                                     .font(.caption).foregroundStyle(NativeTheme.secondaryText)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
-                            if showDetails || store.usesUploadOrder {
+                            if showDetails {
                                 Label("上传人 · " + (item.owner_name ?? "未记录"), systemImage: "person.crop.circle")
                                     .font(.caption2.weight(.medium)).foregroundStyle(NativeTheme.secondaryText).lineLimit(2)
                                     .accessibilityLabel("上传人，" + (item.owner_name ?? "未记录"))
                             }
                         }
-                        if store.usesUploadOrder && !selecting {
+                        if showDetails && store.usesUploadOrder && !selecting {
                             if let date = item.uploadDate {
                                 Text("上传于 \(date.formatted(date: .omitted, time: .shortened))")
                                     .font(.caption2).foregroundStyle(.secondary)
                             }
-                            Button { store.locate(item) } label: {
+                            Button { destination = .archive(item) } label: {
                                 Label("跳到归档 · \(item.day)", systemImage: "arrow.turn.down.right")
                                     .font(.caption)
                             }.buttonStyle(.borderless)
@@ -689,7 +693,7 @@ struct NativeTimelineView: View {
                     .id(item.stableID)
                 }
             }
-            if stacks.visible.count > 8 && !selecting && !store.isFocused {
+            if stacks.visible.count > 9 && !selecting && !store.isFocused {
                 Button {
                     readingPosition = nil
                     if expanded {
@@ -697,7 +701,7 @@ struct NativeTimelineView: View {
                         collapsingDay = day
                     } else { expandedDays[day] = true }
                 } label: {
-                    Label(expanded ? "收起当天影像" : "展开其余 \(stacks.visible.count - 8) 项",
+                    Label(expanded ? "收起当天影像" : "展开其余 \(stacks.visible.count - 9) 项",
                           systemImage: expanded ? "chevron.up" : "chevron.down")
                         .font(.subheadline).frame(maxWidth: .infinity, minHeight: 44)
                 }
@@ -753,7 +757,7 @@ struct NativeTimelineView: View {
             if let visibleCard, let frame = viewport.layout.rows[visibleCard.stableID] {
                 candidate = (visibleCard.stableID, frame, boundaryDay)
                 viewport.cardAnchorDay = boundaryDay
-                if boundaryItems.count + addedCount > 8 { expandedDays[boundaryDay] = true }
+                if boundaryItems.count + addedCount > 9 { expandedDays[boundaryDay] = true }
             }
         }
         if candidate == nil, let day = dayFrames.filter({ $0.value.intersects(visible) }).min(by: { $0.value.minY < $1.value.minY }) {
@@ -900,7 +904,8 @@ struct NativeTimelineView: View {
     }
     private var filterButton: some View {
         Button { showingFilter = true } label: {
-            Image(systemName: filterCount == 0 ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
+            Image(systemName: filterCount == 0 ? "slider.horizontal.3" : "line.3.horizontal.decrease.circle.fill")
+                .frame(width: 44, height: 44).contentShape(Rectangle())
         }
         .accessibilityLabel("筛选")
         .accessibilityValue(filterCount == 0 ? "" : "\(filterCount) 项已选")
@@ -924,6 +929,10 @@ struct NativeTimelineView: View {
     }
 
     @AppStorage("timeline.showDetails") private var showDetails = false
+    @AppStorage("timeline.showAge") private var showAge = false
+    @AppStorage("timeline.dateRail") private var showDateRail = false
+    @AppStorage("timeline.showMonths") private var showMonths = false
+    @AppStorage("timeline.recaps") private var showRecaps = false
     @AppStorage("timeline.foldShots") private var foldShots = false
     @State private var unfoldedShots: Set<String> = []
     @State private var shotCovers: [String: Int] = [:]
@@ -953,18 +962,14 @@ struct NativeTimelineView: View {
         Menu {
             Button("往年这周与家庭年册", systemImage: "book") { showingMemories = true }
             Button("按年龄看 · 同龄对比", systemImage: "birthday.cake") { showingAge = true }
-            Button("家人新上传", systemImage: "bell") { FamilyAlerts.shared.presentInbox = true }
-            Button("最近加入", systemImage: "clock") { store.showRecentUploads() }
-            Toggle("显示浏览次数和上传人", isOn: $showDetails)
-            Toggle("叠放连续快拍", isOn: $foldShots).disabled(selecting || store.isFocused || store.usesUploadOrder)
-            Button("我的收藏", systemImage: "heart") { showingFavorites = true }
-                .accessibilityIdentifier("timeline-favorites")
-            if !store.isFocused {
-                Section {
-                    Button("照片地图", systemImage: "map") { showingPhotoMap = true }
-                        .accessibilityIdentifier("timeline-photo-map")
-                    sortMenu
-                }
+            Section("浏览") {
+                if !store.isFocused { sortMenu }
+                Toggle("日期轴", isOn: $showDateRail)
+                Toggle("按月分组", isOn: $showMonths)
+                Toggle("在相册顶部显示往年这周", isOn: $showRecaps)
+                Toggle("显示孩子年龄", isOn: $showAge)
+                Toggle("显示标题、浏览次数和上传人", isOn: $showDetails)
+                Toggle("叠放连续快拍", isOn: $foldShots).disabled(selecting || store.isFocused || store.usesUploadOrder)
             }
             Button("刷新时间线", systemImage: "arrow.clockwise") { Task { await refreshTimeline() } }
                 .disabled(refreshing)
@@ -983,48 +988,128 @@ struct NativeTimelineView: View {
                 Button("收起全部回忆", systemImage: "rectangle.compress.vertical") {
                     scrubDay = nil
                     readingPosition = nil
+                    showMonths = true
                     collapseAllMonths = true; collapsedMonths = [:]
                     expandAllDays = false; expandedDays = [:]
                 }.disabled(selecting)
             }
         } label: {
-            Label("更多时间线操作", systemImage: "ellipsis")
+            Label("更多时间线操作", systemImage: "ellipsis.circle").frame(minWidth: 44, minHeight: 44)
         }
     }
 
-    var body: some View {
-        NavigationStack {
+    private var atRoot: Bool { source == nil }
+
+    @ViewBuilder var body: some View {
+        if source == nil {
+            NavigationStack { content }
+        } else {
+            content
+        }
+    }
+
+    private var yearMenu: some View {
+        NativeTimelineYearMenu(year: Binding(get: { store.year }, set: store.setYear),
+                               availableYears: store.availableYears) {
+            Task { await store.loadAvailableYears(refresh: true) }
+        }
+    }
+
+    private var albumTools: some View {
+        HStack(spacing: 0) {
+            if !store.isFocused {
+                Button { showingAISearch = true } label: {
+                    Image(systemName: "magnifyingglass").frame(width: 44, height: 44).contentShape(Rectangle())
+                }.accessibilityLabel("搜索照片和视频").accessibilityIdentifier("timeline-search")
+                filterButton
+            }
+            timelineActions
+        }
+        .labelStyle(.iconOnly).font(.system(size: 20, weight: .medium)).foregroundStyle(.primary)
+    }
+
+    @ViewBuilder private var selectButton: some View {
+        if store.session.canEdit {
+            Button(selecting ? "取消" : "选择") { selecting.toggle(); chosen = [] }
+                .font(.subheadline.weight(.semibold))
+                .frame(minWidth: 44, minHeight: 44)
+                .accessibilityIdentifier("timeline-select")
+        }
+    }
+
+    private var albumHeader: some View {
+        VStack(spacing: 3) {
+            let layout = fontSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 8))
+            layout {
+                HStack(spacing: 12) {
+                    Text(selecting ? "已选 \(chosen.count) 项" : "相册")
+                        .font(selecting ? .title2.bold() : .largeTitle.bold())
+                        .accessibilityAddTraits(.isHeader)
+                    if !selecting && !store.isFocused {
+                        yearMenu.font(.subheadline.weight(.medium)).dynamicTypeSize(...DynamicTypeSize.xxxLarge).frame(minHeight: 44)
+                    }
+                    Spacer(minLength: 0)
+                }
+                if selecting { selectButton } else { albumTools }
+            }
+            .padding(.leading, 19).padding(.trailing, 9).padding(.top, 6)
+            if !selecting {
+                HStack(spacing: 6) {
+                    ViewThatFits(in: .horizontal) {
+                        albumShortcuts.fixedSize(horizontal: true, vertical: false)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        ScrollView(.horizontal, showsIndicators: false) { albumShortcuts }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    if !fontSize.isAccessibilitySize { selectButton }
+                }
+                .padding(.leading, 19).padding(.trailing, 14)
+                .padding(.bottom, 4)
+            }
+        }
+        .background(NativeTheme.background)
+    }
+
+    private var albumShortcuts: some View {
+        HStack(spacing: 18) {
+            Button(store.isFocused ? "回到相册" : store.usesUploadOrder ? "上传顺序" : "时间线") {
+                if store.isFocused { store.focusOnUploads([]) }
+                else if store.usesUploadOrder { store.setUploadOrder(false) }
+                else if let scroll = timelineScroll {
+                    scroll.setContentOffset(CGPoint(x: 0, y: -scroll.adjustedContentInset.top), animated: !UIAccessibility.isReduceMotionEnabled)
+                }
+            }
+            .font(.body.bold()).foregroundStyle(NativeTheme.accent)
+            .accessibilityAddTraits(.isSelected)
+            .overlay(alignment: .bottom) { Capsule().fill(NativeTheme.accent).frame(width: 22, height: 3) }
+            Button("最近加入") { destination = .recent }.accessibilityIdentifier("timeline-recent")
+            Button("收藏") { destination = .favorites }.accessibilityIdentifier("timeline-favorites")
+            Button("地图") { showingPhotoMap = true }.accessibilityIdentifier("timeline-photo-map")
+            if fontSize.isAccessibilitySize { selectButton.foregroundStyle(NativeTheme.accent) }
+        }
+        .buttonStyle(NativeAlbumShortcutStyle())
+        .font(.body.weight(.medium)).foregroundStyle(NativeTheme.secondaryText)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+    }
+
+    private var content: some View {
+        VStack(spacing: 0) {
+            if atRoot { albumHeader }
             Group {
                 if store.isFocused { timelineList.id(store.queryKey) }
                 else { timelineList }
             }
+        }
             .background(NativeTheme.background)
-            .navigationTitle(store.showingUploads ? "刚上传的回忆" : "")
+            .navigationTitle(source?.title ?? "相册")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar(atRoot ? .hidden : .visible, for: .navigationBar)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    if let returnToSearch {
-                        Button("返回搜索结果", systemImage: "chevron.left", action: returnToSearch)
-                            .labelStyle(.titleAndIcon)
-                    } else if !store.isFocused {
-                        NativeTimelineYearMenu(year: Binding(get: { store.year }, set: store.setYear),
-                                               availableYears: store.availableYears) {
-                            Task { await store.loadAvailableYears(refresh: true) }
-                        }
+                if !atRoot {
+                    ToolbarItem(placement: .topBarTrailing) { selectButton }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        if !selecting { timelineActions }
                     }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    if store.session.canEdit {
-                        Button(selecting ? "取消" : "选择") { selecting.toggle(); chosen = [] }
-                    }
-                }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    if !store.isFocused && returnToSearch == nil {
-                        Button("搜索照片和视频", systemImage: "magnifyingglass") { showingAISearch = true }
-                            .accessibilityIdentifier("timeline-search")
-                        filterButton
-                    }
-                    timelineActions
                 }
             }
             .onChange(of: store.uploadedMediaIDs) { _ in
@@ -1060,8 +1145,8 @@ struct NativeTimelineView: View {
             }
             .task(id: isActive ? "\(store.queryKey)|\(loadRequest)" : nil) {
                 guard isActive, store.needsLoad else { return }
-                if !store.isFocused && store.anchorDay == nil {
-                    try? await Task.sleep(nanoseconds: 300_000_000)
+                if !store.items.isEmpty && !store.isFocused && store.anchorDay == nil {
+                    try? await Task.sleep(nanoseconds: 120_000_000)
                 }
                 guard !Task.isCancelled else { return }
                 await store.loadIfNeeded()
@@ -1094,31 +1179,23 @@ struct NativeTimelineView: View {
                 }
             }
             .alert("一次最多选择 \(NativeTimelineSwipeRange.limit) 项", isPresented: $selectionLimit) { Button("知道了", role: .cancel) { } }
-            .nativeSheet(item: $shareRequest) { request in
+            .sheet(item: $shareRequest) { request in
                 NativeSharingView(session: store.session, day: request.day, selectedItems: request.items)
             }
-            .nativeSheet(isPresented: $showingMemories) { NativeFamilyMemories(store: store) }
-            .nativeSheet(isPresented: $showingAge) { NativeFamilyAge(store: store) }
-            .fullScreenCover(isPresented: $showingFavorites) {
-                NativeFavoritesView(session: store.session)
+            .sheet(isPresented: $showingMemories) { NativeFamilyMemories(store: store) }
+            .sheet(isPresented: $showingAge) { NativeFamilyAge(store: store) }
+            .albumDestination($destination, session: store.session)
+            .navigationDestination(isPresented: $showingPhotoMap) {
+                NativePhotoMap(timeline: store, onMediaChanged: { Task { await store.reloadLoadedPages() } })
+                    .toolbar(.visible, for: .navigationBar)
             }
-            .fullScreenCover(isPresented: $showingPhotoMap) {
-                NavigationStack {
-                    NativePhotoMap(timeline: store, onMediaChanged: { Task { await store.load(refresh: true) } })
-                        .toolbar {
-                            ToolbarItem(placement: .cancellationAction) {
-                                Button("关闭") { showingPhotoMap = false }
-                            }
-                        }
-                }
-            }
-            .nativeSheet(isPresented: $showingFilter) {
+            .sheet(isPresented: $showingFilter) {
                 NativeTimelineFilters(store: store, showsBatch: true)
             }
-            .fullScreenCover(isPresented: $showingAISearch) {
+            .navigationDestination(isPresented: $showingAISearch) {
                 NativeAISearch(store: store, onUpdated: { Task { await store.reloadLoadedPages() } })
             }
-            .nativeSheet(isPresented: $showingTrash) { NativeMediaTrash(store: store) }
+            .sheet(isPresented: $showingTrash) { NativeMediaTrash(store: store) }
             .fullScreenCover(isPresented: $showingBatches) {
                 NavigationStack {
                     NativeBatchesView(timeline: store)
@@ -1129,7 +1206,7 @@ struct NativeTimelineView: View {
                         }
                 }
             }
-            .nativeSheet(item: $editingItem, onDismiss: revealEditedArchive) { item in
+            .sheet(item: $editingItem, onDismiss: revealEditedArchive) { item in
                 if item.kind == "event" {
                     NativeDiaryEditor(session: store.session, profiles: store.profiles, existing: item) { Task { await store.reloadLoadedPages() } }
                 } else {
@@ -1139,23 +1216,26 @@ struct NativeTimelineView: View {
                     }
                 }
             }
-            .nativeSheet(item: $diaryRequest) { request in
+            .sheet(item: $diaryRequest) { request in
                 NativeDiaryEditor(session: store.session, profiles: store.profiles, request: request) {
                     chosen = []
                     selecting = false
                     Task { await store.load() }
                 }
             }
-            .nativeSheet(isPresented: Binding(get: { daySettings != nil }, set: { if !$0 { daySettings = nil } })) {
+            .sheet(isPresented: Binding(get: { daySettings != nil }, set: { if !$0 { daySettings = nil } })) {
                 if let day = daySettings { NativeDaySettings(store: store, day: day) }
             }
-            .nativeSheet(isPresented: $batchEdit) {
+            .sheet(isPresented: $batchEdit) {
                 NativeBatchMediaEditor(store: store, items: chosen) {
                     chosen = []
                     selecting = false
                 }
             }
-            .fullScreenCover(item: $selectedItem, onDismiss: revealEditedArchive) { item in
+            .fullScreenCover(item: $selectedItem, onDismiss: {
+                revealEditedArchive()
+                if store.favoritesOnly && store.needsLoad { Task { await store.reloadLoadedPages() } }
+            }) { item in
                 if item.kind == "event" {
                     NativeDiaryPreview(session: store.session, initial: item, profiles: store.profiles,
                                        onChanged: { Task { await store.reloadLoadedPages() } })
@@ -1163,7 +1243,6 @@ struct NativeTimelineView: View {
                     NativeTimelineMediaPager(store: store, initial: item) { pendingArchiveLocation = $0 }
                 }
             }
-        }
     }
 
     private func revealEditedArchive() {
@@ -1293,80 +1372,10 @@ private struct MediaReorderGesture: ViewModifier {
     }
 }
 
-struct NativeFavoritesView: View {
-    let embedded: Bool
-    @StateObject private var store: NativeTimelineStore
-    @State private var selected: NativeTimelineItem?
-    @Environment(\.dismiss) private var dismiss
-
-    init(session: NativeSession, embedded: Bool = false) {
-        self.embedded = embedded
-        _store = StateObject(wrappedValue: NativeTimelineStore(session: session, favoritesOnly: true))
-    }
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 120, maximum: 240), spacing: 10)], spacing: 14) {
-                    ForEach(store.items) { item in
-                        Button { selected = item } label: {
-                            VStack(alignment: .leading, spacing: 5) {
-                                NativeTimelineThumbnail(session: store.session, item: item, file: item.primary)
-                                Text(item.day).font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(item.label + "，" + item.day)
-                        .onAppear {
-                            if item.id == store.items.last?.id, store.cursor != nil, store.error.isEmpty {
-                                Task { await store.load(more: true) }
-                            }
-                        }
-                    }
-                }
-                if store.loading {
-                    ProgressView("正在加载收藏…")
-                } else if !store.error.isEmpty {
-                    Text(store.error).foregroundStyle(.secondary)
-                    Button("重新加载") { Task { await store.load(refresh: true) } }
-                } else if store.items.isEmpty {
-                    VStack(spacing: 12) {
-                        Image(systemName: "heart").font(.largeTitle).foregroundStyle(.secondary)
-                        Text("还没有收藏").font(.headline)
-                        Text("双击照片或点按预览中的爱心，即可收藏。只有你能看到自己的收藏。")
-                            .foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    }
-                    .padding(.horizontal).padding(.top, 100)
-                } else if store.cursor != nil {
-                    Button("加载更多") { Task { await store.load(more: true) } }
-                }
-            }
-            .padding(.horizontal)
-            .background(NativeTheme.background)
-            .navigationTitle("我的收藏")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                if !embedded { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Text("\(store.total) 项").font(.subheadline).foregroundStyle(.secondary)
-                }
-            }
-            .task { await store.loadProfiles() }
-            .task { if !store.hasLoadedQuery { await store.load(refresh: true) } }
-            .refreshable { await store.load(refresh: true) }
-            .fullScreenCover(item: $selected, onDismiss: {
-                if store.needsLoad { Task { await store.reloadLoadedPages() } }
-            }) { item in
-                NativeTimelineMediaPager(store: store, initial: item)
-            }
-        }
-    }
-}
-
 private struct NativeTimelineMediaPager: View {
     @ObservedObject var store: NativeTimelineStore
     let onArchiveMoved: ((NativeTimelineItem) -> Void)?
-    @NativeDismiss private var dismiss
+    @Environment(\.dismiss) private var dismiss
     @State private var pages: [NativeTimelineItem]
     @State private var selection: String
     @State private var uploadTotal: Int
@@ -1395,7 +1404,7 @@ private struct NativeTimelineMediaPager: View {
                     next: activeIndex + 1 < pages.count || store.cursor != nil ? { move(1) } : nil,
                     onSaved: { Task { await store.reloadLoadedPages() } },
                     onDeleted: { remove(item) },
-                    onLocate: store.usesUploadOrder ? { current in dismiss(); store.locate(current) } : nil,
+                    offersArchive: !store.isFocused || store.showingUploads,
                     onArchiveMoved: onArchiveMoved,
                     previousItem: activeIndex > 0 ? pages[activeIndex - 1] : nil,
                     nextItem: activeIndex + 1 < pages.count ? pages[activeIndex + 1] : nil
@@ -1541,13 +1550,13 @@ struct NativeMediaDetail: View {
     let next: (() -> Void)?
     let onSaved: () -> Void
     let onDeleted: () -> Void
-    let onLocate: ((NativeTimelineItem) -> Void)?
+    var offersArchive = false
     var onArchiveMoved: ((NativeTimelineItem) -> Void)? = nil
     var initialPlaybackSeconds: Double? = nil
     var restoreFromTrash: (() async throws -> Void)? = nil
     var previousItem: NativeTimelineItem? = nil
     var nextItem: NativeTimelineItem? = nil
-    @NativeDismiss private var dismiss
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var detail: NativeTimelineItem?
@@ -1567,7 +1576,13 @@ struct NativeMediaDetail: View {
     @State private var startedAutomaticPlayback = false
     @State private var showingInfo = false
     @State private var showingNotes = false
+    @State private var album: NativeAlbumRoute?
+    @Environment(\.dynamicTypeSize) private var textSize
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @State private var controlsHidden = false
     @State private var viewingDetails = false
+    @State private var pullFromPhoto: Bool?
     @State private var detailAttempt = 0
     @State private var detailError = ""
     @State private var captureLocation: NativeCaptureLocation?
@@ -1585,39 +1600,52 @@ struct NativeMediaDetail: View {
     @State private var restoring = false
     private var item: NativeTimelineItem { detail.flatMap { $0.id == initial.id ? $0 : nil } ?? initial }
     private var inTrash: Bool { restoreFromTrash != nil }
+    private var showPhotoOnly: Bool {
+        controlsHidden && !voiceOver && !viewingDetails && !inTrash && item.media_type == "photo" && !savingToPhotos
+    }
     private var canSavePreview: Bool { !inTrash && item.primary != nil && !savingToPhotos && !deleting }
     var body: some View {
         NavigationStack {
             ZStack {
                 Color.black.ignoresSafeArea()
                 ScrollViewReader { reader in
-                    VStack(spacing: 10) {
+                    VStack(spacing: 4) {
                         inspectablePreview
-                        if !message.isEmpty { Text(message).font(.caption).foregroundStyle(.white).padding(.horizontal) }
-                        if !inTrash, let restriction = item.privacyRestriction {
-                            NativeMediaPrivacyBadge(restriction: restriction)
-                        }
-                        if item.kind == "media" {
-                            Label("上传人 · " + (item.owner_name ?? "未记录"), systemImage: "person.crop.circle")
-                                .font(.caption).foregroundStyle(.white.opacity(0.85))
-                        }
-                        if inTrash, let filename = item.primary?.original_filename {
-                            Text(filename).font(.caption).foregroundStyle(.white).padding(.horizontal)
-                        }
-                        previewControls(reader)
-                            .disabled(savingToPhotos)
-                            .padding(.bottom, zoom == 1 ? 8 : 0)
-                        if zoom != 1 {
-                            Button("适应屏幕") { resetZoom() }.padding(.bottom).foregroundStyle(.white)
+                        if !showPhotoOnly {
+                            if !message.isEmpty { Text(message).font(.caption).foregroundStyle(.white).padding(.horizontal) }
+                            if !inTrash, let restriction = item.privacyRestriction {
+                                NativeMediaPrivacyBadge(restriction: restriction)
+                            }
+                            if item.kind == "media" && !item.childAgeCaption.isEmpty && verticalSizeClass != .compact && zoom == 1 {
+                                Text(item.childAgeCaption).font(.caption).foregroundStyle(.white.opacity(0.88))
+                                    .lineLimit(2).padding(.horizontal)
+                            }
+                            if inTrash, let filename = item.primary?.original_filename {
+                                Text(filename).font(.caption).foregroundStyle(.white).padding(.horizontal)
+                            }
+                            previewControls(reader)
+                                .disabled(savingToPhotos)
+                                .padding(.bottom, zoom == 1 && inTrash ? 8 : 0)
+                            if !inTrash && zoom == 1 { photoActions }
+                            if zoom != 1 {
+                                Button("适应屏幕") { resetZoom() }.padding(.bottom).foregroundStyle(.white)
+                            }
                         }
                     }
                 }
             }
             .disabled(deleting || restoring)
+            .ignoresSafeArea(.container, edges: showPhotoOnly ? .vertical : [])
+            .statusBarHidden(showPhotoOnly)
+            .toolbar(showPhotoOnly ? .hidden : .visible, for: .navigationBar)
+            .onChange(of: viewingDetails) { if $0 { controlsHidden = false } }
             .navigationTitle(item.label).navigationBarTitleDisplayMode(.inline)
+            .toolbarColorScheme(.dark, for: .navigationBar)
+            .toolbarBackground(.black, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { stop(); dismiss() }.disabled(restoring)
+                    Button("关闭", systemImage: "xmark") { stop(); dismiss() }.labelStyle(.iconOnly).disabled(restoring).accessibilityIdentifier("media-close")
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     if let restoreFromTrash {
@@ -1628,20 +1656,12 @@ struct NativeMediaDetail: View {
                         }
                     } else {
                         HStack {
-                            favoriteButton
-                            Button { stop(); showingInfo = true } label: {
-                                Image(systemName: item.editable(by: session.account) ? "square.and.pencil" : "info.circle")
-                            }.accessibilityLabel(item.editable(by: session.account) ? "编辑影像" : "影像信息")
-                            if item.editable(by: session.account) && !item.sharingLocked {
-                                Button { stop(); showingShare = true } label: { Image(systemName: "square.and.arrow.up") }.accessibilityLabel("分享这项影像")
-                            }
                             Menu {
-                                Button("家人补记", systemImage: "text.bubble") { stop(); showingNotes = true }
+                                if let owner = item.owner_name, !owner.isEmpty {
+                                    Label("上传人 · " + owner, systemImage: "person.crop.circle")
+                                }
                                 if let location = NativeCaptureLocation(item) {
                                     Button("查看拍摄位置", systemImage: "mappin.and.ellipse") { stop(); captureLocation = location }
-                                }
-                                if let onLocate {
-                                    Button("跳到归档位置", systemImage: "scope") { stop(); onLocate(item) }
                                 }
                                 if session.isAdmin {
                                     Button("确认人物与宠物", systemImage: "person.crop.rectangle") { stop(); showingPeople = true }
@@ -1656,8 +1676,10 @@ struct NativeMediaDetail: View {
                     }
                 }
             }
-            .nativeInteractiveDismissDisabled(restoring || viewingDetails || zoom > 1)
+            .albumDestination($album, session: session)
+            .interactiveDismissDisabled(restoring || viewingDetails || zoom > 1)
             .task(id: initial.id) {
+                if initial.media_type != "photo" { controlsHidden = false }
                 if lastVisitedMediaID != initial.id {
                     favoriteOverride = nil
                     favoriteError = ""
@@ -1689,21 +1711,21 @@ struct NativeMediaDetail: View {
                 Button("移到回收站", role: .destructive) { Task { await trash() } }
                 Button("取消", role: .cancel) {}
             } message: { Text("可以从时间线的回收站恢复这项影像。") }
-            .nativeSheet(isPresented: $showingShare) { NativeSharingView(session: session, day: item.day, selectedItems: [item]) }
-            .nativeSheet(item: $captureLocation) { location in
+            .sheet(isPresented: $showingShare) { NativeSharingView(session: session, day: item.day, selectedItems: [item]) }
+            .sheet(item: $captureLocation) { location in
                 NavigationStack {
                     NativeCaptureMap(location: location)
                         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { captureLocation = nil } } }
                 }
             }
-            .nativeSheet(isPresented: $showingPeople) {
+            .sheet(isPresented: $showingPeople) {
                 NavigationStack {
                     NativeMemoryReviewView(session: session, mediaID: item.id, onUpdated: onSaved)
                         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { showingPeople = false } } }
                 }
             }
-            .nativeSheet(isPresented: $showingNotes) { NativeFamilyNotes(session: session, mediaID: item.id) }
-            .nativeSheet(isPresented: $showingInfo, onDismiss: openMovedArchive) {
+            .sheet(isPresented: $showingNotes) { NativeFamilyNotes(session: session, mediaID: item.id) }
+            .sheet(isPresented: $showingInfo, onDismiss: openMovedArchive) {
                 NativeMediaInfo(session: session, item: item, profiles: profiles) { movedItem in
                     if let movedItem, onArchiveMoved != nil {
                         movedArchiveItem = movedItem
@@ -1764,22 +1786,67 @@ struct NativeMediaDetail: View {
                 }
             }
             .coordinateSpace(name: "mediaDetailsScroll")
+            .simultaneousGesture(pullDownToClose)
             .scrollDisabled(zoom > 1 || savingToPhotos || deleting || restoring)
         }
     }
 
-    private var favoriteButton: some View {
-        Button { saveFavorite(!isFavorite) } label: {
-            if savingFavorite {
-                ProgressView()
-            } else {
-                Image(systemName: isFavorite ? "heart.fill" : "heart")
-                    .foregroundStyle(isFavorite ? Color.red : NativeTheme.accent)
+    private var pullDownToClose: some Gesture {
+        DragGesture(minimumDistance: 14, coordinateSpace: .global)
+            .onChanged { drag in
+                if pullFromPhoto == nil {
+                    pullFromPhoto = !viewingDetails && zoom == 1 && drag.translation.height > abs(drag.translation.width)
+                }
+            }
+            .onEnded { drag in
+                defer { pullFromPhoto = nil }
+                guard pullFromPhoto == true, !viewingDetails, zoom == 1,
+                      !savingToPhotos, !deleting, !restoring, !inTrash,
+                      item.media_type != "video", drag.translation.height > 110,
+                      drag.translation.height > 1.6 * abs(drag.translation.width) else { return }
+                stop()
+                dismiss()
+            }
+    }
+
+    private var photoActions: some View {
+        HStack(spacing: 0) {
+            Button { saveFavorite(!isFavorite) } label: {
+                actionLabel(isFavorite ? "已收藏" : "收藏", isFavorite ? "heart.fill" : "heart")
+                    .foregroundStyle(isFavorite ? Color(red: 1, green: 0.46, blue: 0.51) : .white)
+                    .opacity(savingFavorite ? 0.35 : 1)
+                    .overlay { if savingFavorite { ProgressView().tint(.white) } }
+            }
+            .disabled(savingFavorite || item.is_favorite == nil)
+            .accessibilityLabel(savingFavorite ? "正在保存收藏" : isFavorite ? "取消收藏" : "收藏")
+            .accessibilityIdentifier("media-favorite")
+            Button { stop(); showingNotes = true } label: {
+                actionLabel("补记", "text.bubble")
+            }.accessibilityLabel("家人补记").accessibilityIdentifier("media-notes")
+            if offersArchive {
+                Button { stop(); album = .archive(item) } label: { actionLabel("归档日", "calendar") }
+                    .accessibilityLabel("跳到归档位置").accessibilityIdentifier("media-archive")
+            }
+            let editable = item.editable(by: session.account)
+            Button { stop(); showingInfo = true } label: {
+                actionLabel(editable ? "编辑" : "信息", editable ? "square.and.pencil" : "info.circle")
+            }.accessibilityLabel(editable ? "编辑影像" : "影像信息").accessibilityIdentifier("media-info")
+            if editable && !item.sharingLocked {
+                Button { stop(); showingShare = true } label: { actionLabel("分享", "square.and.arrow.up") }
+                    .accessibilityLabel("分享这项影像")
             }
         }
-        .disabled(savingFavorite || item.is_favorite == nil)
-        .accessibilityLabel(savingFavorite ? "正在保存收藏" : isFavorite ? "取消收藏" : "收藏")
-        .accessibilityIdentifier("media-favorite")
+        .buttonStyle(.plain).foregroundStyle(.white).padding(.horizontal, 8)
+        .padding(.bottom, 4)
+    }
+
+    private func actionLabel(_ title: String, _ icon: String) -> some View {
+        VStack(spacing: 5) {
+            Image(systemName: icon).font(.system(size: 20, weight: .medium))
+            if verticalSizeClass != .compact {
+                Text(title).font(.caption2.weight(.medium)).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            }
+        }.frame(maxWidth: .infinity, minHeight: 48).contentShape(Rectangle())
     }
 
     private func saveFavorite(_ value: Bool) {
@@ -1881,7 +1948,12 @@ struct NativeMediaDetail: View {
                 if zoom == 1 { offset = .zero; dragOrigin = .zero }
             }, including: active && !video ? .all : .subviews)
             .gesture(TapGesture(count: 2).onEnded { saveFavorite(true) }
-                .exclusively(before: TapGesture().onEnded { if live { play() } }),
+                .exclusively(before: TapGesture().onEnded {
+                    if live { play() }
+                    else if !viewingDetails && !savingToPhotos && !voiceOver {
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) { controlsHidden.toggle() }
+                    }
+                }),
                 including: active && !video && !inTrash ? .all : .subviews)
             .gesture(TapGesture().onEnded { play() }, including: active && live && inTrash ? .all : .subviews)
             .clipped()
@@ -2115,5 +2187,95 @@ struct NativeMediaDetail: View {
         Self.audioQueue.async {
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
+    }
+}
+
+private struct NativeScopedAlbum: View {
+    @StateObject private var store: NativeTimelineStore
+    let route: NativeAlbumRoute
+
+    init(session: NativeSession, route: NativeAlbumRoute) {
+        _store = StateObject(wrappedValue: route.makeStore(session: session))
+        self.route = route
+    }
+
+    var body: some View {
+        AnyView(NativeTimelineView(store: store, isActive: true, source: route, appendToDay: { _ in }))
+    }
+}
+
+extension View {
+    func albumDestination(_ destination: Binding<NativeAlbumRoute?>, session: NativeSession) -> some View {
+        navigationDestination(isPresented: Binding(
+            get: { destination.wrappedValue != nil },
+            set: { if !$0 { destination.wrappedValue = nil } }
+        )) {
+            if let route = destination.wrappedValue {
+                NativeScopedAlbum(session: session, route: route)
+                    .toolbar(.visible, for: .navigationBar)
+                    .tint(NativeTheme.accent)
+            }
+        }
+    }
+}
+
+struct NativeAlbumPhoto: View {
+    let session: NativeSession
+    let item: NativeTimelineItem
+    let file: NativeMediaFile?
+    var showsFavorite = true
+
+    static func columns(for size: DynamicTypeSize) -> [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 3, alignment: .top),
+              count: size.isAccessibilitySize ? (size >= .accessibility3 ? 1 : 2) : 3)
+    }
+
+    var body: some View {
+        Color(uiColor: .secondarySystemBackground)
+            .aspectRatio(1, contentMode: .fit)
+            .overlay {
+                if let file {
+                    GeometryReader { geometry in
+                        NativeMediaImage(session: session, mediaID: item.id, fileID: file.id, contentMode: .fill, showsStatus: false)
+                            .frame(width: geometry.size.width, height: geometry.size.height)
+                            .clipped()
+                    }
+                } else { Image(systemName: "photo").foregroundStyle(.secondary) }
+            }
+            .overlay(alignment: .bottomLeading) {
+                HStack(spacing: 3) {
+                    if showsFavorite && item.is_favorite == true {
+                        Image(systemName: "heart.fill").font(.footnote.bold()).foregroundStyle(.white).shadow(radius: 2)
+                    }
+                    Spacer(minLength: 0)
+                    if item.media_type == "video" { NativeVideoBadge(duration: item.videoDuration) }
+                    else if item.media_type == "live_photo" {
+                        Image(systemName: "livephoto").font(.footnote.weight(.medium))
+                            .foregroundStyle(.white).padding(4).background(.black.opacity(0.52), in: Circle())
+                    }
+                }.padding(6).allowsHitTesting(false).accessibilityHidden(true)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .contentShape(Rectangle())
+    }
+}
+
+private struct NativeAlbumDate: View {
+    let day: String
+    let count: Int
+    let includeYear: Bool
+    @Environment(\.dynamicTypeSize) private var size
+
+    var body: some View {
+        let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout(spacing: 8))
+        let date = NativeDay.date(day)
+        let locale = Locale(identifier: "zh_CN")
+        let style = Date.FormatStyle.dateTime.month().day().locale(locale)
+        let title = date.map { $0.formatted(includeYear && !Calendar.current.isDate($0, equalTo: Date(), toGranularity: .year) ? style.year() : style) } ?? day
+        let weekday = date.map { $0.formatted(.dateTime.weekday(.abbreviated).locale(locale)) + " · " } ?? ""
+        layout {
+            Text(title).font(.title3.bold()).minimumScaleFactor(0.8)
+            Text(weekday + "\(count) 项").font(.subheadline).foregroundStyle(NativeTheme.secondaryText)
+        }.accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
     }
 }

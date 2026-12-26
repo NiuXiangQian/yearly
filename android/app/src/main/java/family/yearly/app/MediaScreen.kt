@@ -9,6 +9,11 @@ import android.provider.MediaStore
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.foundation.background
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -85,6 +90,7 @@ fun MediaScreen(
     locate: (Memory) -> Unit,
     collection: List<Memory>,
     mapPreview: MapPreview?,
+    albumSource: Destination? = null,
 ) {
     val account by model.api.account.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -93,8 +99,10 @@ fun MediaScreen(
     var mapTotal by remember(initial.key, mapPreview) { mutableIntStateOf(mapPreview?.total ?: 0) }
     var mapError by remember(initial.key, mapPreview) { mutableStateOf(false) }
     var mapRetry by remember(initial.key, mapPreview) { mutableIntStateOf(0) }
-    val dataset = remember(initial.key, mapItems, model.memories) {
-        (mapItems.takeIf { it.isNotEmpty() } ?: model.memories).filter { it.kind == "media" }
+    val feed = albumSource?.album
+    val dataset = remember(initial.key, mapItems, model.memories, feed?.rows) {
+        val albumItems = feed?.rows
+        (albumItems ?: mapItems.takeIf { it.isNotEmpty() } ?: model.memories).filter { it.kind == "media" }
             .let { if (it.any { row -> row.id == initial.id }) it else listOf(initial) }
     }
     val pager =
@@ -112,7 +120,9 @@ fun MediaScreen(
             model.recordMediaVisit(settledMediaId)
             val viewed = dataset[pager.settledPage.coerceIn(dataset.indices)].raw
             if (viewed.optBoolean("unread")) viewed.optionalInt("notice_id")?.let { id ->
-                model.markNoticesRead(listOf(id)) { viewed.put("unread", false) }
+                model.markNoticesRead(listOf(id)) {
+                if (feed != null) feed.markRead(listOf(id)) else viewed.put("unread", false)
+            }
             }
         }
     }
@@ -122,6 +132,11 @@ fun MediaScreen(
     val fromTimeline = collection.isEmpty() && model.memories.any { it.kind == "media" && it.id == initial.id }
     LaunchedEffect(nearEdge, model.nextCursor, fromTimeline) {
         if (nearEdge && fromTimeline && dataset.size > 1 && model.nextCursor != null) model.load(more = true)
+    }
+    LaunchedEffect(nearEdge, feed?.next) {
+        if (nearEdge && feed != null && feed.next != null && feed.failure.isEmpty()) {
+            feed.load(model, albumSource, AlbumLoad.OLDER)
+        }
     }
     LaunchedEffect(nearEdge, mapPreview, mapPage, mapRetry) {
         if (nearEdge && mapPreview != null && mapItems.size < mapTotal) {
@@ -172,6 +187,12 @@ fun MediaScreen(
     val density = LocalDensity.current
     val collapsedThreshold = with(density) { 20.dp.toPx() }
     val detailsVisible = detailsScroll.value > collapsedThreshold
+    var controlsHidden by remember { mutableStateOf(false) }
+    val showPhotoOnly = controlsHidden && memory.type == "photo" && !detailsVisible
+    LaunchedEffect(detailsVisible, memory.type) {
+        if (detailsVisible || memory.type != "photo") controlsHidden = false
+    }
+    androidx.activity.compose.BackHandler(showPhotoOnly) { controlsHidden = false }
     fun toggleDetails() {
         val target = if (detailsScroll.value > collapsedThreshold) 0 else detailsScroll.maxValue
         if (zoomed) { resetZoom++; zoomed = false }
@@ -188,39 +209,17 @@ fun MediaScreen(
     val share = { navigate(Destination("shares", ids = setOf(memory.id))) }
     val compact = LocalConfiguration.current.screenWidthDp / density.fontScale.coerceAtLeast(1f) < 340f
     Column(Modifier.fillMaxSize().background(Color.Black)) {
-        CompactPageBar(
+        if (!showPhotoOnly) CompactPageBar(
                     memory.label,
                     close,
                     immersive = true,
                     compactTitle = compact && density.fontScale >= 1.3f,
                     actions = {
-                        IconButton({
-                            val next = !favorite
-                            model.run {
-                                val response = model.api.write("/media/${memory.id}/favorite", if (next) "PUT" else "DELETE")
-                                favorite = response.getBoolean("is_favorite")
-                                memory.raw.put("is_favorite", favorite)
-                            }
-                        }, enabled = !model.busy) {
-                            Icon(if (favorite) Icons.Outlined.Favorite else Icons.Outlined.FavoriteBorder,
-                                if (favorite) "取消收藏" else "收藏")
-                        }
-                        if (canEdit) {
-                            IconButton(edit) {
-                                Icon(Icons.Outlined.Edit, "编辑影像")
-                            }
-                            if (canShare) IconButton(share) {
-                                Icon(Icons.Outlined.IosShare, "分享这张影像")
-                            }
-                        } else IconButton(::toggleDetails) { Icon(Icons.Outlined.Info, "影像信息") }
                         Box {
                             IconButton({ menu = true }, enabled = !model.busy) {
                                 Icon(Icons.Outlined.MoreHoriz, "影像操作")
                             }
                             DropdownMenu(menu, { menu = false }) {
-                                DropdownMenuItem({ Text("家人补记") }, {
-                                    menu = false; navigate(Destination("family-notes", item = memory))
-                                })
                                 DropdownMenuItem(
                                     { Text("保存原件到相册") },
                                     {
@@ -300,13 +299,6 @@ fun MediaScreen(
                                         )
                                     },
                                 )
-                                DropdownMenuItem(
-                                    { Text("定位到时间线日期") },
-                                    {
-                                        menu = false
-                                        locate(memory)
-                                    },
-                                )
                             }
                         }
                     },
@@ -327,7 +319,8 @@ fun MediaScreen(
                         key = { dataset[it].id },
                     ) { index ->
                         val active = pager.settledPage == index
-                        MediaCanvas(model.api, dataset[index], active, height, if (active) resetZoom else 0) {
+                        MediaCanvas(model.api, dataset[index], active, height, if (active) resetZoom else 0,
+                            onPhotoTap = { if (!detailsVisible) controlsHidden = !controlsHidden }) {
                             if (active) zoomed = it
                         }
                     }
@@ -343,7 +336,7 @@ fun MediaScreen(
                 }
             }
         }
-        Surface(color = Color.Black, contentColor = Color.White) {
+        if (!showPhotoOnly) Surface(color = Color.Black, contentColor = Color.White) {
             val secondary = Color.White.copy(alpha = .85f)
             val position = memory.raw.optJSONObject("media_position")
             val withinDay = if (position != null) "当天 ${position.optInt("day_index")} / ${position.optInt("day_total")}"
@@ -362,6 +355,9 @@ fun MediaScreen(
             }
             Column(Modifier.fillMaxWidth().padding(horizontal = if (compact) 8.dp else 16.dp).padding(bottom = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally) {
+                if (feed != null && feed.failure.isNotEmpty()) {
+                    TextButton({ scope.launch { feed.load(model, albumSource, feed.retry) } }) { Text("重试读取后续影像") }
+                }
                 if (mapError) TextButton({ mapRetry++ }) { Text("重试读取后续影像") }
                 if (memory.sharingLocked) Text("禁止外链分享", style = MaterialTheme.typography.labelSmall)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -392,6 +388,28 @@ fun MediaScreen(
                 if (zoomed) TextButton({ resetZoom++; zoomed = false },
                     colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) {
                     Text("适应屏幕")
+                } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    PhotoAction(if (favorite) "已收藏" else "收藏",
+                        if (favorite) Icons.Outlined.Favorite else Icons.Outlined.FavoriteBorder,
+                        label = if (favorite) "取消收藏" else "收藏", enabled = !model.busy,
+                        tint = if (favorite) Color(0xFFFF7886) else Color.White) {
+                        val next = !favorite
+                        model.run {
+                            val response = model.api.write("/media/${memory.id}/favorite", if (next) "PUT" else "DELETE")
+                            favorite = response.getBoolean("is_favorite")
+                            memory.raw.put("is_favorite", favorite)
+                            model.memories.firstOrNull { it.key == memory.key }?.raw?.put("is_favorite", favorite)
+                        }
+                    }
+                    PhotoAction("补记", Icons.Outlined.ChatBubbleOutline, label = "家人补记") {
+                        navigate(Destination("family-notes", item = memory))
+                    }
+                    if (albumSource?.page != "archive") {
+                        PhotoAction("归档日", Icons.Outlined.CalendarToday, label = "跳到归档位置") { locate(memory) }
+                    }
+                    if (canEdit) PhotoAction("编辑", Icons.Outlined.Edit, action = edit)
+                    else PhotoAction("信息", Icons.Outlined.Info, action = ::toggleDetails)
+                    if (canShare) PhotoAction("分享", Icons.Outlined.IosShare, action = share)
                 }
             }
         }
@@ -593,8 +611,9 @@ private fun CaptureDetails(api: YearlyApi, memory: Memory, modifier: Modifier, e
 @Composable
 internal fun MediaCanvas(
     api: YearlyApi, memory: Memory, active: Boolean, height: Dp, resetZoom: Int,
-    inTrash: Boolean = false, onZoom: (Boolean) -> Unit,
+    inTrash: Boolean = false, onPhotoTap: (() -> Unit)? = null, onZoom: (Boolean) -> Unit,
 ) {
+    val currentPhotoTap by rememberUpdatedState(onPhotoTap)
     val video = memory.type == "video"
     val live = memory.type == "live_photo"
     val file = memory.primary
@@ -658,7 +677,11 @@ internal fun MediaCanvas(
                 }
             }.pointerInput(memory.id, resetZoom) {
                 detectTapGestures(
-                    onTap = if (live) ({ replay() }) else null,
+                    onTap = when {
+                        live -> ({ replay() })
+                        onPhotoTap != null -> ({ currentPhotoTap?.invoke() })
+                        else -> null
+                    },
                     onDoubleTap = {
                         zoom = if (zoom > 1f) 1f else 2f
                         offset = androidx.compose.ui.geometry.Offset.Zero
@@ -922,4 +945,18 @@ private fun downloadVerified(api: YearlyApi, file: MediaFile, url: okhttp3.HttpU
         }
     }
     FileIntegrity.verify(target, file.size, file.sha256, file.crc64)
+}
+
+@Composable
+private fun RowScope.PhotoAction(
+    title: String, icon: ImageVector, label: String = title,
+    tint: Color = Color.White, enabled: Boolean = true, action: () -> Unit,
+) {
+    val showTitle = LocalConfiguration.current.screenHeightDp >= 480 && LocalDensity.current.fontScale < 1.45f
+    Column(Modifier.weight(1f).heightIn(min = 48.dp).clickable(enabled = enabled, role = Role.Button, onClick = action)
+        .semantics { contentDescription = label },
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+        Icon(icon, null, tint = tint)
+        if (showTitle) Text(title, Modifier.clearAndSetSemantics { }, color = tint, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+    }
 }

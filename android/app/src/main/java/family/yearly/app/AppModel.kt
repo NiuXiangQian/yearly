@@ -120,7 +120,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         get() = operations > 0
 
     var error by mutableStateOf("")
-    var tab by mutableStateOf(0)
+    var tab by mutableStateOf(AlbumTab.ALBUM)
     var openInbox by mutableStateOf(false)
     var unread by mutableIntStateOf(0)
         private set

@@ -426,7 +426,7 @@ struct NativePhotoMap: View {
                 .accessibilityIdentifier("photo-map-filters")
             }
         }
-        .nativeSheet(isPresented: $showingFilter) { NativeTimelineFilters(store: filters) }
+        .sheet(isPresented: $showingFilter) { NativeTimelineFilters(store: filters) }
         .alert(item: $locationFailure, content: locationAlert)
         .task { projection = await NativeMapProjectionResolver.shared.resolve() }
         .task { await filters.loadProfiles(); await filters.loadUploaders() }
@@ -892,7 +892,7 @@ private struct NativeMapMediaPreview: View {
     let profiles: [UploadProfile]
     let onChanged: () -> Void
     private let request: NativeMapRequest
-    @NativeDismiss private var dismiss
+    @Environment(\.dismiss) private var dismiss
     @State private var items: [NativeTimelineItem]
     @State private var index: Int
     @State private var page: Int
@@ -924,7 +924,7 @@ private struct NativeMapMediaPreview: View {
         NativeMediaDetail(session: session, initial: item, profiles: profiles, pagePosition: position,
                           previous: index > 0 ? { index -= 1 } : nil,
                           next: index + 1 < items.count || hasMore ? advance : nil,
-                          onSaved: onChanged, onDeleted: { onChanged(); dismiss() }, onLocate: nil,
+                          onSaved: onChanged, onDeleted: { onChanged(); dismiss() }, offersArchive: true,
                           previousItem: index > 0 ? items[index - 1] : nil,
                           nextItem: index + 1 < items.count ? items[index + 1] : nil)
             .preferredColorScheme(.dark)

@@ -78,7 +78,7 @@ struct NativeAccountsView: View {
 private struct NativeAccountEditor: View {
     @ObservedObject var store: NativeAccountsStore
     let existing: NativeManagedUser?
-    @NativeDismiss private var dismiss
+    @Environment(\.dismiss) private var dismiss
     @State private var username: String
     @State private var nickname: String
     @State private var password = ""
@@ -182,14 +182,14 @@ private struct NativeAccountEditor: View {
                     }.buttonStyle(NativeActionStyle(kind: .primary, compact: true)).disabled(busy || !valid)
                 }
             }
-            .nativeInteractiveDismissDisabled(busy)
+            .interactiveDismissDisabled(busy)
         }
     }
 }
 
 struct NativePasswordView: View {
     @ObservedObject var session: NativeSession
-    @NativeDismiss private var dismiss
+    @Environment(\.dismiss) private var dismiss
     @State private var current = ""
     @State private var new = ""
     @State private var confirmation = ""
@@ -234,6 +234,6 @@ struct NativePasswordView: View {
         .scrollContentBackground(.hidden).background(NativeTheme.background)
         .navigationTitle("修改密码")
         .navigationBarTitleDisplayMode(.inline)
-        .nativeInteractiveDismissDisabled(busy)
+        .interactiveDismissDisabled(busy)
     }
 }

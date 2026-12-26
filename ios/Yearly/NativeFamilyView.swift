@@ -3,20 +3,23 @@ import PhotosUI
 
 struct NativeFamilyView: View {
     @ObservedObject var store: NativeTimelineStore
-    let showTimeline: (UploadProfile) -> Void
+    @State private var album: NativeAlbumRoute?
     let onProfileUpdated: () -> Void
     @Environment(\.dynamicTypeSize) private var textSize
     @State private var auditing: UploadProfile?
     @State private var ageProfile: UploadProfile?
 
-    private var columns: [GridItem] {
-        textSize.isAccessibilitySize ? [GridItem(.flexible())] : [GridItem(.adaptive(minimum: 144), spacing: 16)]
-    }
-
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 28) {
+            VStack(spacing: 0) {
+                NativePageHeading(title: "家人") {
+                    if let child = store.profiles.first(where: { $0.isChild && $0.growth_enabled == true && $0.birthday != nil && $0.status == "active" }) {
+                        Button("同龄对比") { ageProfile = child }
+                            .font(.subheadline.weight(.medium)).frame(minHeight: 44).padding(.horizontal, 8)
+                    }
+                }
+                ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
                     if store.profiles.isEmpty {
                         if store.profilesLoading {
                             ProgressView("正在读取家人资料…")
@@ -35,7 +38,7 @@ struct NativeFamilyView: View {
                         }
                     }
                     if let me = store.profiles.first(where: { $0.id == store.familyProfileID && !$0.isPet }) {
-                        Button { showTimeline(me) } label: {
+                        Button { album = .profile(me.id, me.displayName) } label: {
                             Label("有我的回忆 · " + me.displayName, systemImage: "person.crop.circle.badge.checkmark")
                                 .frame(maxWidth: .infinity, minHeight: 44)
                         }.buttonStyle(NativeActionStyle())
@@ -52,12 +55,14 @@ struct NativeFamilyView: View {
                 .frame(maxWidth: 780)
                 .frame(maxWidth: .infinity)
             }
+            }
             .background(NativeTheme.background)
             .toolbar(.hidden, for: .navigationBar)
+            .albumDestination($album, session: store.session)
             .navigationDestination(for: Int.self) { profileID in
                 if let profile = store.profiles.first(where: { $0.id == profileID }) {
                     NativeFamilyDetail(profile: profile, session: store.session, showAge: { ageProfile = profile }) {
-                        showTimeline(profile)
+                        album = .profile(profile.id, profile.displayName)
                     } audit: {
                         auditing = profile
                     } onSaved: { updated in
@@ -81,10 +86,10 @@ struct NativeFamilyView: View {
                 try? await store.session.refreshAccount()
                 await store.loadProfiles(refresh: true)
             }
-            .nativeSheet(item: $ageProfile) { profile in
+            .sheet(item: $ageProfile) { profile in
                 NativeFamilyAge(store: store, primaryID: profile.id)
             }
-            .nativeSheet(item: $auditing) { profile in
+            .sheet(item: $auditing) { profile in
                 NavigationStack {
                     NativeAuditView(session: store.session, resourceType: "child", resourceID: String(profile.id))
                         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { auditing = nil } } }
@@ -100,27 +105,36 @@ struct NativeFamilyView: View {
                 Text(title)
                     .font(.title3.weight(.semibold))
                     .accessibilityAddTraits(.isHeader)
-                LazyVGrid(columns: columns, alignment: .leading, spacing: 20) {
+                LazyVStack(spacing: 0) {
                     ForEach(profiles) { profile in
-                        NavigationLink(value: profile.id) {
-                            VStack(alignment: .leading, spacing: 8) {
-                                NativeFamilyAvatar(session: store.session, mediaID: profile.avatar_media_id,
-                                                   name: profile.displayName, pet: profile.isPet, color: profile.portraitColor,
-                                                   size: nil, cornerRadius: 16)
-                                    .frame(maxWidth: textSize.isAccessibilitySize ? 240 : .infinity)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(profile.displayName).font(.headline).foregroundStyle(.primary)
-                                    Text(profile.status == "archived" ? "已归档" : profile.portraitSubtitle)
-                                        .font(.subheadline).foregroundStyle(NativeTheme.secondaryText)
-                                }
-                                .lineLimit(textSize.isAccessibilitySize ? nil : 2)
+                        HStack(spacing: 6) {
+                            Button {
+                                album = .profile(profile.id, profile.displayName)
+                            } label: {
+                                HStack(spacing: 14) {
+                                    NativeFamilyAvatar(session: store.session, mediaID: profile.avatar_media_id,
+                                                       name: profile.displayName, pet: profile.isPet, color: profile.portraitColor,
+                                                       size: 64, cornerRadius: 32).accessibilityHidden(true)
+                                    VStack(alignment: .leading, spacing: 5) {
+                                        Text(profile.displayName).font(.headline).foregroundStyle(.primary)
+                                        Text(profile.status == "archived" ? "已归档" : profile.portraitSubtitle)
+                                            .font(.subheadline).foregroundStyle(NativeTheme.secondaryText)
+                                    }.lineLimit(textSize.isAccessibilitySize ? nil : 2)
+                                    Spacer(minLength: 2)
+                                    Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                                        .foregroundStyle(NativeTheme.secondaryText)
+                                }.contentShape(Rectangle())
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityElement(children: .combine)
-                        .accessibilityHint("打开档案详情")
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("查看" + profile.displayName + "的照片")
+                            .accessibilityIdentifier("family-album-\(profile.id)")
+                            NavigationLink(value: profile.id) {
+                                Text("档案").font(.subheadline.weight(.medium)).frame(minWidth: 52, minHeight: 44)
+                            }
+                            .accessibilityLabel(profile.displayName + "的档案")
+                            .accessibilityIdentifier("family-info-\(profile.id)")
+                        }.padding(.vertical, 10)
+                        if profile.id != profiles.last?.id { Divider().padding(.leading, 78) }
                     }
                 }
             }
@@ -197,6 +211,7 @@ private struct NativeFamilyDetail: View {
             .frame(maxWidth: .infinity)
         }
         .background(NativeTheme.background)
+        .toolbar(.visible, for: .navigationBar)
         .navigationTitle("档案详情")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -429,7 +444,7 @@ struct NativeFamilyEditor: View {
                         .disabled(!canSave)
                 }
             }
-            .nativeSheet(isPresented: $choosingExisting, onDismiss: {
+            .sheet(isPresented: $choosingExisting, onDismiss: {
                 if let id = existingAvatarToCrop {
                     existingAvatarToCrop = nil
                     Task { await prepareExistingAvatar(id) }
@@ -439,7 +454,7 @@ struct NativeFamilyEditor: View {
                     existingAvatarToCrop = id
                 }
             }
-            .nativeSheet(item: $croppingAvatar) { source in
+            .sheet(item: $croppingAvatar) { source in
                 NativeAvatarCropView(source: source) { cropped in
                     avatarSource = source
                     avatarDraft = cropped
