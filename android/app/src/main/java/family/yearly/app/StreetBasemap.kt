@@ -22,7 +22,7 @@ import org.maplibre.android.maps.MapLibreMapOptions
 import org.maplibre.android.maps.MapView
 
 @Composable
-internal fun StreetBasemap(latitude: Float, longitude: Float, zoom: Double, modifier: Modifier, ready: (Boolean) -> Unit) {
+internal fun StreetBasemap(latitude: Double, longitude: Double, zoom: Double, modifier: Modifier, ready: (Boolean) -> Unit) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val dark = MaterialTheme.colorScheme.background.luminance() < .2f
@@ -69,7 +69,7 @@ internal fun StreetBasemap(latitude: Float, longitude: Float, zoom: Double, modi
             view.removeOnDidFailLoadingMapListener(failure)
         }
     }
-    val camera = CameraPosition.Builder().target(LatLng(latitude.toDouble(), longitude.toDouble()))
+    val camera = CameraPosition.Builder().target(LatLng(latitude, longitude))
         .zoom(zoom).tilt(0.0).bearing(0.0).build()
     val streetRendered = rendered
     SideEffect {

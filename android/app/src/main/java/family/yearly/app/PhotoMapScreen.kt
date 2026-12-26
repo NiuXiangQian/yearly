@@ -80,48 +80,56 @@ import org.json.JSONObject
 internal data class PhotoMapGroup(val raw: JSONObject) {
     val id = raw.getString("id")
     val count = raw.getInt("count")
-    val latitude = raw.getDouble("latitude").toFloat()
-    val longitude = raw.getDouble("longitude").toFloat()
+    val latitude = raw.getDouble("latitude")
+    val longitude = raw.getDouble("longitude")
     val title = raw.text("name").ifBlank { "附近影像" }
     val cover = raw.objects("covers").firstOrNull()
 }
 
 data class MapPreview(val path: String, val page: Int, val total: Int)
 
-private fun wrapLongitude(value: Float): Float = (value + 540f) % 360f - 180f
-private fun mercatorY(latitude: Float): Float =
-    Math.toDegrees(ln(tan(Math.PI / 4 + Math.toRadians(latitude.coerceIn(-85.05113f, 85.05113f).toDouble()) / 2))).toFloat()
-private fun latitudeAt(y: Float): Float = Math.toDegrees(atan(sinh(Math.toRadians(y.toDouble())))).toFloat()
+// Keep WGS-84 values at MapLibre precision until projecting to screen pixels.
+// Adding 540 in Float used to erase nearby east/west offsets at street zoom.
+private fun wrapLongitude(value: Double): Double {
+    val angle = value % 360.0
+    return when {
+        angle >= 180.0 -> angle - 360.0
+        angle < -180.0 -> angle + 360.0
+        else -> angle
+    }
+}
+private fun mercatorY(latitude: Double): Double =
+    Math.toDegrees(ln(tan(Math.PI / 4 + Math.toRadians(latitude.coerceIn(-85.05112878, 85.05112878)) / 2)))
+private fun latitudeAt(y: Double): Double = Math.toDegrees(atan(sinh(Math.toRadians(y))))
 
-private data class MapBounds(val south: Float, val west: Float, val north: Float, val east: Float) : Serializable {
-    val longitudeSpan get() = if (east >= west) east - west else east - west + 360f
+internal data class MapBounds(val south: Double, val west: Double, val north: Double, val east: Double) : Serializable {
+    val longitudeSpan get() = if (east >= west) east - west else east - west + 360.0
     val query get() = listOf("south" to south.toString(), "west" to west.toString(), "north" to north.toString(), "east" to east.toString())
 
     companion object {
         fun read(value: JSONObject?) = value?.let {
-            MapBounds(it.getDouble("south").toFloat(), it.getDouble("west").toFloat(),
-                it.getDouble("north").toFloat(), it.getDouble("east").toFloat())
+            MapBounds(it.getDouble("south"), it.getDouble("west"), it.getDouble("north"), it.getDouble("east"))
         }
     }
 }
 
-private data class MapCamera(
-    val latitude: Float = 20f, val longitude: Float = 0f, val width: Float = 360f,
+internal data class MapCamera(
+    val latitude: Double = 20.0, val longitude: Double = 0.0, val width: Double = 360.0,
 ) : Serializable {
-    fun project(lat: Float, lon: Float, pixels: Float, height: Float): Offset {
+    fun project(lat: Double, lon: Double, pixels: Float, height: Float): Offset {
         val scale = pixels / width
-        return Offset(pixels / 2 + wrapLongitude(lon - longitude) * scale,
-            height / 2 - (mercatorY(lat) - mercatorY(latitude)) * scale)
+        return Offset((pixels / 2 + wrapLongitude(lon - longitude) * scale).toFloat(),
+            (height / 2 - (mercatorY(lat) - mercatorY(latitude)) * scale).toFloat())
     }
 
     fun bounds(aspect: Float): MapBounds {
-        val latitudeSpan = width * aspect / 2f
-        val half = width / 2f
+        val latitudeSpan = width * aspect / 2
+        val half = width / 2
         val y = mercatorY(latitude)
-        return MapBounds(if (y - latitudeSpan <= -180f) -90f else latitudeAt(y - latitudeSpan),
-            if (width == 360f) -180f else wrapLongitude(longitude - half),
-            if (y + latitudeSpan >= 180f) 90f else latitudeAt(y + latitudeSpan),
-            if (width == 360f) 180f else wrapLongitude(longitude + half))
+        return MapBounds(if (y - latitudeSpan <= -180) -90.0 else latitudeAt(y - latitudeSpan),
+            if (width == 360.0) -180.0 else wrapLongitude(longitude - half),
+            if (y + latitudeSpan >= 180) 90.0 else latitudeAt(y + latitudeSpan),
+            if (width == 360.0) 180.0 else wrapLongitude(longitude + half))
     }
 
     companion object {
@@ -131,9 +139,9 @@ private data class MapCamera(
             val south = mercatorY(bounds.south)
             val north = mercatorY(bounds.north)
             return MapCamera(
-                latitudeAt((north + south) / 2f),
+                latitudeAt((north + south) / 2),
                 wrapLongitude(bounds.west + span / 2),
-                (maxOf(span, (north - south) / aspect) * 1.6f).coerceIn(.035f, 360f),
+                (maxOf(span, (north - south) / aspect) * 1.6).coerceIn(.035, 360.0),
             )
         }
     }
@@ -263,8 +271,8 @@ fun PhotoMapScreen(model: AppModel, close: () -> Unit, navigate: (Destination) -
             positionBusy = false
             if (location == null) positionError = true
             else {
-                val width = if (location.accuracy > 800) .36f else .045f
-                scope = MapScope(MapCamera(location.latitude.toFloat(), location.longitude.toFloat(), width))
+                val width = if (location.accuracy > 800) .36 else .045
+                scope = MapScope(MapCamera(location.latitude, location.longitude, width))
                 selection = null
                 unlocated = false
                 mediaPanel = false
@@ -530,8 +538,8 @@ private fun MapSurface(
             fun JSONArray.toPath() = Path().apply {
                 for (index in 0 until length()) {
                     val ring = getJSONArray(index)
-                    moveTo(ring.getInt(0) / 100f, -mercatorY(ring.getInt(1) / 100f))
-                    for (i in 2 until ring.length() step 2) lineTo(ring.getInt(i) / 100f, -mercatorY(ring.getInt(i + 1) / 100f))
+                    moveTo(ring.getInt(0) / 100f, -mercatorY(ring.getInt(1) / 100.0).toFloat())
+                    for (i in 2 until ring.length() step 2) lineTo(ring.getInt(i) / 100f, -mercatorY(ring.getInt(i + 1) / 100.0).toFloat())
                     close()
                 }
             }
@@ -546,17 +554,17 @@ private fun MapSurface(
     val gestures = if (interactive) Modifier.pointerInput(Unit) {
             detectTransformGestures { pivot, pan, zoom, _ ->
                 val current = latestCamera
-                val width = (current.width / zoom).coerceIn(.022f, 360f)
+                val width = (current.width / zoom).coerceIn(.022, 360.0)
                 val delta = (current.width - width) / size.width
                 val degrees = width / size.width
                 latestMove(MapCamera(
-                    latitudeAt((mercatorY(current.latitude) - (pivot.y - size.height / 2f) * delta + pan.y * degrees).coerceIn(-180f, 180f)),
+                    latitudeAt((mercatorY(current.latitude) - (pivot.y - size.height / 2f) * delta + pan.y * degrees).coerceIn(-180.0, 180.0)),
                     wrapLongitude(current.longitude + (pivot.x - size.width / 2f) * delta - pan.x * degrees), width,
                 ))
             }
         }.pointerInput(Unit) {
             detectTapGestures(onDoubleTap = {
-                latestMove(latestCamera.copy(width = (latestCamera.width * .5f).coerceAtLeast(.022f)))
+                latestMove(latestCamera.copy(width = (latestCamera.width * .5).coerceAtLeast(.022)))
             })
         } else Modifier
     BoxWithConstraints(modifier.clip(RoundedCornerShape(0.dp)).background(water)
@@ -567,10 +575,10 @@ private fun MapSurface(
         val showStreet = zoom >= 0.0
         var streetReady by remember(showStreet) { mutableStateOf(false) }
         Canvas(Modifier.matchParentSize()) {
-            val scale = size.width / camera.width
+            val scale = (size.width / camera.width).toFloat()
             drawContext.canvas.apply {
                 save(); translate(size.width / 2, size.height / 2); scale(scale, scale)
-                translate(-camera.longitude, mercatorY(camera.latitude))
+                translate(-camera.longitude.toFloat(), mercatorY(camera.latitude).toFloat())
             }
             for (wrap in -1..1) {
                 drawContext.canvas.save()

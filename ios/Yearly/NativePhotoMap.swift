@@ -41,28 +41,23 @@ struct NativeCaptureMap: View {
     }
 }
 
-struct NativeCaptureMapPreview: View {
-    let location: NativeCaptureLocation
-    @State private var projection: NativeMapProjection?
-
-    var body: some View {
-        CapturePinMap(location: location, projection: projection)
-            .task { projection = await NativeMapProjectionResolver.shared.resolve() }
+private extension EnvironmentValues {
+    var photoMapProjection: NativeMapProjection {
+        .mapKit(region: locale.region?.identifier, timeZoneID: timeZone.identifier)
     }
 }
 
-private struct CapturePinMap: UIViewRepresentable {
+struct NativeCaptureMapPreview: UIViewRepresentable {
     let location: NativeCaptureLocation
-    let projection: NativeMapProjection?
+    @Environment(\.photoMapProjection) private var projection
 
     func makeUIView(context: Context) -> MKMapView {
         MKMapView()
     }
 
     func updateUIView(_ map: MKMapView, context: Context) {
-        guard let projection else { return }
         let point = projection.mapCoordinate(for: location.coordinate)
-        if let pin = map.annotations.first as? MKPointAnnotation {
+        if let pin = map.annotations.first(where: { $0 is MKPointAnnotation }) as? MKPointAnnotation {
             guard pin.coordinate.latitude != point.latitude || pin.coordinate.longitude != point.longitude else { return }
             pin.coordinate = point
         } else {
@@ -324,7 +319,7 @@ struct NativePhotoMap: View {
     @State private var viewport: NativeMapViewport?
     @State private var selectedGroup: NativeMapSelection?
     @State private var camera: NativeMapCamera?
-    @State private var projection: NativeMapProjection?
+    @Environment(\.photoMapProjection) private var projection
     @State private var locationRequest: NativeMapLocationRequest? = .init(framing: .city)
     @State private var locationFailure: NativeMapLocationFailure?
     @State private var trail: [NativeMapViewport?] = []
@@ -428,7 +423,6 @@ struct NativePhotoMap: View {
         }
         .sheet(isPresented: $showingFilter) { NativeTimelineFilters(store: filters) }
         .alert(item: $locationFailure, content: locationAlert)
-        .task { projection = await NativeMapProjectionResolver.shared.resolve() }
         .task { await filters.loadProfiles(); await filters.loadUploaders() }
         .task(id: activeSummaryRequest) {
             guard let request = activeSummaryRequest else { return }
@@ -513,7 +507,7 @@ struct NativePhotoMap: View {
             }.padding(12)
         }
         .overlay(alignment: .topLeading) {
-            if projection == nil || results.mapLoading || pendingPreview != nil {
+            if results.mapLoading || pendingPreview != nil {
                 ProgressView().padding(12).background(.regularMaterial, in: Circle())
                     .accessibilityLabel(pendingPreview == nil ? "正在读取地图地点" : "正在打开影像").padding(12)
             }
@@ -1073,14 +1067,14 @@ private struct NativeMapCanvas: UIViewRepresentable {
     let groups: [NativeMapGroup]
     let selectedID: String?
     let camera: NativeMapCamera?
-    let projection: NativeMapProjection?
+    let projection: NativeMapProjection
     let locationRequest: NativeMapLocationRequest?
     let onLocationResult: (NativeMapLocationRequest, NativeMapLocationResult) -> Void
     let onSelect: (NativeMapGroup) -> Void
     let onExplore: () -> Void
     let onMove: (NativeMapBounds, NativeMapLevel?) -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(session: session) }
+    func makeCoordinator() -> Coordinator { Coordinator(session: session, projection: projection) }
 
     func makeUIView(context: Context) -> MKMapView {
         let view = MKMapView()
@@ -1103,7 +1097,6 @@ private struct NativeMapCanvas: UIViewRepresentable {
         coordinator.onMove = onMove
         coordinator.onLocationResult = onLocationResult
         coordinator.updateLocationRequest(locationRequest)
-        guard let projection else { return }
         let projectionChanged = coordinator.projection != projection
         coordinator.projection = projection
         coordinator.updateSelection(selectedID, in: view)
@@ -1121,7 +1114,7 @@ private struct NativeMapCanvas: UIViewRepresentable {
         var onExplore: (() -> Void)?
         var onMove: ((NativeMapBounds, NativeMapLevel?) -> Void)?
         var onLocationResult: ((NativeMapLocationRequest, NativeMapLocationResult) -> Void)?
-        var projection = NativeMapProjection.wgs84
+        var projection: NativeMapProjection
         var cameraID: UUID?
         private var changingCamera = false
         private var ready = false
@@ -1137,7 +1130,10 @@ private struct NativeMapCanvas: UIViewRepresentable {
         private var pendingLocation: NativeMapLocationRequest?
         private var locationTimeout: Task<Void, Never>?
 
-        init(session: NativeSession) { self.session = session }
+        init(session: NativeSession, projection: NativeMapProjection) {
+            self.session = session
+            self.projection = projection
+        }
 
         func attach(to mapView: MKMapView) {
             self.mapView = mapView

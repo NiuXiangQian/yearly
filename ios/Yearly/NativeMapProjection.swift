@@ -4,6 +4,19 @@ enum NativeMapProjection: Equatable {
     case wgs84
     case gcj02
 
+    // MapKit search results can use a different coordinate system from the rendered tiles.
+    // A mainland time zone also covers devices using a foreign locale. Other UTC+8
+    // zones (Hong Kong, Taipei, Singapore, etc.) are not evidence of a mainland map.
+    static func mapKit(region: String?, timeZoneID: String) -> Self {
+        switch timeZoneID {
+        case "Asia/Shanghai", "Asia/Urumqi", "Asia/Chongqing", "Asia/Chungking",
+             "Asia/Harbin", "Asia/Kashgar", "PRC":
+            return .gcj02
+        default:
+            return region == "CN" ? .gcj02 : .wgs84
+        }
+    }
+
     func mapCoordinate(for gps: CLLocationCoordinate2D) -> CLLocationCoordinate2D {
         guard self == .gcj02, MainlandMapBoundary.contains(gps) else { return gps }
         return Self.shift(gps)
@@ -41,28 +54,6 @@ enum NativeMapProjection: Equatable {
             longitude: gps.longitude + longitudeOffset * sqrt(curvature) / (radius * cos(latitude) * radiansPerDegree)
         )
     }
-
-    // The two public basemap positions of Beijing's Fangzhuang station are about 557 m apart.
-    static let calibrationGPS = CLLocationCoordinate2D(latitude: 39.8646354, longitude: 116.4339348)
-    static let calibrationAmap = CLLocationCoordinate2D(latitude: 39.865864, longitude: 116.440244)
-
-    static func calibrated(from points: [CLLocationCoordinate2D]) -> Self? {
-        func matches(_ coordinate: CLLocationCoordinate2D) -> Bool {
-            let reference = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
-            return points.contains {
-                reference.distance(from: CLLocation(latitude: $0.latitude, longitude: $0.longitude)) < 100
-            }
-        }
-        switch (matches(calibrationGPS), matches(calibrationAmap)) {
-        case (true, false): return .wgs84
-        case (false, true): return .gcj02
-        default: return nil
-        }
-    }
-
-    static func fallback(region: String?) -> Self {
-        region == "CN" ? .gcj02 : .wgs84
-    }
 }
 
 private enum MainlandMapBoundary {
@@ -95,63 +86,6 @@ private enum MainlandMapBoundary {
     static func couldContain(_ coordinate: CLLocationCoordinate2D) -> Bool {
         let point = CGPoint(x: coordinate.longitude, y: coordinate.latitude)
         return polygons.contains { $0.bounds.insetBy(dx: -0.02, dy: -0.02).contains(point) }
-    }
-}
-
-@MainActor
-final class NativeMapProjectionResolver {
-    static let shared = NativeMapProjectionResolver()
-    private var lastResult: (projection: NativeMapProjection, date: Date)?
-    private var pending: Task<NativeMapProjection?, Never>?
-
-    private init() {}
-
-    func resolve() async -> NativeMapProjection {
-        if let lastResult, Date().timeIntervalSince(lastResult.date) < 600 { return lastResult.projection }
-        // Search and tile loading can fail independently. Keep the last verified mode,
-        // or use the system region for a cold start until a lookup succeeds.
-        let fallback = lastResult?.projection ?? NativeMapProjection.fallback(region: Locale.current.region?.identifier)
-        if let pending { return await pending.value ?? fallback }
-
-        let lookup = Task { () -> NativeMapProjection? in
-            if let projection = await Self.search("方庄地铁站", timeout: 3) { return projection }
-            return await Self.search("方庄站", timeout: 2)
-        }
-        pending = lookup
-        let detected = await lookup.value
-        pending = nil
-        if let detected { lastResult = (detected, Date()) }
-        return detected ?? fallback
-    }
-
-    private static func search(_ query: String, timeout: TimeInterval) async -> NativeMapProjection? {
-        let request = MKLocalSearch.Request()
-        request.naturalLanguageQuery = query
-        request.region = MKCoordinateRegion(center: NativeMapProjection.calibrationAmap,
-                                           latitudinalMeters: 2_000, longitudinalMeters: 2_000)
-        let search = MKLocalSearch(request: request)
-        return await withCheckedContinuation { continuation in
-            var finished = false
-            func complete(_ result: NativeMapProjection?) {
-                guard !finished else { return }
-                finished = true
-                continuation.resume(returning: result)
-            }
-            search.start { response, _ in
-                let positions = response?.mapItems.compactMap { item -> CLLocationCoordinate2D? in
-                    guard let name = item.name, name == "方庄" || name == "方庄站" || name == "方庄地铁站" ||
-                            name == "方庄(地铁站)" || name == "Fangzhuang Station" || name == "Fangzhuang" else { return nil }
-                    if #available(iOS 26, macOS 26, *) { return item.location.coordinate }
-                    return item.placemark.coordinate
-                } ?? []
-                DispatchQueue.main.async { complete(NativeMapProjection.calibrated(from: positions)) }
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + timeout) {
-                guard !finished else { return }
-                complete(nil)
-                search.cancel()
-            }
-        }
     }
 }
 

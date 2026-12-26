@@ -76,7 +76,9 @@ GPS 经纬度优先从 EXIF 或 QuickTime ISO6709 获取。iOS 可使用同一�
 
 地图读现有媒体记录上的经纬度，手动修改或清除坐标后会重新加载结果。坐标不完整的影像可以从「无坐标」打开，原有地点名称仍会显示。实况照片作为一项。回收站、头像、未完成上传和账号不可见的影像不参与列表、数量或聚合。
 
-打开单张影像后，在「影像操作」或「影像信息」点「查看拍摄位置」，地图标出这张影像的拍摄坐标。使用 GCJ‑02 底图时，iOS 将大陆拍摄坐标和地图取景转到对应底图坐标，再将可见范围换算成 WGS‑84 查询。详情接口的 `capture_location` 是离线计算的地点文字，附近地标只表示与其接近。缺少坐标时影像信息会显示「暂无拍摄坐标」。
+打开单张影像后，在「影像操作」或「影像信息」点「查看拍摄位置」，地图标出这张影像的拍摄坐标。详情接口的 `capture_location` 是离线计算的地点文字，附近地标只表示与其接近。缺少坐标时影像信息会显示「暂无拍摄坐标」。
+
+照片地图、影像信息里的小地图和单张拍摄位置共用同一套坐标处理。iOS 根据系统地区和时区在本地判断底图，任一指向中国大陆时，只对大陆范围内的拍摄坐标和地图取景应用一次 GCJ‑02 转换，查询前将可见范围换回 WGS‑84。系统定位蓝点由 MapKit 直接绘制。Android 的 OpenFreeMap 底图直接使用 WGS‑84，经纬度保留双精度直到计算屏幕位置。两端都保留原始 GPS，已有照片无需重新上传。
 
 iOS 通过 MapKit 加载底图。服务端用随版本部署的 Natural Earth 5.1.2 国家和一级行政区边界进行离线归类。边界经过简化，归属适用于相册浏览。未匹配到行政区的坐标仍显示在地理聚合里。使用 `ne_10m_admin_0_countries.geojson` 和 `ne_10m_admin_1_states_provinces.geojson` 运行 `python3 scripts/build-map-boundaries.py <countries> <regions> backend/app/data/map-boundaries.jsonl.gz --ios-mainland ios/Yearly/MainlandMapBoundary.json` 可同时更新服务端和 iOS 的内置边界。部署照片地图时，先更新服务端，再更新 iOS App。[Natural Earth 数据](https://github.com/nvkelso/natural-earth-vector/tree/v5.1.2/geojson) · [使用条款](https://www.naturalearthdata.com/about/terms-of-use/)
 
