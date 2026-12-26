@@ -18,6 +18,14 @@ struct InboxTestHost: View {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [InboxHTTP.self]
         let site = SiteOrigin("https://inbox.invalid/yearly/")!
+        let preference = "family-alerts|" + site.url.absoluteString + "|1"
+        if InboxHTTP.background {
+            // Exercise first sign-in with no stored choice, even on repeat runs.
+            UserDefaults.standard.removeObject(forKey: preference)
+        } else {
+            // Unrelated UI tests use an opted-out mock account.
+            UserDefaults.standard.register(defaults: [preference: false])
+        }
         _session = StateObject(wrappedValue: NativeSession(site: site, store: InboxCredentials(),
                                                          transport: URLSession(configuration: config)))
     }

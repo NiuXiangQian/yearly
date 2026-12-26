@@ -86,8 +86,9 @@ final class YearlyAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificati
         guard !Task.isCancelled, currentSession === session, let scope = session.cacheScope else { return false }
         let alerts = FamilyAlerts.shared
         alerts.bind(scope)
+        await alerts.syncPermission(allowPrompt: false)
+        guard !Task.isCancelled, currentSession === session, scope == session.cacheScope else { return false }
         guard alerts.enabled else { return true }
-        alerts.schedule()
         return await alerts.refresh(session, background: true)
     }
 

@@ -1,11 +1,15 @@
 package family.yearly.app
 
+import android.Manifest
 import android.content.Intent
+import android.os.Build
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.background
@@ -212,9 +216,22 @@ fun YearlyApp(model: AppModel) {
                             }
                             newUpload = 0
                         }
+                        val app = model.getApplication<YearlyApplication>()
+                        val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+                            if (accountScope == model.api.scope) FamilyAlerts.reconcile(app, accountScope)
+                        }
                         LaunchedEffect(owner, accountScope) {
-                            val context = model.getApplication<YearlyApplication>()
-                            FamilyAlerts.configure(context, accountScope, FamilyAlerts.enabled(context, accountScope))
+                            owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                                if (accountScope != model.api.scope) return@repeatOnLifecycle
+                                FamilyAlerts.startSession(app, accountScope)
+                                if (Build.VERSION.SDK_INT >= 33 && FamilyAlerts.wantsAlerts(app, accountScope) &&
+                                    (owner as? ComponentActivity)?.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS) != true &&
+                                    FamilyAlerts.claimPermissionRequest(app)) {
+                                    notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                            }
+                        }
+                        LaunchedEffect(owner, accountScope) {
                             owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                                 while (true) {
                                     val version = model.inboxVersion

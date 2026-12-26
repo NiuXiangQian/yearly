@@ -27,6 +27,8 @@ final class FamilyAlerts: ObservableObject {
     @Published private(set) var unread = 0
     @Published private(set) var latest = 0
     @Published private(set) var enabled = false
+    @Published private(set) var permissionDenied = false
+    @Published private(set) var requestingPermission = false
     @Published private(set) var toast = false
     private var scope: String?
     private(set) var revision = 0
@@ -45,25 +47,53 @@ final class FamilyAlerts: ObservableObject {
         unread = 0
         latest = 0
         toast = false
-        enabled = account.map { defaults.bool(forKey: "family-alerts|" + $0) } ?? false
-        if enabled { schedule() }
-        else { BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.refreshID) }
+        enabled = false
+        permissionDenied = false
+        if account == nil { cancelDelivery() }
     }
 
-    func setEnabled(_ value: Bool) async -> Bool {
-        guard let account = scope else { return false }
-        if value {
-            guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true,
-                  account == scope else { return false }
-        }
-        enabled = value
+    private func wantsAlerts(_ account: String) -> Bool {
+        defaults.object(forKey: "family-alerts|" + account) as? Bool ?? true
+    }
+
+    func setEnabled(_ value: Bool) async {
+        guard let account = scope else { return }
         defaults.set(value, forKey: "family-alerts|" + account)
-        if value { schedule() }
-        else {
-            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.refreshID)
-            center.removeDeliveredNotifications(withIdentifiers: [Self.identifier])
+        await syncPermission(allowPrompt: value)
+    }
+
+    // A missing preference opts in. The switch reflects the system's actual permission.
+    func syncPermission(allowPrompt: Bool) async {
+        guard let account = scope else { return }
+        guard wantsAlerts(account) else {
+            permissionDenied = false
+            cancelDelivery()
+            return
         }
-        return true
+        var status = await center.notificationSettings().authorizationStatus
+        guard scope == account, wantsAlerts(account) else { return }
+        if allowPrompt, !Task.isCancelled, UIApplication.shared.applicationState == .active,
+           status == .notDetermined || status == .provisional {
+            guard !requestingPermission else { return }
+            requestingPermission = true
+            defer { requestingPermission = false }
+            _ = try? await center.requestAuthorization(options: [.alert, .sound])
+            status = await center.notificationSettings().authorizationStatus
+            guard scope == account, wantsAlerts(account) else { return }
+        }
+        permissionDenied = status == .denied
+        if status == .authorized || status == .provisional || status == .ephemeral {
+            enabled = true
+            schedule()
+        } else {
+            cancelDelivery()
+        }
+    }
+
+    private func cancelDelivery() {
+        enabled = false
+        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.refreshID)
+        center.removeDeliveredNotifications(withIdentifiers: [Self.identifier])
     }
 
     func schedule() {
@@ -145,9 +175,7 @@ struct NativeFamilyInbox: View {
     @State private var selection: NativeTimelineItem?
     @State private var busy = false
     @State private var error = ""
-    @State private var permissionDenied = false
     @State private var confirmRead = false
-    @State private var changingPermission = false
     @State private var webPushAvailable = false
     @Environment(\.dynamicTypeSize) private var textSize
     private struct PushStatus: Decodable { let available: Bool }
@@ -318,16 +346,12 @@ struct NativeFamilyInbox: View {
             Form {
                 Section {
                     Toggle("系统通知", isOn: Binding(get: { alerts.enabled }, set: { value in
-                        changingPermission = true
-                        Task {
-                            permissionDenied = !(await alerts.setEnabled(value))
-                            changingPermission = false
-                        }
-                    })).disabled(changingPermission)
+                        Task { await alerts.setEnabled(value) }
+                    })).disabled(alerts.requestingPermission)
                     if alerts.enabled && UIApplication.shared.backgroundRefreshStatus != .available {
                         Text("后台刷新未开启，打开相册后会检查新上传。").foregroundStyle(.secondary)
                     }
-                    if permissionDenied {
+                    if alerts.permissionDenied {
                         Link("在系统设置中允许通知", destination: URL(string: UIApplication.openSettingsURLString)!)
                     }
                 } footer: {
@@ -474,6 +498,7 @@ struct FamilyAlertHost: ViewModifier {
                 alerts.bind(scope)
                 guard scope != nil, phase == .active else { return }
                 routeNotification()
+                await alerts.syncPermission(allowPrompt: true)
                 while !Task.isCancelled, scope == session.cacheScope {
                     await alerts.refresh(session)
                     do { try await Task.sleep(for: .seconds(30)) } catch { return }

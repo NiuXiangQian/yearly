@@ -1,7 +1,7 @@
 package family.yearly.app
 
-import android.Manifest
-import android.os.Build
+import android.content.Intent
+import android.provider.Settings
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -29,25 +29,31 @@ private fun FamilyAlertToggle(model: AppModel) {
     val context = LocalContext.current
     val scope = model.api.scope
     var enabled by remember(scope) { mutableStateOf(FamilyAlerts.enabled(context, scope)) }
-    var denied by remember { mutableStateOf(false) }
-    fun change(granted: Boolean) {
+    var blocked by remember(scope) { mutableStateOf(!FamilyAlerts.canPost(context)) }
+    fun refresh() {
         if (scope != model.api.scope) return
-        enabled = granted
-        FamilyAlerts.configure(context, scope, enabled)
+        FamilyAlerts.reconcile(context, scope)
+        enabled = FamilyAlerts.enabled(context, scope)
+        blocked = !FamilyAlerts.canPost(context)
     }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        change(granted)
-        denied = !granted
+    val settings = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { refresh() }
+    fun openSettings() {
+        settings.launch(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("系统通知", Modifier.weight(1f))
         Switch(enabled, { value ->
-            if (value && Build.VERSION.SDK_INT >= 33) launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            else change(value)
+            if (scope == model.api.scope) {
+                FamilyAlerts.configure(context, scope, value)
+                enabled = FamilyAlerts.enabled(context, scope)
+                blocked = !FamilyAlerts.canPost(context)
+                if (value && blocked) openSettings()
+            }
         })
     }
-    Text(if (denied) "请在系统设置中允许通知。" else "后台检查由系统调度，提醒可能延迟。",
-        style = MaterialTheme.typography.bodySmall)
+    if (blocked) TextButton(onClick = ::openSettings) { Text("在系统设置中允许通知") }
+    else Text("后台检查由系统调度，提醒可能延迟。", style = MaterialTheme.typography.bodySmall)
 }
 
 @Composable

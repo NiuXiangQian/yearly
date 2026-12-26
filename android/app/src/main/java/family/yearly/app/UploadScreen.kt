@@ -107,7 +107,6 @@ fun UploadScreen(
     var cancelling by remember { mutableStateOf<UploadItem?>(null) }
     var confirmingWarning by remember { mutableStateOf(false) }
     var confirmingPeople by remember { mutableStateOf(false) }
-    val uploadPreferences = model.getApplication<YearlyApplication>().getSharedPreferences("upload-preferences", 0)
     val notificationRequest = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     var clearHistory by remember { mutableStateOf(false) }
     var uploadGroup by rememberSaveable { mutableStateOf<Set<String>>(emptySet()) }
@@ -133,8 +132,7 @@ fun UploadScreen(
             queue.confirm(ids, people, batchName, archive, allowSharing, adminsOnly, includePreparing = uploadWhilePreparing)
             uploadGroup = if (transfers.isEmpty()) ids else uploadGroup + ids
             stageChoice = UploadStage.Transfers
-            if (android.os.Build.VERSION.SDK_INT >= 33 && !uploadPreferences.getBoolean("asked_for_notifications", false)) {
-                uploadPreferences.edit().putBoolean("asked_for_notifications", true).apply()
+            if (android.os.Build.VERSION.SDK_INT >= 33 && FamilyAlerts.claimPermissionRequest(model.getApplication<YearlyApplication>())) {
                 notificationRequest.launch(android.Manifest.permission.POST_NOTIFICATIONS)
             }
             batch = ""

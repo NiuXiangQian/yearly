@@ -8,6 +8,13 @@ import java.time.ZoneOffset
 import java.time.LocalDateTime
 
 class AlbumNavigationTest {
+    @Test fun distinguishUntouchedNotificationDefaultFromManualOptOut() {
+        assertTrue(FamilyAlerts.isUntouchedDefault(storedOff = true, channelExists = false))
+        assertFalse(FamilyAlerts.isUntouchedDefault(storedOff = true, channelExists = true))
+        assertFalse(FamilyAlerts.isUntouchedDefault(storedOff = false, channelExists = false))
+        assertFalse(FamilyAlerts.isUntouchedDefault(storedOff = false, channelExists = true))
+    }
+
     @Test fun alertOnlyForNewUnreadUploads() {
         assertTrue(FamilyAlerts.isNewArrival(unread = 3, latest = 103, previous = 100))
         assertFalse(FamilyAlerts.isNewArrival(unread = 3, latest = 103, previous = 103))

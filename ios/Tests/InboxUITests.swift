@@ -46,9 +46,17 @@ final class InboxUITests: XCTestCase {
     func testBackgroundBannerOpensInbox() {
         launch(background: true)
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let prompt = springboard.alerts.firstMatch
+        if prompt.waitForExistence(timeout: 3) {
+            let text = prompt.label + prompt.staticTexts.allElementsBoundByIndex.map(\.label).joined()
+            XCTAssertTrue(text.contains("通知") || text.lowercased().contains("notifications"))
+            let allow = prompt.buttons.matching(NSPredicate(format: "label == '允许' OR label == 'Allow'")).firstMatch
+            XCTAssertTrue(allow.waitForExistence(timeout: 4))
+            allow.tap()
+        }
         updates.tap()
         tap("updates-settings")
-        setNotifications(true, springboard: springboard)
+        checkNotifications(true)
         tap("完成")
         tap("app-tab-0")
         XCTAssertTrue(app.buttons["timeline-recent"].waitForExistence(timeout: 6))
@@ -65,28 +73,15 @@ final class InboxUITests: XCTestCase {
         tap("media-close")
         XCTAssertTrue(app.buttons["看未读 2"].waitForExistence(timeout: 6))
         tap("updates-settings")
-        setNotifications(false, springboard: springboard)
+        app.switches["系统通知"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        checkNotifications(false)
         tap("完成")
     }
 
-    private func setNotifications(_ enabled: Bool, springboard: XCUIApplication) {
+    private func checkNotifications(_ enabled: Bool) {
         let toggle = app.switches["系统通知"].firstMatch
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
         let target = enabled ? "1" : "0"
-        if toggle.value as? String != target {
-            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
-            let prompt = springboard.alerts.firstMatch
-            if enabled && prompt.waitForExistence(timeout: 3) {
-                let text = prompt.label + prompt.staticTexts.allElementsBoundByIndex.map(\.label).joined()
-                guard text.contains("通知") || text.lowercased().contains("notifications") else {
-                    XCTFail("Unexpected permission prompt")
-                    return
-                }
-                let allow = prompt.buttons.matching(NSPredicate(format: "label == '允许' OR label == 'Allow'")).firstMatch
-                XCTAssertTrue(allow.waitForExistence(timeout: 4))
-                allow.tap()
-            }
-        }
         let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", target), object: toggle)
         wait(for: [changed], timeout: 5)
     }

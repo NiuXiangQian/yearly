@@ -10,7 +10,7 @@ Open **Updates** in the bottom bar on iPhone or Android, or the bell on the web 
 
 ## Alerts
 
-- On iPhone and Android, tap the bell in **Updates** to enable system alerts. The apps check about every 30 seconds in the foreground. Tap the alert above the tab bar to see new uploads. Dismissing the alert leaves the photos unread.
+- On iPhone and Android, alerts for new family uploads are on by default. Allow notifications when prompted after sign-in. Tap the bell in **Updates** to turn them off. The app remembers your choice. The apps check about every 30 seconds in the foreground. Tap the alert above the tab bar to see new uploads. Dismissing the alert leaves the photos unread.
 - Local notifications depend on iOS background refresh and can be delayed. This build does not use APNs remote notifications. Android also relies on system scheduling for background checks.
 - For web push on iOS 16.4 or later, open the family site in Safari, choose **Share → Add to Home Screen**, open the new icon, sign in and enable notifications in the inbox. Grant permission separately on each device. Choose one alert channel to avoid duplicate reminders. Re-enable web push after signing out or when starting a new session.
 - The site needs HTTPS, an accurate `ALLOWED_ORIGIN` and both `manifest.webmanifest` and `family-sw.js` in the app’s base path. Run migrations through `0040_web_push` and install the pinned backend requirements. When `WEB_PUSH_PRIVATE_KEY_PATH` is unset the in-app inbox still works.

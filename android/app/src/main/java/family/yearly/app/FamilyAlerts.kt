@@ -25,7 +25,37 @@ object FamilyAlerts {
     private const val ID = 7393
     private fun preferences(context: Context) = context.getSharedPreferences(CHANNEL, Context.MODE_PRIVATE)
 
-    fun enabled(context: Context, scope: String) = preferences(context).getBoolean("enabled:$scope", false)
+    fun wantsAlerts(context: Context, scope: String) = preferences(context).getBoolean("enabled:$scope", true)
+
+    fun canPost(context: Context): Boolean {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        return manager.areNotificationsEnabled() &&
+            manager.getNotificationChannel(CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
+    }
+
+    fun enabled(context: Context, scope: String) = wantsAlerts(context, scope) && canPost(context)
+
+    // Upload progress and family alerts share the same system permission.
+    fun claimPermissionRequest(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(context,
+                Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return false
+        val prefs = context.getSharedPreferences("upload-preferences", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("asked_for_notifications", false)) return false
+        prefs.edit().putBoolean("asked_for_notifications", true).apply()
+        return true
+    }
+
+    internal fun isUntouchedDefault(storedOff: Boolean, channelExists: Boolean) = storedOff && !channelExists
+
+    fun startSession(context: Context, scope: String) {
+        // Startup used to persist false even without a choice. Turning alerts on even once
+        // created this channel, so preserve every off choice when the channel exists.
+        val manager = context.getSystemService(NotificationManager::class.java)
+        if (isUntouchedDefault(!wantsAlerts(context, scope), manager.getNotificationChannel(CHANNEL) != null)) {
+            preferences(context).edit().putBoolean("enabled:$scope", true).apply()
+        }
+        reconcile(context, scope)
+    }
 
     fun clear(context: Context) {
         context.getSystemService(JobScheduler::class.java).cancel(ID)
@@ -34,7 +64,11 @@ object FamilyAlerts {
 
     fun configure(context: Context, scope: String, value: Boolean) {
         preferences(context).edit().putBoolean("enabled:$scope", value).apply()
-        if (!value) { clear(context); return }
+        reconcile(context, scope)
+    }
+
+    fun reconcile(context: Context, scope: String) {
+        if (!enabled(context, scope)) { clear(context); return }
         context.getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, "家人新上传", NotificationManager.IMPORTANCE_DEFAULT)
         )
