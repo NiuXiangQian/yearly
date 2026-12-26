@@ -324,6 +324,7 @@ final class TimelineRailUITests: XCTestCase {
         start.press(forDuration: 0.15, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.45)
         let before = cell.frame
         XCTAssertLessThan(before.minY, initial - 50)
+        XCTAssertFalse(rail.exists)
         toggle.tap()
         pin.tap()
         XCTAssertEqual(cell.frame.minY, before.minY, accuracy: 1)
@@ -368,15 +369,19 @@ final class TimelineRailUITests: XCTestCase {
         XCTAssertFalse(rail.exists)
     }
 
-    func testFastScrollShowsTemporaryHandle() {
-        launch()
+    private func scrollQuickly() {
         let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.83, dy: 0.74))
         let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.83, dy: 0.48))
         start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0.1)
-        let handle = app.descendants(matching: .any)["timeline-rail-handle"]
-        XCTAssertTrue(handle.exists)
-        handle.tap()
-        XCTAssertTrue(pin.waitForExistence(timeout: 3))
+        XCTAssertTrue(rail.exists)
+        XCTAssertGreaterThan(rail.frame.height, 200)
+        XCTAssertLessThan(rail.frame.maxX, app.frame.width / 3)
+    }
+
+    func testFastScrollImmediatelyOffersFullRailAndPin() {
+        launch()
+        scrollQuickly()
+        XCTAssertTrue(pin.isHittable)
         pin.tap()
         XCTAssertTrue(rail.exists)
         pin.tap()
@@ -438,16 +443,21 @@ final class TimelineRailUITests: XCTestCase {
         XCTAssertEqual(rail.value as? String, "2026-12-24")
     }
 
-    func testDragTheHandleWithoutOpeningItFirst() {
+    func testFirstTapAfterFastScrollJumpsToYear() {
         launch()
-        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.83, dy: 0.74))
-        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.83, dy: 0.48))
-        start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0.1)
-        let handle = app.descendants(matching: .any)["timeline-rail-handle"]
-        XCTAssertTrue(handle.exists)
-        let from = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        let to = from.withOffset(CGVector(dx: 0, dy: 80))
-        from.press(forDuration: 0.15, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.35)
+        scrollQuickly()
+        rail.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5)).tap()
+        XCTAssertTrue(app.buttons["album-item-media-73"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["timeline-rail-undo"].exists)
+        XCTAssertTrue(rail.waitForNonExistence(timeout: 5))
+    }
+
+    func testTouchKeepsAutoShownScaleOpenUntilDragEnds() {
+        launch()
+        scrollQuickly()
+        let from = rail.coordinate(withNormalizedOffset: CGVector(dx: 0.22, dy: 0.25))
+        let to = rail.coordinate(withNormalizedOffset: CGVector(dx: 0.22, dy: 0.75))
+        from.press(forDuration: 2.8, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.35)
         XCTAssertTrue(app.buttons["timeline-rail-undo"].waitForExistence(timeout: 4))
         XCTAssertTrue(rail.exists)
         XCTAssertTrue((rail.value as? String)?.hasPrefix("2023-") == true)

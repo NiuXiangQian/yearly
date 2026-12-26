@@ -1,6 +1,7 @@
 package family.yearly.app
 
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.gestures.stopScroll
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -179,6 +180,9 @@ private fun TimelineContent(
     val monthCounts = remember(groups) { groups.keys.groupingBy { it.take(7) }.eachCount() }
     var railDay by remember(rail) { mutableStateOf<String?>(null) }
     val railHeld = rail.held
+    LaunchedEffect(listState, railHeld) {
+        if (railHeld && listState.isScrollInProgress) listState.stopScroll()
+    }
     val canScrub = !selecting && filter.anchorMedia == null && railDays.size > 1
     val railScroll = remember(rail, density) { rail.observeScroll(density.density) }
     LaunchedEffect(selecting, canScrub) {
@@ -471,13 +475,13 @@ private fun TimelineContent(
                         showAges = !showAges; preference.edit().putBoolean("ages", showAges).apply(); menu = false
                     })
                     if (canScrub) {
-                        DropdownMenuItem({ Text(if (rail.expanded) "收起日期轴" else "显示日期轴") }, {
+                        DropdownMenuItem({ Text(if (rail.visible) "收起日期轴" else "显示日期轴") }, {
                             rail.toggle(); menu = false
                         })
                         DropdownMenuItem({ Text(if (railRight) "日期轴移到左侧" else "日期轴移到右侧") }, {
                             railRight = !railRight
                             preference.edit().putBoolean("railRight", railRight).apply()
-                            if (!rail.expanded) rail.toggle()
+                            if (!rail.visible) rail.toggle()
                             menu = false
                         })
                         DropdownMenuItem({ Text(if (filter.ascending) "回到最早" else "回到最新") }, {
@@ -566,7 +570,7 @@ private fun TimelineContent(
             Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
                     AlbumShortcut(if (filter.byUpload) "上传顺序" else "时间线", active = true,
-                        railOpen = if (canScrub && !filter.byUpload) rail.expanded else null) {
+                        railOpen = if (canScrub && !filter.byUpload) rail.visible else null) {
                         if (filter.byUpload) model.applyFilter(filter.copy(byUpload = false, anchor = "", anchorMedia = null))
                         else if (canScrub) rail.toggle()
                         else returnToStart()
@@ -688,7 +692,7 @@ private fun TimelineContent(
                         val visible = visibleGroups[day]
                         if (visible != null) {
                             item("day-$day") {
-                                Row(Modifier.fillMaxWidth().padding(start = if (rail.expanded && !railRight) 84.dp else 13.dp,
+                                Row(Modifier.fillMaxWidth().padding(start = if (rail.visible && !railRight) 84.dp else 13.dp,
                                     top = 5.dp).heightIn(min = 44.dp),
                                     verticalAlignment = Alignment.CenterVertically) {
                                     AlbumDate(day, memories, model.splitDayAges[day], Modifier.weight(1f), includeYear = filter.year == null)

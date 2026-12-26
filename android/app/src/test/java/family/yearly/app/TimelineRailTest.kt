@@ -35,7 +35,7 @@ class TimelineRailTest {
         val rail = TimelineRailState(this, timeout = { Long.MAX_VALUE }) { testScheduler.currentTime }
         rail.toggle()
         advanceTimeBy(60_000)
-        assertTrue(rail.expanded)
+        assertTrue(rail.visible)
         rail.toggle()
         assertFalse(rail.visible)
     }
@@ -62,7 +62,7 @@ class TimelineRailTest {
         rail.toggle()
         assertTrue(rail.showingDate)
         advanceTimeBy(1601)
-        assertTrue(rail.expanded)
+        assertTrue(rail.visible)
         assertFalse(rail.showingDate)
         rail.hold()
         advanceTimeBy(5000)
@@ -82,7 +82,7 @@ class TimelineRailTest {
         assertFalse(rail.pinned)
     }
 
-    @Test fun fastScrollingOffersAHandleWithoutConsumingPhotoScroll() = runTest {
+    @Test fun fastScrollingOpensTheRailDirectlyWithoutConsumingPhotoScroll() = runTest {
         val rail = TimelineRailState(this) { testScheduler.currentTime }
         val observer = rail.observeScroll(2f)
         fun step(y: Float) = observer.onPostScroll(Offset(0f, y), Offset.Zero, NestedScrollSource.Drag)
@@ -93,14 +93,33 @@ class TimelineRailTest {
         assertFalse(rail.visible)
         step(80f)
         assertTrue(rail.visible)
-        assertFalse(rail.expanded)
-        advanceTimeBy(1851)
-        assertFalse(rail.visible)
-        step(260f)
+        assertFalse(rail.showingDate)
+        advanceTimeBy(2400)
+        assertTrue(rail.visible)
         rail.hold()
+        advanceTimeBy(3000)
+        assertTrue(rail.visible)
         rail.release()
-        assertTrue(rail.expanded)
         advanceTimeBy(2501)
         assertFalse(rail.visible)
+    }
+
+    @Test fun inertiaExtendsAnOpenRailButDoesNotReopenItAfterClosing() = runTest {
+        val rail = TimelineRailState(this) { testScheduler.currentTime }
+        val observer = rail.observeScroll(1f)
+        fun move(source: NestedScrollSource) = observer.onPostScroll(Offset(0f, -120f), Offset.Zero, source)
+        move(NestedScrollSource.Drag)
+        assertTrue(rail.visible)
+        advanceTimeBy(2300)
+        move(NestedScrollSource.Fling)
+        advanceTimeBy(500)
+        assertTrue(rail.visible)
+        rail.toggle()
+        assertFalse(rail.visible)
+        assertEquals(Offset.Zero, move(NestedScrollSource.Fling))
+        assertFalse(rail.visible)
+        move(NestedScrollSource.Drag)
+        assertTrue(rail.visible)
+        rail.hide()
     }
 }

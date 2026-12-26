@@ -3,8 +3,8 @@ package family.yearly.app
 import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -42,11 +42,10 @@ internal class TimelineRailState(
     val timeout: (Long) -> Long = { it },
     private val clock: () -> Long = SystemClock::uptimeMillis,
 ) {
-    private enum class Mode { Hidden, Handle, Open, Pinned }
+    private enum class Mode { Hidden, Open, Pinned }
 
     private var mode by mutableStateOf(Mode.Hidden)
     val visible get() = mode != Mode.Hidden
-    val expanded get() = mode == Mode.Open || mode == Mode.Pinned
     val pinned get() = mode == Mode.Pinned
     var held by mutableStateOf(false)
         private set
@@ -70,7 +69,7 @@ internal class TimelineRailState(
     }
 
     fun toggle() {
-        if (expanded) return hide()
+        if (visible) return hide()
         mode = Mode.Open
         showingDate = true
         schedule()
@@ -91,7 +90,6 @@ internal class TimelineRailState(
 
     fun release() {
         held = false
-        if (mode == Mode.Handle) mode = Mode.Open
         showingDate = false
         schedule()
     }
@@ -103,23 +101,27 @@ internal class TimelineRailState(
         override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
             if (held || pinned || consumed.y == 0f) return Offset.Zero
             val now = clock()
-            if (now - start > 175) {
-                start = now
-                distance = 0f
+            if (!visible) {
+                // Inertia must not reopen a rail the user has just dismissed.
+                if (source != NestedScrollSource.Drag) return Offset.Zero
+                if (now - start > 175) {
+                    start = now
+                    distance = 0f
+                }
+                distance += abs(consumed.y)
+                if (distance <= 86f * density) return Offset.Zero
+                mode = Mode.Open
             }
-            distance += abs(consumed.y)
-            if (!visible && distance > 86f * density) mode = Mode.Handle
-            if (visible) {
-                showingDate = false
-                schedule()
-            }
+            distance = 0f
+            showingDate = false
+            schedule()
             return Offset.Zero
         }
     }
 
     private fun schedule() {
         if (!visible || held || pinned) return
-        val duration = timeout(if (expanded) 2500L else 1850L)
+        val duration = timeout(2500L)
         if (duration == Long.MAX_VALUE) {
             timer?.cancel()
             timer = null
@@ -158,7 +160,6 @@ internal fun TimelineRail(
     val currentSelect by rememberUpdatedState(select)
     val primary = MaterialTheme.colorScheme.primary
     val secondary = MaterialTheme.colorScheme.onSurfaceVariant
-    val expanded = state.expanded || dragRatio != null
     val ratio = dragRatio ?: scale.ratio(current).toFloat()
     val day = scale.nearest(ratio.toDouble())
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -172,111 +173,99 @@ internal fun TimelineRail(
         val inset = if (right) Modifier.padding(end = 9.dp) else Modifier.padding(start = 20.dp)
         Box(Modifier.align(edge).then(inset).size(56.dp, height), contentAlignment = Alignment.Center) {
             Surface(
-                Modifier.size(if (expanded) 56.dp else 22.dp, if (expanded) height else 48.dp),
+                Modifier.size(56.dp, height),
                 shape = CircleShape, shadowElevation = 7.dp,
             ) {}
-            if (expanded) {
-                IconButton({ state.hide() }, Modifier.align(Alignment.TopCenter)) {
-                    Icon(Icons.Outlined.Close, "收起日期轴", Modifier.size(19.dp), tint = secondary)
-                }
-                IconButton(state::pin, Modifier.align(Alignment.BottomCenter)) {
-                    Icon(if (state.pinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
-                        if (state.pinned) "取消固定日期轴" else "保持日期轴展开", Modifier.size(18.dp),
-                        tint = if (state.pinned) primary else secondary)
-                }
+            IconButton({ state.hide() }, Modifier.align(Alignment.TopCenter)) {
+                Icon(Icons.Outlined.Close, "收起日期轴", Modifier.size(19.dp), tint = secondary)
+            }
+            IconButton(state::pin, Modifier.align(Alignment.BottomCenter)) {
+                Icon(if (state.pinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                    if (state.pinned) "取消固定日期轴" else "保持日期轴展开", Modifier.size(18.dp),
+                    tint = if (state.pinned) primary else secondary)
             }
             Box(
-                Modifier.size(56.dp, if (expanded) height - 96.dp else 56.dp)
+                Modifier.size(56.dp, height - 96.dp)
                     .clearAndSetSemantics {
-                        contentDescription = if (expanded) "拖动时间轴定位日期" else "展开悬浮日期轴"
+                        contentDescription = "拖动时间轴定位日期"
                         stateDescription = day
-                        if (!expanded) onClick { state.toggle(); true }
-                        else {
-                            progressBarRangeInfo = ProgressBarRangeInfo(days.indexOf(day).toFloat(),
-                                0f..days.lastIndex.toFloat(), days.size - 2)
-                            setProgress {
-                                state.release()
-                                currentSelect(days[it.roundToInt().coerceIn(days.indices)])
-                                true
-                            }
+                        progressBarRangeInfo = ProgressBarRangeInfo(days.indexOf(day).toFloat(),
+                            0f..days.lastIndex.toFloat(), days.size - 2)
+                        setProgress {
+                            state.release()
+                            currentSelect(days[it.roundToInt().coerceIn(days.indices)])
+                            true
                         }
                     }
-                    .pointerInput(scale, track, right) {
-                        detectTapGestures { point ->
-                            if (!state.expanded) {
-                                state.toggle()
-                            } else {
-                                val offset = point.y - 11.dp.toPx()
-                                val text = if (right) point.x < 34.dp.toPx() else point.x > 22.dp.toPx()
-                                val label = labels.minByOrNull { abs(track.toPx() * it.position - offset) }
-                                    ?.takeIf { text && abs(track.toPx() * it.position - offset) <= 22.dp.toPx() }
-                                state.release()
-                                currentSelect(label?.day ?: scale.nearest((offset / track.toPx()).toDouble()))
-                            }
-                        }
-                    }
-                    .pointerInput(scale, track, state) {
-                        var origin = 0f
-                        val halfHandle = 28.dp.toPx()
+                    .pointerInput(state, scale, track, right) {
                         val padding = 11.dp.toPx()
                         val length = track.toPx()
-                        fun pick(value: Float) { dragRatio = ((value + origin - padding) / length).coerceIn(0f, 1f) }
-                        try {
-                            detectDragGestures(
-                                onDragStart = { point ->
-                                    origin = if (state.expanded) 0f else length / 2 + padding - halfHandle
-                                    state.hold()
-                                    pick(point.y)
-                                },
-                                onDragEnd = {
-                                    val target = dragRatio
-                                    dragRatio = null
-                                    state.release()
-                                    if (target != null) currentSelect(scale.nearest(target.toDouble()))
-                                },
-                                onDragCancel = { dragRatio = null; state.release() },
-                            ) { change, _ ->
-                                change.consume()
-                                // The handle expands around its centre during the drag.
-                                if (size.height > 56.dp.roundToPx()) origin = 0f
-                                pick(change.position.y)
+                        val labelRadius = 22.dp.toPx()
+                        val slop = 4.dp.toPx()
+                        awaitEachGesture {
+                            val down = awaitFirstDown()
+                            down.consume()
+                            val labelSide = if (right) down.position.x < 34.dp.toPx() else down.position.x > 22.dp.toPx()
+                            fun position(point: Offset): Float {
+                                val y = point.y - padding
+                                if (labelSide && abs(point.y - down.position.y) < slop) {
+                                    val label = labels.minByOrNull { abs(length * it.position - y) }
+                                    if (label != null && abs(length * label.position - y) <= labelRadius) {
+                                        return scale.ratio(label.day).toFloat()
+                                    }
+                                }
+                                return (y / length).coerceIn(0f, 1f)
                             }
-                        } finally {
-                            if (state.held) state.release()
-                            dragRatio = null
+                            // Keep the full track alive even if the finger rests before moving.
+                            state.hold()
+                            try {
+                                dragRatio = position(down.position)
+                                while (true) {
+                                    val change = awaitPointerEvent().changes.singleOrNull() ?: break
+                                    if (change.id != down.id || change.isConsumed) break
+                                    val target = position(change.position)
+                                    change.consume()
+                                    if (!change.pressed) {
+                                        currentSelect(scale.nearest(target.toDouble()))
+                                        break
+                                    }
+                                    dragRatio = target
+                                }
+                            } finally {
+                                dragRatio = null
+                                state.release()
+                            }
                         }
                     },
             ) {
-                if (expanded) {
-                    val x = if (right) 44.dp else 12.dp
-                    Canvas(Modifier.fillMaxSize()) {
-                        val px = x.toPx()
-                        val start = 11.dp.toPx()
-                        val end = start + track.toPx()
-                        drawLine(secondary.copy(alpha = .25f), Offset(px, start), Offset(px, end), 1.5.dp.toPx())
-                        for (tick in ticks) {
-                            val row = start + track.toPx() * scale.ratio(tick).toFloat()
-                            drawLine(secondary.copy(alpha = .6f), Offset(px, row),
-                                Offset(px + (if (right) -5.dp else 5.dp).toPx(), row), 1.dp.toPx())
-                        }
+                val x = if (right) 44.dp else 12.dp
+                Canvas(Modifier.fillMaxSize()) {
+                    val px = x.toPx()
+                    val start = 11.dp.toPx()
+                    val end = start + track.toPx()
+                    drawLine(secondary.copy(alpha = .25f), Offset(px, start), Offset(px, end), 1.5.dp.toPx())
+                    for (tick in ticks) {
+                        val row = start + track.toPx() * scale.ratio(tick).toFloat()
+                        drawLine(secondary.copy(alpha = .6f), Offset(px, row),
+                            Offset(px + (if (right) -5.dp else 5.dp).toPx(), row), 1.dp.toPx())
                     }
-                    labels.forEach { marker ->
-                        val active = day.startsWith(marker.prefix)
-                        Box(Modifier.offset(x = if (right) 1.dp else 17.dp, y = track * marker.position)
-                            .size(38.dp, 22.dp), contentAlignment = Alignment.Center) {
-                            Text(marker.title, color = if (active) primary else secondary, maxLines = 1,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                fontSize = 12.sp, lineHeight = 15.sp)
-                        }
+                }
+                labels.forEach { marker ->
+                    val active = day.startsWith(marker.prefix)
+                    Box(Modifier.offset(x = if (right) 1.dp else 17.dp, y = track * marker.position)
+                        .size(38.dp, 22.dp), contentAlignment = Alignment.Center) {
+                        Text(marker.title, color = if (active) primary else secondary, maxLines = 1,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            fontSize = 12.sp, lineHeight = 15.sp)
                     }
-                    Box(Modifier.offset(x - 8.dp, y - 13.dp).size(16.dp, 26.dp).background(primary, CircleShape),
-                        contentAlignment = Alignment.Center) {
-                        Icon(Icons.Outlined.DragHandle, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onPrimary)
-                    }
-                } else Icon(Icons.Outlined.DragHandle, null, Modifier.align(Alignment.Center).size(18.dp), tint = primary)
+                }
+                Box(Modifier.offset(x - 8.dp, y - 13.dp).size(16.dp, 26.dp).background(primary, CircleShape),
+                    contentAlignment = Alignment.Center) {
+                    Icon(Icons.Outlined.DragHandle, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onPrimary)
+                }
             }
         }
-        if (expanded && (state.showingDate || dragRatio != null)) {
+        if (state.showingDate || dragRatio != null) {
             val anchor = if (right) Alignment.TopEnd else Alignment.TopStart
             val x = if (right) -75.dp else 86.dp
             val top = (maxHeight - height) / 2 + 48.dp + y - 29.dp

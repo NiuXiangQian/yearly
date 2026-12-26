@@ -299,9 +299,10 @@ struct NativeTimelineView: View {
                     loadMoreIfNeeded()
                 }, didScroll: { value in
                     if (value.isDragging || value.isDecelerating) && !railHeld && !selecting && !store.isFocused && !refreshing {
-                        let speed = value.panGestureRecognizer.velocity(in: value).y
-                        if dateRail.mode != .hidden || abs(speed) > 780 && railAvailable {
-                            dateRail.scrolled(quickly: abs(speed) > 780)
+                        // A fling can keep the rail visible, but cannot reopen it after a close.
+                        let fastDrag = value.isDragging && abs(value.panGestureRecognizer.velocity(in: value).y) > 780
+                        if dateRail.expanded || (fastDrag && railAvailable) {
+                            dateRail.scrolled(quickly: fastDrag)
                         }
                     }
                     if value.isDragging && scrubDay != nil {
@@ -597,7 +598,7 @@ struct NativeTimelineView: View {
 
     private var railOverlay: some View {
         ZStack(alignment: .bottom) {
-            if dateRail.mode != .hidden && railAvailable {
+            if dateRail.expanded && railAvailable {
                 NativeTimelineRail(state: dateRail, store: store, days: store.railDays, current: currentDay,
                                    right: railOnRight, hold: { held in
                     railHeld = held
@@ -631,7 +632,7 @@ struct NativeTimelineView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-        .animation(reduceRailMotion ? nil : .easeOut(duration: 0.16), value: dateRail.mode == .hidden)
+        .animation(reduceRailMotion ? nil : .easeOut(duration: 0.16), value: dateRail.expanded)
     }
 
     private func jumpFromRail(_ day: String) {
