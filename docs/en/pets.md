@@ -12,6 +12,14 @@ When off, the profile links to **View related memories**. Photos, videos, journa
 
 Birthdays remain optional. Age browsing and birthday navigation require both an enabled growth timeline and a birthday.
 
+## Ages beside album dates
+
+On iOS and Android, a day heading shows each child's name and age at capture once, even when a photo is in a collapsed stack or on the next page. To see individual ages too, turn on “逐张显示年龄” in the album menu.
+
+Photos, Live Photos, and videos count when linked to a child or a person whose relationship is “孩子”. A birthday, a known capture date, and growth tracking are required. When one upload or archive day contains pictures from different ages, the heading shows the range.
+
+With `GET /api/timeline?include_day_ages=true`, the server supplies `split_day_ages` only for dates split across pages. Each date maps to a list of `name` and `age` pairs using the same visibility, filters, and date grouping as the timeline. For complete days, the apps use ages from the media records.
+
 ## Pet categories
 
 Set a pet category and breed separately. Suggested categories include cats, dogs, rabbits, birds, fish, hamsters, and turtles; custom categories are also supported. Existing species values serve as categories without losing breed information.

@@ -144,6 +144,13 @@ private final class SessionHTTP: URLProtocol {
             let params = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
             let more = params.contains { $0.name == "cursor" }
             if more && Self.olderTimelineFails { status = 503; break }
+            if params.contains(URLQueryItem(name: "batch_name", value: "day-ages")) {
+                precondition(params.contains(URLQueryItem(name: "include_day_ages", value: "true")))
+                body = more
+                    ? #"{"items":[{"id":42,"kind":"media","timeline_day":"2026-12-24"}],"total":2,"split_day_ages":{"2026-12-24":[{"name":"小满","age":"3 岁"}]}}"#
+                    : #"{"items":[{"id":41,"kind":"media","timeline_day":"2026-12-24"}],"total":2,"next_cursor":"older","split_day_ages":{"2026-12-24":[{"name":"小满","age":"3 岁"}]}}"#
+                break
+            }
             if params.contains(URLQueryItem(name: "anchor_day", value: "2020-01-03")) {
                 if params.contains(URLQueryItem(name: "before", value: "true")) {
                     body = more
@@ -328,14 +335,33 @@ private final class SessionHTTP: URLProtocol {
           {"id":2,"profile_type":"person","relationship":"孩子","name":"小禾","nickname":"","age":"出生当天"},
           {"id":3,"profile_type":"pet","name":"豆豆","nickname":"","age":"2 岁"},
           {"id":4,"profile_type":"person","name":"妈妈","nickname":"","age":"29 岁"},
-          {"id":5,"profile_type":"child","name":"安安","nickname":"","age":null}
+          {"id":5,"profile_type":"child","name":"安安","nickname":"","age":null},
+          {"id":6,"profile_type":"child","name":"冬冬","nickname":"","age":"1 岁","growth_enabled":false},
+          {"id":7,"profile_type":"child","name":"月月","nickname":"","age":"  "}
         ]}
         """#
         var childMedia = try JSONDecoder().decode(NativeTimelineItem.self, from: Data(mediaWithChildren.utf8))
         for mediaType in ["photo", "live_photo", "video"] {
             childMedia.media_type = mediaType
             precondition(childMedia.childAgeCaption == "满满 · 1 岁 2 个月\n小禾 · 出生当天")
+            precondition(NativeDayAge.summarize([childMedia, childMedia]).map(\.caption) == ["满满 1岁2个月", "小禾 出生当天"])
         }
+        let linkedMedia = childMedia
+        let earlierJSON = mediaWithChildren.replacingOccurrences(of: "2025-05-01", with: "2025-04-29")
+            .replacingOccurrences(of: "出生当天", with: "出生前")
+        let earlier = try JSONDecoder().decode(NativeTimelineItem.self, from: Data(earlierJSON.utf8))
+        let ageRange = NativeDayAge.summarize([linkedMedia, earlier])
+        precondition(ageRange.last?.caption == "小禾 出生前至出生当天")
+        precondition(ageRange == NativeDayAge.summarize([earlier, linkedMedia]))
+        let namesake = mediaWithChildren.replacingOccurrences(of: #""id":1,"profile_type""#, with: #""id":8,"profile_type""#)
+        let otherChild = try JSONDecoder().decode(NativeTimelineItem.self, from: Data(namesake.utf8))
+        precondition(NativeDayAge.summarize([linkedMedia, otherChild]).count == 3)
+        var unlinked = linkedMedia
+        unlinked.time_unknown = true
+        precondition(NativeDayAge.summarize([unlinked]).isEmpty)
+        unlinked.time_unknown = false
+        unlinked.kind = "event"
+        precondition(NativeDayAge.summarize([unlinked]).isEmpty)
         childMedia.children = childMedia.children?.filter { $0.profile_type == "pet" }
         precondition(childMedia.childAgeCaption.isEmpty)
         precondition(datedMedia.childAgeCaption.isEmpty)
@@ -710,6 +736,21 @@ private final class SessionHTTP: URLProtocol {
         ))
         precondition(uploaded.uploadDate != nil && timeline.groupDay(uploaded) != uploaded.day)
         let groupingStore = NativeTimelineStore(session: session)
+        groupingStore.batchName = "day-ages"
+        await groupingStore.load()
+        precondition(groupingStore.items.first?.childAgeCaption.isEmpty == true)
+        precondition(groupingStore.dayAges("2026-12-24").map(\.caption) == ["小满 3岁"])
+        await groupingStore.load(more: true)
+        precondition(groupingStore.items.count == 2 && groupingStore.dayAges("2026-12-24").count == 1)
+        groupingStore.batchName = ""
+        await groupingStore.load()
+        precondition(groupingStore.dayAges("2026-12-24").isEmpty, "a new filter discards the previous day summary")
+        groupingStore.items = Array(repeating: childMedia, count: 40)
+        precondition(groupingStore.dayAges(linkedMedia.day).isEmpty)
+        groupingStore.items.append(linkedMedia)
+        precondition(groupingStore.dayAges(linkedMedia.day).count == 2, "also check the next page beyond the first nine")
+        groupingStore.items[40].timeline_day = "2025-05-01"
+        precondition(groupingStore.dayAges(linkedMedia.day).isEmpty && groupingStore.dayAges("2025-05-01").count == 2)
         groupingStore.items = [uploaded]
         precondition(groupingStore.groupedItems[uploaded.day]?.count == 1)
         groupingStore.items[0].timeline_day = "2019-02-03"

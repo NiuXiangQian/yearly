@@ -683,8 +683,7 @@ struct NativeTimelineView: View {
             || ((store.hasNewer || store.anchorMediaID != nil) && store.items.first.map(store.groupDay) == day)
         return VStack(alignment: .leading, spacing: 3) {
             HStack {
-                NativeAlbumDate(day: day, count: dayItems.count, includeYear: store.year == nil)
-                    .lineLimit(1)
+                NativeAlbumDate(day: day, count: dayItems.count, includeYear: store.year == nil, ages: store.dayAges(day))
                     .padding(.leading, dateRail.expanded && !railOnRight ? 68 : 0)
                 Spacer(minLength: 0)
                 if store.showingUploads && NativeDay.date(day) != nil {
@@ -1127,7 +1126,7 @@ struct NativeTimelineView: View {
                 }
                 Toggle("按月分组", isOn: $showMonths)
                 Toggle("在相册顶部显示往年这周", isOn: $showRecaps)
-                Toggle("显示孩子年龄", isOn: $showAge)
+                Toggle("逐张显示年龄", isOn: $showAge)
                 Toggle("显示标题、浏览次数和上传人", isOn: $showDetails)
                 Toggle("叠放连续快拍", isOn: $foldShots).disabled(selecting || store.isFocused || store.usesUploadOrder)
             }
@@ -1210,7 +1209,10 @@ struct NativeTimelineView: View {
                     }
                     Spacer(minLength: 0)
                 }
-                if selecting { selectButton } else { albumTools }
+                if selecting { selectButton }
+                else if fontSize.isAccessibilitySize {
+                    HStack { albumTools; Spacer(); selectButton.foregroundStyle(NativeTheme.accent) }
+                } else { albumTools }
             }
             .padding(.leading, 19).padding(.trailing, 9).padding(.top, 6)
             if !selecting {
@@ -1254,7 +1256,6 @@ struct NativeTimelineView: View {
             Button("最近加入") { destination = .recent }.accessibilityIdentifier("timeline-recent")
             Button("收藏") { destination = .favorites }.accessibilityIdentifier("timeline-favorites")
             Button("地图") { showingPhotoMap = true }.accessibilityIdentifier("timeline-photo-map")
-            if fontSize.isAccessibilitySize { selectButton.foregroundStyle(NativeTheme.accent) }
         }
         .buttonStyle(NativeAlbumShortcutStyle())
         .font(.body.weight(.medium)).foregroundStyle(NativeTheme.secondaryText)
@@ -2434,18 +2435,46 @@ private struct NativeAlbumDate: View {
     let day: String
     let count: Int
     let includeYear: Bool
+    let ages: [NativeDayAge]
     @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
-        let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout(spacing: 8))
         let date = NativeDay.date(day)
         let locale = Locale(identifier: "zh_CN")
         let style = Date.FormatStyle.dateTime.month().day().locale(locale)
         let title = date.map { $0.formatted(includeYear && !Calendar.current.isDate($0, equalTo: Date(), toGranularity: .year) ? style.year() : style) } ?? day
         let weekday = date.map { $0.formatted(.dateTime.weekday(.abbreviated).locale(locale)) + " · " } ?? ""
-        layout {
-            Text(title).font(.title3.bold()).minimumScaleFactor(0.8)
-            Text(weekday + "\(count) 项").font(.subheadline).foregroundStyle(NativeTheme.secondaryText)
-        }.accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+        let heading = Text(title).font(.title3.bold())
+        let detail = Text(weekday + "\(count) 项").font(.subheadline).foregroundStyle(NativeTheme.secondaryText)
+        let dateLine = HStack(spacing: 8) { heading; detail }
+        let captions = ages.map(\.caption)
+        let ageLine = Text(verbatim: captions.joined(separator: " · "))
+            .font(.subheadline.weight(.medium)).foregroundStyle(NativeTheme.accent)
+        ViewThatFits(in: .horizontal) {
+            if !size.isAccessibilitySize {
+                HStack(spacing: 12) {
+                    dateLine
+                    if !ages.isEmpty { ageLine }
+                }.fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                ViewThatFits(in: .horizontal) {
+                    if !size.isAccessibilitySize { dateLine.fixedSize() }
+                    VStack(alignment: .leading, spacing: 2) { heading; detail }
+                }
+                if !ages.isEmpty {
+                    ViewThatFits(in: .horizontal) {
+                        ageLine.fixedSize()
+                        Text(verbatim: captions.joined(separator: "\n"))
+                            .font(.subheadline.weight(.medium)).foregroundStyle(NativeTheme.accent)
+                    }
+                }
+            }.padding(.vertical, 3)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        // Opening the rail may wrap the age. Keep the first row of photos in place.
+        .frame(minHeight: ages.isEmpty ? 44 : 50, alignment: .leading)
+        .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+        .accessibilityIdentifier("album-day-\(day)")
     }
 }

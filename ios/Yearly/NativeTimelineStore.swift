@@ -177,12 +177,17 @@ struct NativeTimelineItem: Decodable, Identifiable {
         return Duration.milliseconds(duration_ms)
             .formatted(.time(pattern: duration_ms >= 3_600_000 ? .hourMinuteSecond : .minuteSecond))
     }
-    var childAgeCaption: String {
+    fileprivate var childAges: [(Int, NativeDayAge)] {
+        guard (kind ?? "media") == "media", time_unknown != true else { return [] }
         return (children ?? []).compactMap { child in
-            guard child.isChild, let age = child.age else { return nil }
-            let name = child.nickname.isEmpty ? child.name : child.nickname
-            return "\(name) · \(age)"
-        }.joined(separator: "\n")
+            guard child.isChild, child.growth_enabled != false, child.status != "deleted",
+                  let age = child.age?.trimmingCharacters(in: .whitespacesAndNewlines), !age.isEmpty else { return nil }
+            let nickname = child.nickname.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (child.id, NativeDayAge(name: nickname.isEmpty ? child.name : nickname, age: age))
+        }
+    }
+    var childAgeCaption: String {
+        childAges.map { "\($0.1.name) · \($0.1.age)" }.joined(separator: "\n")
     }
     var day: String { String((timeline_day ?? timeline_date ?? taken_at_local ?? start_at ?? "日期未知").prefix(10)) }
     var previewDateTime: String {
@@ -202,12 +207,45 @@ struct NativeTimelineItem: Decodable, Identifiable {
     var primary: NativeMediaFile? { files?.first { $0.file_role == "original" } }
     var motion: NativeMediaFile? { files?.first { $0.file_role == "live_video" } }
 }
+
+/// A date header describes the original exposures, even when the archive or upload day differs.
+struct NativeDayAge: Decodable, Equatable {
+    let name: String
+    let age: String
+
+    var caption: String { name + " " + age.replacingOccurrences(of: " ", with: "") }
+
+    static func summarize(_ items: [NativeTimelineItem]) -> [Self] {
+        typealias Sample = (day: Substring, value: Self)
+        var periods: [Int: (first: Sample, last: Sample)] = [:]
+        for item in items {
+            guard let capture = item.taken_at_local else { continue }
+            for (id, child) in item.childAges {
+                let sample = (capture.prefix(10), child)
+                guard var period = periods[id] else {
+                    periods[id] = (sample, sample)
+                    continue
+                }
+                if sample.0 < period.first.day { period.first = sample }
+                if sample.0 > period.last.day { period.last = sample }
+                periods[id] = period
+            }
+        }
+        return periods.keys.sorted().compactMap { id in
+            guard let period = periods[id] else { return nil }
+            let first = period.first.value, last = period.last.value
+            return first.age == last.age ? first : Self(name: first.name, age: first.age + "至" + last.age)
+        }
+    }
+}
+
 struct NativeTimelinePage: Decodable {
     let items: [NativeTimelineItem]
     let total: Int
     let next_cursor: String?
     let previous_cursor: String?
     let day_sharing: [String: Bool]?
+    let split_day_ages: [String: [NativeDayAge]]?
     let dates: [String]?
 }
 
@@ -392,7 +430,20 @@ enum NativeMediaRestriction: String, CaseIterable {
         return anchorDay
     }
     private var groupedCache: [String: [NativeTimelineItem]]? {
-        didSet { if groupedCache == nil { railScaleCache = nil } }
+        didSet {
+            if groupedCache == nil {
+                railScaleCache = nil
+                dayAgeCache = [:]
+            }
+        }
+    }
+    private var splitDayAges: [String: [NativeDayAge]] = [:]
+    private var dayAgeCache: [String: [NativeDayAge]] = [:]
+    func dayAges(_ day: String) -> [NativeDayAge] {
+        if let ages = splitDayAges[day] ?? dayAgeCache[day] { return ages }
+        let ages = NativeDayAge.summarize(groupedItems[day] ?? [])
+        dayAgeCache[day] = ages
+        return ages
     }
     private var railScaleCache: NativeTimelineScale?
     var groupedItems: [String: [NativeTimelineItem]] {
@@ -501,6 +552,7 @@ enum NativeMediaRestriction: String, CaseIterable {
         loadedDateAnchor = nil
         archiveExpanded = false; hasNewer = false; previousCursor = nil
         daySharing = [:]
+        splitDayAges = [:]
         dates = []
     }
     func locate(_ item: NativeTimelineItem, expandingArchive: Bool = false) {
@@ -702,6 +754,7 @@ enum NativeMediaRestriction: String, CaseIterable {
         var params = timelineFilters + [
             URLQueryItem(name: "page_size", value: "40"),
             URLQueryItem(name: "include_media_visits", value: "true"),
+            URLQueryItem(name: "include_day_ages", value: "true"),
         ]
         if !usesUploadOrder { params.append(URLQueryItem(name: "media_positions", value: "true")) }
         if let dateWindow { params += dateParameters(dateWindow) }
@@ -719,6 +772,9 @@ enum NativeMediaRestriction: String, CaseIterable {
                 guard ticket == generation, requestedQuery == queryKey, !Task.isCancelled, let first = after.first else { return }
                 let pages = Array(before.reversed()) + after
                 var seen = Set<String>()
+                splitDayAges = pages.reduce(into: [:]) { result, page in
+                    result.merge(page.split_day_ages ?? [:]) { _, current in current }
+                }
                 daySharing = pages.reduce(into: [:]) { result, page in
                     result.merge(page.day_sharing ?? [:]) { _, current in current }
                 }
@@ -742,6 +798,7 @@ enum NativeMediaRestriction: String, CaseIterable {
                 guard ticket == generation, requestedQuery == queryKey, !Task.isCancelled, let page = pages.first else { return }
                 let existing = Set(items.map(\.stableID))
                 let added = page.items.filter { !existing.contains($0.stableID) }
+                splitDayAges.merge(page.split_day_ages ?? [:]) { _, current in current }
                 daySharing.merge(page.day_sharing ?? [:]) { _, current in current }
                 if before {
                     if !added.isEmpty {

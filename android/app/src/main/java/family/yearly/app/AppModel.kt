@@ -150,6 +150,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     var dates by mutableStateOf<List<String>>(emptyList())
     var availableYears by mutableStateOf<List<Int>?>(null)
         private set
+    var splitDayAges by mutableStateOf<Map<String, List<DayAge>>>(emptyMap())
+        private set
     var sharing by mutableStateOf<Map<String, Boolean>>(emptyMap())
     var filter by mutableStateOf(TimelineFilter())
         private set
@@ -206,6 +208,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                     availableYears = null
                     yearRequest++
                     sharing = emptyMap()
+                    splitDayAges = emptyMap()
                     nextCursor = null
                     previousCursor = null
                     hasNewer = false
@@ -327,9 +330,10 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             try {
                 val params = requested.parameters()
                 suspend fun fetch(cursor: String?, before: Boolean, includeDates: Boolean): TimelinePage {
-                    if (requested.emptyRange) return TimelinePage(emptyList(), 0, null, null, emptyList(), emptyMap())
+                    if (requested.emptyRange) return TimelinePage(emptyList(), 0, null, null, emptyList(), emptyMap(), emptyMap())
                     val query = buildList {
                         addAll(params)
+                        add("include_day_ages" to "true")
                         api.account.value?.familyProfileId?.let { me ->
                             if (!requested.trash && me in requested.people && (requested.people.size == 1 || requested.matchAll)) {
                                 add("contains_me" to "true")
@@ -350,6 +354,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                     memories = updated
                     total = page.total
                     sharing += page.sharing
+                    splitDayAges += page.splitDayAges
                     if (newer) {
                         previousCursor = page.previous
                         hasNewer = page.previous != null
@@ -366,6 +371,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 var newerCursor: String? = null
                 val loaded = first.items.toMutableList()
                 val rules = first.sharing.toMutableMap()
+                val ages = first.splitDayAges.toMutableMap()
                 val previousOlderCount = if (preserve) olderPages else 0
                 val previousNewerCount = if (preserve) newerPages else 0
                 var restoredOlder = 0
@@ -375,6 +381,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                     older = fetch(cursor, false, false)
                     loaded += older.items
                     rules += older.sharing
+                    ages += older.splitDayAges
                     restoredOlder++
                 }
                 if (first.items.isNotEmpty()) repeat(previousNewerCount) {
@@ -382,6 +389,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                     val recent = fetch(newerCursor, true, false)
                     loaded.addAll(0, recent.items)
                     rules += recent.sharing
+                    ages += recent.splitDayAges
                     newerCursor = recent.previous
                     restoredNewer++
                 }
@@ -392,6 +400,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 total = first.total
                 dates = first.dates
                 sharing = rules
+                splitDayAges = ages
                 nextCursor = older.next
                 previousCursor = newerCursor
                 hasNewer = if (restoredNewer > 0) newerCursor != null else requested.anchored && first.items.isNotEmpty()

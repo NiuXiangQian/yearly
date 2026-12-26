@@ -181,8 +181,56 @@ data class Memory(val raw: JSONObject) {
     val primary = files.firstOrNull { it.role == "original" }
     val motion = files.firstOrNull { it.role == "live_video" }
     val children = raw.objects("children").map(::Profile)
+    internal val childAges: List<Pair<Int, DayAge>>
+        get() {
+            if (kind != "media" || raw.optBoolean("time_unknown")) return emptyList()
+            return children.mapNotNull { child ->
+                val profile = child.raw
+                val isChild = child.type == "child" || (child.type == "person" && profile.text("relationship") == "孩子")
+                val age = profile.text("age").trim()
+                if (!isChild || age.isEmpty() || !profile.optBoolean("growth_enabled", true) ||
+                    profile.text("status") == "deleted") null
+                else child.id to DayAge(child.label.trim(), age)
+            }
+        }
     val childIds = raw.ids("child_ids").ifEmpty { children.map { it.id }.toSet() }
     val folder = raw.optionalInt("folder_id")
+}
+
+data class DayAge(val name: String, val age: String) {
+    val caption get() = name + " " + age.replace(" ", "")
+
+    companion object {
+        /** Group the original exposures, before folding bursts or limiting the day to three rows. */
+        fun summarize(items: List<Memory>): List<DayAge> {
+            data class Sample(val date: String, val value: DayAge)
+            val periods = sortedMapOf<Int, Pair<Sample, Sample>>()
+            for (item in items) {
+                val date = item.raw.text("taken_at_local").take(10)
+                if (date.isBlank()) continue
+                for ((id, child) in item.childAges) {
+                    val sample = Sample(date, child)
+                    val period = periods[id]
+                    when {
+                        period == null -> periods[id] = sample to sample
+                        date < period.first.date -> periods[id] = sample to period.second
+                        date > period.second.date -> periods[id] = period.first to sample
+                    }
+                }
+            }
+            return periods.values.map { (start, end) ->
+                if (start.value.age == end.value.age) start.value
+                else start.value.copy(age = start.value.age + "至" + end.value.age)
+            }
+        }
+    }
+}
+
+internal fun JSONObject.splitDayAges(): Map<String, List<DayAge>> {
+    val days = optJSONObject("split_day_ages") ?: return emptyMap()
+    return days.keys().asSequence().associateWith { day ->
+        days.objects(day).map { DayAge(it.getString("name"), it.getString("age")) }
+    }
 }
 
 data class TimelinePage(
@@ -192,6 +240,7 @@ data class TimelinePage(
     val previous: String?,
     val dates: List<String>,
     val sharing: Map<String, Boolean>,
+    val splitDayAges: Map<String, List<DayAge>>,
 ) {
     companion object {
         fun parse(row: JSONObject): TimelinePage {
@@ -203,6 +252,7 @@ data class TimelinePage(
                 row.text("previous_cursor").ifBlank { null },
                 row.strings("dates"),
                 sharing?.keys()?.asSequence()?.associateWith { sharing.getBoolean(it) }.orEmpty(),
+                row.splitDayAges(),
             )
         }
     }

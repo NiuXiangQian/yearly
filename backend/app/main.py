@@ -80,6 +80,7 @@ from .services import (
     filter_children,
     validate_children,
     timeline_time,
+    split_day_ages,
 )
 from .age import milestones
 from .media_map import router as media_map_router
@@ -1229,6 +1230,7 @@ def timeline(
     before: bool = False,
     order: Literal["asc", "desc"] = "desc",
     media_positions: bool = False,
+    include_day_ages: bool = False,
     favorites_only: bool = False,
     age_months: int | None = Query(None, ge=0, le=1440),
     age_span: Literal["month", "year"] = "year",
@@ -1439,6 +1441,15 @@ def timeline(
         query = query.offset((page - 1) * page_size)
     rows = db.execute(query.limit(page_size + 1)).mappings().all()
     has_more = len(rows) > page_size
+    # In either query direction only the two boundaries can cut through a day.
+    # A cursor names the preceding row, and the lookahead row tells us about the other end.
+    split_days = set()
+    if include_day_ages and rows and not group_folders and date_basis in ("timeline", "upload"):
+        if page > 1 or (position is not None and position.sort_day == rows[0]["sort_day"]):
+            split_days.add(rows[0]["sort_day"])
+        if has_more and rows[page_size]["sort_day"] == rows[page_size - 1]["sort_day"]:
+            split_days.add(rows[page_size]["sort_day"])
+        split_days.discard(None)
     rows = rows[:page_size]
     if before:
         rows.reverse()
@@ -1558,6 +1569,7 @@ def timeline(
         "next_cursor": next_cursor,
         **({"dates": dates} if include_dates else {}),
         **({"previous_cursor": previous_cursor} if before else {}),
+        **({"split_day_ages": split_day_ages(db, media_query, sort_day, split_days)} if include_day_ages else {}),
         "day_sharing": {
             row.timeline_date.isoformat(): row.share_allowed
             for row in db.scalars(

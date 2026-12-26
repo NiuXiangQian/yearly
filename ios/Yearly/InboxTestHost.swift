@@ -179,12 +179,27 @@ private final class InboxHTTP: URLProtocol {
                 let id = day * 6 + offset
                 let file: [String: Any] = ["id": id, "file_role": "original", "file_size": 1200,
                     "original_filename": "photo.jpg", "mime_type": "image/jpeg"]
-                items.append(["id": id, "kind": "media", "title": "看海 \(id)", "owner_id": 1,
-                              "media_type": "photo", "files": [file], "timeline_day": dates[day],
-                              "uploaded_at": dates[day] + "T04:00:00"])
+                var item: [String: Any] = ["id": id, "kind": "media", "title": "看海 \(id)", "owner_id": 1,
+                    "media_type": "photo", "files": [file], "timeline_day": dates[day],
+                    "uploaded_at": dates[day] + "T04:00:00"]
+                if CommandLine.arguments.contains("--day-ages") {
+                    item["taken_at_local"] = dates[day] + "T08:30:00"
+                    var children: [[String: Any]] = [["id": 3, "name": "豆豆", "nickname": "", "profile_type": "pet", "age": "4 岁"]]
+                    if day == 0 && offset >= 5 || day == 1 && offset == 1 {
+                        children.append(["id": 1, "name": "小禾", "nickname": "禾禾", "profile_type": "child",
+                                         "age": day == 0 ? "8 个月 12 天" : "5 个月 24 天"])
+                    }
+                    item["children"] = children
+                }
+                items.append(item)
             }
         }
-        return ["items": items, "dates": dates.filter { $0 != removed }, "total": removed == nil ? 180 : 174]
+        var page: [String: Any] = ["items": items, "dates": dates.filter { $0 != removed }, "total": removed == nil ? 180 : 174]
+        if CommandLine.arguments.contains("--day-ages"), query.contains(URLQueryItem(name: "include_day_ages", value: "true")) {
+            // Only the off-page exposure includes 小满. A client using the visible tiles would omit this age.
+            page["split_day_ages"] = [dates[1]: [["name": "禾禾", "age": "5 个月 24 天"], ["name": "小满", "age": "3 岁 2 个月"]]]
+        }
+        return page
     }
 
     private func photo(_ id: Int) -> [String: Any] {

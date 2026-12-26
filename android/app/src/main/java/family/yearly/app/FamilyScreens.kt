@@ -173,7 +173,7 @@ fun FamilyList(model: AppModel, destination: Destination, close: (() -> Unit)?, 
                                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             if (groupUnread.isNotEmpty()) TextButton({ open(groupUnread.first()) }) { Text("看未读 ${groupUnread.size}") }
-                        } else AlbumDate(group.day, group.items.size)
+                        } else AlbumDate(group.day, group.items, feed.splitDayAges[group.day])
                     }
                 }
                 val limit = columns * 3

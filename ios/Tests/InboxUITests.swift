@@ -215,6 +215,61 @@ final class SharePreviewUITests: XCTestCase {
     }
 }
 
+final class TimelineAgeUITests: XCTestCase {
+    private let app = XCUIApplication()
+
+    private func header(_ day: String) -> XCUIElement {
+        app.descendants(matching: .any)["album-day-" + day]
+    }
+
+    private func launch(_ flags: [String] = []) {
+        continueAfterFailure = false
+        app.launchArguments = ["--date-rail", "--day-ages", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"] + flags
+        app.launch()
+        XCTAssertTrue(header("2026-12-24").waitForExistence(timeout: 10))
+    }
+
+    func testAgesBelongToTheDayAndLeaveTheGridIntact() {
+        launch()
+        let first = header("2026-12-24")
+        let second = header("2026-10-06")
+        XCTAssertEqual(first.label.components(separatedBy: "禾禾 8个月12天").count, 2)
+        XCTAssertFalse(first.label.contains("豆豆"))
+        XCTAssertTrue(second.waitForExistence(timeout: 5))
+        XCTAssertTrue(second.label.contains("禾禾 5个月24天"))
+        XCTAssertTrue(second.label.contains("小满 3岁2个月"))
+        let photo = app.buttons["album-item-media-1"]
+        XCTAssertEqual(photo.frame.minY, app.buttons["album-item-media-3"].frame.minY, accuracy: 1)
+        XCTAssertLessThanOrEqual(first.frame.maxY, photo.frame.minY)
+        let originalFrame = photo.frame
+        app.buttons["timeline-rail-toggle"].tap()
+        let pin = app.buttons["timeline-rail-pin"]
+        XCTAssertTrue(pin.waitForExistence(timeout: 3))
+        pin.tap()
+        XCTAssertGreaterThan(first.frame.minX, app.descendants(matching: .any)["timeline-rail"].frame.maxX)
+        XCTAssertEqual(photo.frame.minY, originalFrame.minY, accuracy: 1)
+        XCTAssertTrue(first.label.contains("禾禾 8个月12天"))
+        XCTAssertLessThanOrEqual(second.frame.maxY, app.buttons["album-item-media-7"].frame.minY)
+        app.buttons["timeline-rail-toggle"].tap()
+        app.swipeUp()
+        let third = header("2026-08-18")
+        XCTAssertTrue(third.waitForExistence(timeout: 5))
+        XCTAssertFalse(third.label.contains("豆豆") || third.label.contains("岁") || third.label.contains("个月"))
+    }
+
+    func testLargeTextKeepsAgeAboveFirstPhoto() {
+        launch(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"])
+        let first = header("2026-12-24")
+        let photo = app.buttons["album-item-media-1"]
+        XCTAssertTrue(photo.waitForExistence(timeout: 5))
+        XCTAssertTrue(first.label.contains("禾禾 8个月12天"))
+        XCTAssertLessThanOrEqual(first.frame.maxY, photo.frame.minY)
+        XCTAssertTrue(photo.isHittable)
+        XCTAssertTrue(app.buttons["当天操作"].firstMatch.isHittable)
+        XCTAssertTrue(app.buttons["timeline-select"].isHittable)
+    }
+}
+
 final class TimelineRailUITests: XCTestCase {
     private let app = XCUIApplication()
     private var rail: XCUIElement { app.descendants(matching: .any)["timeline-rail"] }

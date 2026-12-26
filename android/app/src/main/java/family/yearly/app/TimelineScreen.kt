@@ -465,7 +465,7 @@ private fun TimelineContent(
                         details = !details; preference.edit().putBoolean("details", details).apply(); menu = false
                     })
 
-                    DropdownMenuItem({ Text(if (showAges) "隐藏拍摄时年龄" else "显示拍摄时年龄") }, {
+                    DropdownMenuItem({ Text(if (showAges) "隐藏逐张年龄" else "逐张显示年龄") }, {
                         showAges = !showAges; preference.edit().putBoolean("ages", showAges).apply(); menu = false
                     })
                     if (canScrub) {
@@ -689,7 +689,7 @@ private fun TimelineContent(
                                 Row(Modifier.fillMaxWidth().padding(start = if (rail.expanded && !railRight) 84.dp else 13.dp,
                                     top = 5.dp).heightIn(min = 44.dp),
                                     verticalAlignment = Alignment.CenterVertically) {
-                                    AlbumDate(day, memories.size, includeYear = filter.year == null, modifier = Modifier.weight(1f))
+                                    AlbumDate(day, memories, model.splitDayAges[day], Modifier.weight(1f), includeYear = filter.year == null)
                                     if (account.canWrite && !model.filter.byUpload && day != "日期未知") {
                                         Box {
                                             IconButton({ dayMenu = day }) {
@@ -1069,9 +1069,8 @@ internal fun TimelineCard(
             if (details && memory.title.isNotBlank()) {
                 Text(memory.title, color = colors.onSurface, style = typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            if (showAges) memory.children.filter { it.type == "child" }.forEach { child ->
-                val age = child.raw.text("age")
-                if (age.isNotEmpty()) Text(child.label + " · " + age, style = typography.bodySmall, color = colors.onSurfaceVariant)
+            if (showAges) memory.childAges.forEach { (_, child) ->
+                Text(child.name + " · " + child.age, style = typography.bodySmall, color = colors.onSurfaceVariant)
             }
             if (byUpload || showUploader) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Icon(Icons.Outlined.AccountCircle, null, Modifier.size(13.dp), tint = colors.onSurfaceVariant)

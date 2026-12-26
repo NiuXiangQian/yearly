@@ -160,6 +160,42 @@ def media_data(media, child_ids=None, detail=False):
     return data
 
 
+def split_day_ages(db, media_query, sort_day, days):
+    """Complete only the dates cut by pagination, using the same visibility and filters as the page."""
+    if not days:
+        return {}
+    # Keep the filtered media in a subquery. The people filters already use correlated
+    # EXISTS on MediaChild and must not be narrowed to the child we are grouping by.
+    matching = media_query.with_only_columns(
+        Media.id, sort_day.label("day"), Media.taken_at_local
+    ).where(
+        sort_day.in_(days), Media.time_unknown.is_(False), Media.taken_at_local.is_not(None)
+    ).subquery()
+    rows = db.execute(
+        select(
+            matching.c.day, Child.name, Child.nickname, Child.birthday,
+            func.min(matching.c.taken_at_local), func.max(matching.c.taken_at_local),
+        )
+        .select_from(matching)
+        .join(MediaChild, MediaChild.media_id == matching.c.id)
+        .join(Child, Child.id == MediaChild.child_id)
+        .where(
+            Child.status != "deleted", Child.growth_enabled.is_(True), Child.birthday.is_not(None),
+            or_(Child.profile_type == "child", (Child.profile_type == "person") & (Child.relationship == "孩子")),
+        )
+        .group_by(matching.c.day, Child.id, Child.name, Child.nickname, Child.birthday)
+        .order_by(matching.c.day, Child.id)
+    )
+    result = {day.isoformat(): [] for day in days}
+    for day, name, nickname, birthday, start, end in rows:
+        first, last = age_at(birthday, start.date()), age_at(birthday, end.date())
+        result[day.isoformat()].append({
+            "name": nickname.strip() or name,
+            "age": first if first == last else f"{first}至{last}",
+        })
+    return result
+
+
 def timeline_time():
     return func.coalesce(cast(Media.timeline_date, DateTime), Media.taken_at_local)
 

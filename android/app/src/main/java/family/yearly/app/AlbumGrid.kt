@@ -37,8 +37,15 @@ internal fun AlbumHeading(title: String, actions: @Composable RowScope.() -> Uni
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun AlbumDate(day: String, count: Int, modifier: Modifier = Modifier, includeYear: Boolean = true) {
+internal fun AlbumDate(
+    day: String,
+    items: List<Memory>,
+    splitAges: List<DayAge>?,
+    modifier: Modifier = Modifier,
+    includeYear: Boolean = true,
+) {
     val labels = remember(day, includeYear) {
         val date = runCatching { LocalDate.parse(day) }.getOrNull()
         val format = if (includeYear && date?.year != LocalDate.now().year) "yyyy年M月d日" else "M月d日"
@@ -46,13 +53,21 @@ internal fun AlbumDate(day: String, count: Int, modifier: Modifier = Modifier, i
             date?.format(DateTimeFormatter.ofPattern("EEE", Locale.CHINA)).orEmpty()
     }
     val large = LocalDensity.current.fontScale > 1.25f
-    Column(modifier.semantics(mergeDescendants = true) { heading() }) {
-        val caption = listOf(labels.second, "$count 项").filter { it.isNotBlank() }.joinToString(" · ")
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(labels.first, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
-            if (!large) Text(caption, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+    val ages = splitAges ?: remember(items) { DayAge.summarize(items) }
+    val caption = listOf(labels.second, "${items.size} 项").filter { it.isNotBlank() }.joinToString(" · ")
+    FlowRow(
+        modifier.heightIn(min = if (ages.isEmpty()) 44.dp else 48.dp).wrapContentHeight().semantics(mergeDescendants = true) { heading() },
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        maxItemsInEachRow = if (large) 1 else Int.MAX_VALUE,
+    ) {
+        Text(labels.first, Modifier.align(Alignment.CenterVertically), fontWeight = FontWeight.Bold,
+            style = MaterialTheme.typography.titleLarge)
+        Text(caption, Modifier.align(Alignment.CenterVertically), color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium)
+        ages.forEach { child ->
+            Text(child.caption, Modifier.align(Alignment.CenterVertically), color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
         }
-        if (large) Text(caption, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
     }
 }
 

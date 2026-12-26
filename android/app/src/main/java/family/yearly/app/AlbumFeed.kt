@@ -16,6 +16,7 @@ internal fun Destination.albumParameters(familyID: Int?, cursor: String?, before
     }
     return buildList {
         addAll(filter.parameters())
+        add("include_day_ages" to "true")
         if (page == "favorites") add("favorites_only" to "true")
         if (familyID != null && familyID in filter.people) {
             add("contains_me" to "true")
@@ -37,6 +38,8 @@ internal class AlbumFeed {
     var previous by mutableStateOf<String?>(null)
         private set
     var loadedThrough by mutableIntStateOf(0)
+        private set
+    var splitDayAges by mutableStateOf<Map<String, List<DayAge>>>(emptyMap())
         private set
     var loading by mutableStateOf(false)
         private set
@@ -62,6 +65,7 @@ internal class AlbumFeed {
         loading = false
         failure = ""
         rows = emptyList()
+        splitDayAges = emptyMap()
         previous = null
         next = null
         revision = -1
@@ -117,6 +121,8 @@ internal class AlbumFeed {
                 if (model.inboxVersion == version) model.receivedSummary(scope, response)
             }
             val page = response.objects("items").map(::Memory)
+            val ages = response.splitDayAges()
+            splitDayAges = if (initial) ages else splitDayAges + ages
             rows = when (direction) {
                 AlbumLoad.INITIAL -> page
                 AlbumLoad.OLDER -> rows + page
