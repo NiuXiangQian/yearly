@@ -284,7 +284,7 @@ fun SettingsScreen(model: AppModel, theme: String, navigate: (Destination) -> Un
                 SettingsAction("批次查询", "", Icons.Outlined.Layers) { navigate(Destination("batches")) }
                 if (account.admin) {
                     HorizontalDivider()
-                    SettingsAction("照片助手", "整理家人相册 · 自动整理记录", Icons.Outlined.AutoAwesome) { navigate(Destination("assistant")) }
+                    SettingsAction("智能整理", "核对家人与宠物 · 挑选照片 · 整理记录", Icons.Outlined.AutoAwesome) { navigate(Destination("assistant")) }
                     HorizontalDivider()
                     SettingsAction("存储与备份", "", Icons.Outlined.Storage) { navigate(Destination("health")) }
                     HorizontalDivider()

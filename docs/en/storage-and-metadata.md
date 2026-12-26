@@ -124,7 +124,7 @@ On first use, the upload page selects the child automatically if there is only o
 
 The preview worker scans existing media in batches and checks new uploads once their previews are ready. It compares photo composition and local details on thumbnails, and checks video duration, multiple frames, and audio samples on playback previews. Live Photos are checked against both still and motion content. Matches can span dates, folders, and upload batches.
 
-In the iOS Photo Assistant, administrators can review suspected duplicates side by side and compare resolution, capture times, family associations, and active share links. Confirming a duplicate or marking a pair as different saves the decision and keeps both items. To recycle a copy, select it explicitly in the comparison view.
+On iOS, administrators can open Album → Organize → Suspected Duplicates to review pairs side by side and compare resolution, capture times, family associations, and active share links. Confirming a duplicate or marking a pair as different saves the decision and keeps both items. To recycle a copy, select it explicitly in the comparison view.
 
 ## Date confirmation when appending
 

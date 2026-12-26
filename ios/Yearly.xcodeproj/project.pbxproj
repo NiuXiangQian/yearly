@@ -46,6 +46,9 @@
 		B00000000000000000000036 /* NativeMemoryReviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000036 /* NativeMemoryReviewView.swift */; };
 		B0000000000000000000004B /* NativeDuplicateReviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000004B /* NativeDuplicateReviewView.swift */; };
 		B00000000000000000000035 /* NativeMemoryReviewStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000035 /* NativeMemoryReviewStore.swift */; };
+		BC77AB110000000000000001 /* NativeSmartOrganization.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC77AB110000000000000001 /* NativeSmartOrganization.swift */; };
+		BC77AB110000000000000002 /* NativeSmartOrganizationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC77AB110000000000000002 /* NativeSmartOrganizationView.swift */; };
+		BC77AB110000000000000003 /* NativeHighlightView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC77AB110000000000000003 /* NativeHighlightView.swift */; };
         D10000000000000000000001 /* SharedLivePhoto.m in Sources */ = {isa = PBXBuildFile; fileRef = D10000000000000000000003; };
         D10000000000000000000002 /* SharedLivePhoto.m in Sources */ = {isa = PBXBuildFile; fileRef = D10000000000000000000003; };
 		B00000000000000000000000 /* UploadCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000000 /* UploadCore.swift */; };
@@ -152,6 +155,9 @@
 		A00000000000000000000036 /* NativeMemoryReviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeMemoryReviewView.swift; sourceTree = "<group>"; };
 		A0000000000000000000004B /* NativeDuplicateReviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeDuplicateReviewView.swift; sourceTree = "<group>"; };
 		A00000000000000000000035 /* NativeMemoryReviewStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeMemoryReviewStore.swift; sourceTree = "<group>"; };
+		AC77AB110000000000000001 /* NativeSmartOrganization.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeSmartOrganization.swift; sourceTree = "<group>"; };
+		AC77AB110000000000000002 /* NativeSmartOrganizationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeSmartOrganizationView.swift; sourceTree = "<group>"; };
+		AC77AB110000000000000003 /* NativeHighlightView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeHighlightView.swift; sourceTree = "<group>"; };
         D10000000000000000000003 /* SharedLivePhoto.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = SharedLivePhoto.m; sourceTree = "<group>"; };
         D10000000000000000000004 /* SharedLivePhoto.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SharedLivePhoto.h; sourceTree = "<group>"; };
 		A00000000000000000000000 /* UploadCore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UploadCore.swift; sourceTree = "<group>"; };
@@ -272,6 +278,9 @@
 				A00000000000000000000036 /* NativeMemoryReviewView.swift */,
 				A0000000000000000000004B /* NativeDuplicateReviewView.swift */,
 				A00000000000000000000035 /* NativeMemoryReviewStore.swift */,
+				AC77AB110000000000000001 /* NativeSmartOrganization.swift */,
+				AC77AB110000000000000002 /* NativeSmartOrganizationView.swift */,
+				AC77AB110000000000000003 /* NativeHighlightView.swift */,
 				A00000000000000000000021 /* NativeDesign.swift */,
 				909E85917534463CA4D9743A /* NativeInputHistory.swift */,
 				A00000000000000000000020 /* NativeAuditView.swift */,
@@ -466,6 +475,9 @@
 				B00000000000000000000036 /* NativeMemoryReviewView.swift in Sources */,
 				B0000000000000000000004B /* NativeDuplicateReviewView.swift in Sources */,
 				B00000000000000000000035 /* NativeMemoryReviewStore.swift in Sources */,
+				BC77AB110000000000000001 /* NativeSmartOrganization.swift in Sources */,
+				BC77AB110000000000000002 /* NativeSmartOrganizationView.swift in Sources */,
+				BC77AB110000000000000003 /* NativeHighlightView.swift in Sources */,
 				B00000000000000000000021 /* NativeDesign.swift in Sources */,
 				34AA8874DEE6441D89B376C8 /* NativeInputHistory.swift in Sources */,
 				B00000000000000000000020 /* NativeAuditView.swift in Sources */,

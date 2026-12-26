@@ -292,7 +292,8 @@ fun EventScreen(
     val drafts = model.getApplication<YearlyApplication>().getSharedPreferences("diary-drafts", 0)
     val draftKey = model.api.scope + "|" + destination.day + "|" + destination.ids.sorted().joinToString(",")
     val draft = if (existing == null) JSONObject(drafts.getString(draftKey, "{}") ?: "{}") else value
-    var title by remember { mutableStateOf(draft.text("title")) }
+    val prefix = if (existing != null && value.text("title").startsWith(SmartStory.PREFIX)) SmartStory.PREFIX else ""
+    var title by remember { mutableStateOf(draft.text("title").removePrefix(prefix)) }
     var content by remember { mutableStateOf(draft.text("content")) }
     var start by remember {
         mutableStateOf(
@@ -314,7 +315,7 @@ fun EventScreen(
     FormPage(
         if (existing == null) "写日记" else "编辑日记",
         close,
-        enabled = title.isNotBlank(),
+        enabled = title.isNotBlank() && (prefix + title).codePointCount(0, prefix.length + title.length) <= 255,
         onSave = {
             if (start.isNotBlank()) LocalDateTime.parse(start)
             if (end.isNotBlank()) LocalDateTime.parse(end)
@@ -322,7 +323,7 @@ fun EventScreen(
                 existing?.let { "/events/${it.id}" } ?: "/events",
                 if (existing == null) "POST" else "PUT",
                 json(
-                    "title" to title,
+                    "title" to prefix + title,
                     "content" to content,
                     "start_at" to start.ifBlank { null },
                     "end_at" to end.ifBlank { null },
@@ -340,7 +341,8 @@ fun EventScreen(
             drafts.edit().putString(draftKey, json("title" to title, "content" to content).toString()).apply()
             close()
         }, enabled = title.isNotEmpty() || content.isNotEmpty()) { Text("保存标题和正文到本机草稿") }
-        Field("日记标题", title) { title = it }
+        Field(if (prefix.isEmpty()) "日记标题" else "精选名称", title) { title = it }
+        if ((prefix + title).codePointCount(0, prefix.length + title.length) > 255) Text("标题太长，请缩短后再保存。", color = MaterialTheme.colorScheme.error)
         Field("写下这一天的回忆", content, multiline = true) { content = it }
         Field("开始时间，例如 2026-11-10T12:00:00", start) { start = it }
         Field("结束时间，可留空", end) { end = it }

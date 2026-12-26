@@ -246,6 +246,7 @@ struct NativeTimelineView: View {
     @State private var showingFilter = false
     @State private var showingAISearch = false
     @State private var showingPhotoMap = false
+    @State private var showingOrganization = false
     @State private var showingMemories = false
     @State private var showingAge = false
     @State private var shareRequest: NativeShareRequest?
@@ -365,7 +366,8 @@ struct NativeTimelineView: View {
                 }
                 .onChange(of: topRequest) { _ in
                     dateRail.hide(reset: true)
-                    if destination != nil || showingPhotoMap || showingAISearch {
+                    if destination != nil || showingPhotoMap || showingAISearch || showingOrganization {
+                        showingOrganization = false
                         destination = nil
                         showingPhotoMap = false
                         showingAISearch = false
@@ -1177,6 +1179,14 @@ struct NativeTimelineView: View {
     private var albumTools: some View {
         HStack(spacing: 0) {
             if !store.isFocused {
+                if store.session.isAdmin {
+                    Button { showingOrganization = true } label: {
+                        Text("整理").font(.subheadline.weight(.semibold))
+                            .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                            .foregroundStyle(NativeTheme.accent).frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }.accessibilityIdentifier("timeline-organize")
+                }
                 Button { showingAISearch = true } label: {
                     Image(systemName: "magnifyingglass").frame(width: 44, height: 44).contentShape(Rectangle())
                 }.accessibilityLabel("搜索照片和视频").accessibilityIdentifier("timeline-search")
@@ -1355,6 +1365,10 @@ struct NativeTimelineView: View {
             .sheet(isPresented: $showingMemories) { NativeFamilyMemories(store: store) }
             .sheet(isPresented: $showingAge) { NativeFamilyAge(store: store) }
             .albumDestination($destination, session: store.session)
+            .navigationDestination(isPresented: $showingOrganization) {
+                NativeOrganizationHomeView(session: store.session, onUpdated: { Task { await store.reloadLoadedPages() } })
+                    .toolbar(.visible, for: .navigationBar)
+            }
             .navigationDestination(isPresented: $showingPhotoMap) {
                 NativePhotoMap(timeline: store, onMediaChanged: { Task { await store.reloadLoadedPages() } })
                     .toolbar(.visible, for: .navigationBar)

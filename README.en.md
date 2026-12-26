@@ -47,9 +47,9 @@ These screenshots show the app running on an iPhone 15 simulator and in a browse
 - **Share for a limited time.** Create a read-only link scoped to profiles, archive dates, or specific media. Links last from one hour to seven days and can be revoked early. Changes to content sharing permissions apply to existing links. The iOS app marks media with sharing disabled. [Share scope and permissions](docs/en/sharing.md)
 - **Manage family access.** Each deployment serves one family. Administrators create accounts and set member or read-only access. The server checks editing permissions and records changes. Deleted media and journals can be restored from the trash.
 
-### Smart search and Photo Assistant
+### Smart search and photo organization
 
-Describe a scene such as “playing in the sand by the sea” to find photos or videos even when the indexed description uses different words. Search respects your current filters and access permissions, and you can browse all matching results 20 at a time. Administrators can review face and dog matches, check image quality, add media to family albums, and enable automatic tags.
+Describe a scene such as “playing in the sand by the sea” to find photos or videos even when the indexed description uses different words. Search respects your current filters and access permissions, and you can browse all matching results 20 at a time. In the mobile album, administrators can open Organize to review face and dog matches in groups. Highlights suggests a selection by date and scene. Compare burst shots and save the picks as an editable diary entry. All originals stay in the album.
 
 Smart search is off by default. Enabling it requires an OpenAI API key and monthly budget on the server, followed by an indexing run. Indexing sends photo previews or sampled video frames and uses the still image for Live Photos. Search uses the stored descriptions. [Smart search setup](docs/ai-search.md) · [Face matching and album organization](docs/face-matching.md)
 

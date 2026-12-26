@@ -453,4 +453,136 @@ final class TimelineRailUITests: XCTestCase {
         XCTAssertTrue((rail.value as? String)?.hasPrefix("2023-") == true)
     }
 }
+
+final class SmartOrganizeUITests: XCTestCase {
+    private let app = XCUIApplication()
+
+    private func launch(_ flags: [String] = []) {
+        continueAfterFailure = false
+        app.launchArguments = ["--smart-organize", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"] + flags
+        app.launch()
+        tap("timeline-organize")
+        XCTAssertTrue(app.buttons["smart-confirm-group"].waitForExistence(timeout: 12))
+    }
+
+    private func tap(_ id: String, file: StaticString = #filePath, line: UInt = #line) {
+        let button = app.buttons[id]
+        XCTAssertTrue(button.waitForExistence(timeout: 10), "Missing \(id)", file: file, line: line)
+        if !button.isHittable { app.swipeUp() }
+        button.tap()
+    }
+
+    func testReviewAndCorrect() {
+        launch()
+        let choice = app.buttons["smart-toggle-face-1006"]
+        XCTAssertGreaterThanOrEqual(choice.frame.size.width.rounded(), 44)
+        XCTAssertGreaterThanOrEqual(choice.frame.size.height.rounded(), 44)
+        tap("smart-toggle-face-1006")
+        XCTAssertTrue(app.buttons["smart-confirm-group"].label.contains("5"))
+        tap("smart-open-face-1005")
+        tap("smart-back")
+        XCTAssertTrue(app.buttons["smart-confirm-group"].label.contains("5"))
+        tap("smart-change-profile")
+        tap("smart-profile-2")
+        tap("smart-history")
+        tap("smart-pending")
+        XCTAssertTrue(app.buttons["smart-confirm-group"].label.contains("5"))
+        XCTAssertTrue(app.buttons["smart-confirm-group"].label.contains("小满"))
+        tap("smart-confirm-group")
+        XCTAssertTrue(app.staticTexts["已确认 5 份影像。"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["smart-single-face-1006"].exists)
+        XCTAssertFalse(app.buttons["smart-single-face-1005"].exists)
+        tap("smart-single-face-1008")
+        tap("smart-candidate-2")
+        XCTAssertTrue(app.buttons["smart-confirm-one"].label.contains("小满"))
+        tap("smart-confirm-one")
+        XCTAssertTrue(app.staticTexts["smart-next-notice"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["smart-confirm-one"].label.contains("禾禾"))
+        tap("smart-back")
+        XCTAssertTrue(app.staticTexts["已确认 1 份影像。"].waitForExistence(timeout: 8))
+    }
+
+    func testDeferAndResume() {
+        launch(["--smart-dark"])
+        tap("smart-later")
+        tap("smart-check-singles")
+        tap("smart-uncertain")
+        tap("smart-uncertain")
+        tap("smart-resume")
+        XCTAssertTrue(app.buttons["smart-confirm-group"].label.contains("6"))
+        XCTAssertTrue(app.buttons["smart-pending"].label.contains("8"))
+    }
+
+    func testCompareInLandscapeAndReturn() {
+        launch()
+        tap("smart-highlights")
+        tap("smart-story-1001")
+        XCTAssertTrue(app.buttons["smart-shot-1086"].waitForExistence(timeout: 7))
+        XCTAssertLessThanOrEqual(app.buttons["smart-shot-1086"].frame.maxY, app.buttons["smart-save"].frame.minY)
+        tap("smart-shot-1003")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        XCTAssertTrue(app.buttons["smart-choose"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["smart-choose"].isHittable)
+        tap("smart-choose")
+        XCUIDevice.shared.orientation = .portrait
+        tap("smart-back-to-stories")
+        XCTAssertTrue(app.buttons["smart-story-1001"].waitForExistence(timeout: 6))
+    }
+
+    func testLargeTextAndRole() {
+        launch(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"])
+        XCTAssertTrue(app.buttons["smart-highlights"].isHittable)
+        XCTAssertTrue(app.buttons["smart-history"].isHittable)
+        tap("smart-history")
+        XCTAssertTrue(app.staticTexts["精选日记"].waitForExistence(timeout: 6))
+        app.terminate()
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        XCTAssertTrue(app.buttons["timeline-search"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["timeline-organize"].exists)
+    }
+
+    func testCompareAndSave() {
+        launch(["--fail-smart-save"])
+        tap("smart-highlights")
+        tap("smart-story-1001")
+        XCTAssertTrue(app.staticTexts["其余 74 张仍在相册里"].waitForExistence(timeout: 8))
+        tap("smart-shot-1003")
+        XCTAssertTrue(app.buttons["smart-recommend"].label.contains("3"))
+        tap("smart-strip-0")
+        tap("smart-choose")
+        XCTAssertTrue(app.buttons["smart-shot-1001"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["smart-shot-1003"].exists)
+        app.segmentedControls.buttons.element(boundBy: 1).tap()
+        tap("smart-shot-1005")
+        tap("smart-strip-3")
+        tap("smart-choose")
+        XCTAssertTrue(app.staticTexts["其余 74 张仍在相册里"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["smart-pick-1004"].isSelected)
+        XCTAssertFalse(app.buttons["smart-pick-1001"].isSelected)
+        tap("smart-pick-1002")
+        app.segmentedControls.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.staticTexts["其余 73 张仍在相册里"].waitForExistence(timeout: 5))
+        tap("smart-save")
+        tap("smart-save-confirm")
+        XCTAssertTrue(app.staticTexts["smart-save-error"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "12月24日 · 13 项")).firstMatch.exists)
+        XCTAssertTrue(app.buttons["smart-save-confirm"].isEnabled)
+        tap("smart-save-confirm")
+        XCTAssertTrue(app.buttons["smart-saved-901"].waitForExistence(timeout: 8))
+        let entry = app.buttons["smart-saved-901"]
+        XCTAssertTrue(entry.label.contains("13 项") && entry.label.contains("仅管理员"))
+        entry.tap()
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "海边的一天")).firstMatch.waitForExistence(timeout: 6))
+        tap("编辑日记")
+        let title = app.textFields["diary-title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 6))
+        XCTAssertEqual(title.value as? String, "海边的一天")
+        title.tap()
+        title.typeText(" 2026")
+        tap("保存")
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "精选 · 海边的一天 2026")).firstMatch.waitForExistence(timeout: 8))
+    }
+}
 #endif

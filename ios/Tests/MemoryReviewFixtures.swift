@@ -16,12 +16,14 @@ final class MemoryReviewHTTP: URLProtocol {
     static var empty = false
     static var omitMatchingQueued = false
     static var groupedFaces = false
+    static var smartPages: [[String: Any]] = []
+    static var smartEvents: [[String: Any]] = []
     static var multiplePets = false
     static let media: [String: Any] = ["id": 42, "title": "公园里的周末", "media_type": "photo", "timeline_day": "2026-11-01", "tags": ["周末"], "remark": "原有小记", "child_ids": [7], "files": []]
     static let candidate: [String: Any] = ["child_id": 7, "name": "家人甲", "similarity": 0.91, "reference_thumbnail": ""]
     static var face: [String: Any] { ["id": 21, "thumbnail": "", "child_id": NSNull(), "ignored": false, "frame_seconds": 2.5, "auto_assigned": false, "candidates": [candidate], "media": media] }
     static var dog: [String: Any] { ["index": 0, "selection_key": String(repeating: "a", count: 64), "thumbnail": "", "appearance": "浅色毛、垂耳的小狗", "child_id": NSNull(), "ignored": false, "frame_seconds": NSNull(), "candidates": [["child_id": 8, "name": "多多", "similarity": 0.88, "reference_thumbnail": ""]]] }
-    static let organizationSettings: [String: Any] = ["tags_enabled": true, "people_enabled": true, "tag_rules": [String: String](), "person_rules": [String: String]()]
+    static let organizationSettings: [String: Any] = ["tags_enabled": true, "people_enabled": true, "tag_rules": [String: String](), "person_rules": [String: String](), "face_excluded_child_ids": [Int]()]
     static var organizationEntry: [String: Any] {
         ["id": 31, "matching_queued": true, "kind": "tags", "status": "pending", "automatic": true, "media": media,
          "before": ["tags": ["周末"]], "proposed": ["tags": ["公园"]], "current": ["tags": ["公园"], "decisions": ["公园": "公园"]],
@@ -107,7 +109,20 @@ final class MemoryReviewHTTP: URLProtocol {
                 response = ["confirmed": ids.count, "matching_queued": true]
             case "/faces/analyze-next", "/pets/analyze-next": response = ["processed": [42], "failed": []]
             case "/media/42": response = Self.media
-            case "/timeline": response = ["items": [], "total": 0]
+            case "/timeline":
+                if request.url!.query?.contains("q=") == true {
+                    response = ["items": Self.smartEvents, "total": Self.smartEvents.count]
+                } else if !Self.smartPages.isEmpty {
+                    response = Self.smartPages.removeFirst()
+                } else { response = ["items": [], "total": 0] }
+            case "/events":
+                if writing {
+                    var event = Self.body(request)
+                    event["id"] = 901
+                    event["kind"] = "event"
+                    Self.smartEvents.append(event)
+                    response = event
+                } else { response = ["items": Self.smartEvents, "total": Self.smartEvents.count] }
             default: break
             }
         }

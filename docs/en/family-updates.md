@@ -22,7 +22,7 @@ Open **Updates** in the bottom bar on iPhone or Android, or the bell on the web 
 
 ## Browsing
 
-The mobile album groups photos by date in a three-column grid. Open Recently Added, Favorites or Map at the top. In Family, tap a portrait or name for photos, or Profile for details. Administrators can find Photo Assistant under Me.
+The mobile album groups photos by date in a three-column grid. Open Recently Added, Favorites or Map at the top. In Family, tap a portrait or name for photos, or Profile for details. Administrators can open Organize in Album or Smart Organization under Me to review matches and select highlights.
 
 If your account is linked to a family profile, open **Memories with me** from the family page. Add your own profile to the timeline filter to find memories with both you and the selected people.
 

@@ -1,71 +1,5 @@
 import SwiftUI
 
-// Entry points describe the task; each destination owns one workflow.
-struct NativeOrganizationHomeView: View {
-    let session: NativeSession
-    var onUpdated: () -> Void = {}
-    var body: some View {
-        List {
-            Section {
-                if session.isAdmin {
-                    NavigationLink {
-                        NativeCurationView(session: session, onUpdated: onUpdated)
-                    } label: {
-                        NativeOrganizationTaskLabel(title: "整理到家人相册", detail: "选照片，再选择要加入的家人或宠物相册", symbol: "person.crop.rectangle.stack")
-                    }
-                    NavigationLink {
-                        NativeDuplicateReviewView(session: session, onUpdated: onUpdated)
-                    } label: {
-                        NativeOrganizationTaskLabel(title: "疑似重复", detail: "对比系统发现的相似照片和视频", symbol: "rectangle.on.rectangle")
-                    }
-                }
-            }
-            if session.isAdmin {
-                Section("人物与宠物") {
-                    NavigationLink {
-                        NativeMemoryReviewView(session: session, onUpdated: onUpdated)
-                    } label: {
-                        NativeOrganizationTaskLabel(title: "确认人物与宠物",
-                            detail: "一起核对相似影像，纠正识别结果", symbol: "person.crop.circle.badge.checkmark")
-                    }
-                }
-                Section("记录与设置") {
-                    NavigationLink {
-                        NativeMemoryReviewView(session: session, tab: .organization, onUpdated: onUpdated)
-                    } label: {
-                        Label("自动整理记录", systemImage: "clock.arrow.circlepath")
-                    }
-                    NavigationLink {
-                        NativeOrganizationSettingsView(session: session)
-                    } label: {
-                        Label("自动整理设置", systemImage: "slider.horizontal.3")
-                    }
-                }
-            }
-        }
-        .listStyle(.insetGrouped).scrollContentBackground(.hidden).background(NativeTheme.background)
-        .navigationTitle("照片助手")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-private struct NativeOrganizationTaskLabel: View {
-    let title: String
-    let detail: String
-    let symbol: String
-    var body: some View {
-        HStack(alignment: .top, spacing: 14) {
-            Image(systemName: symbol).font(.title3).foregroundStyle(NativeTheme.accent)
-                .frame(width: 42, height: 42)
-                .background(NativeTheme.accent.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
-            VStack(alignment: .leading, spacing: 6) {
-                Text(title).font(.headline).foregroundStyle(.primary)
-                Text(detail).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-        }.padding(.vertical, 12)
-    }
-}
-
 struct NativeMemoryReviewView: View {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var store: NativeMemoryReviewStore
@@ -77,8 +11,9 @@ struct NativeMemoryReviewView: View {
     @State private var selecting = false
     @State private var batchProfile = 0
     @AccessibilityFocusState private var focusNotice: Bool
-    init(session: NativeSession, mediaID: Int? = nil, tab: NativeMemoryReviewStore.Tab = .faces, onUpdated: @escaping () -> Void = {}) {
-        _store = StateObject(wrappedValue: NativeMemoryReviewStore(session: session, mediaID: mediaID, tab: tab))
+    init(session: NativeSession, mediaID: Int? = nil, tab: NativeMemoryReviewStore.Tab = .faces,
+         includeReviewed: Bool = false, onUpdated: @escaping () -> Void = {}) {
+        _store = StateObject(wrappedValue: NativeMemoryReviewStore(session: session, mediaID: mediaID, tab: tab, includeReviewed: includeReviewed))
         self.onUpdated = onUpdated
     }
     var body: some View {
@@ -444,7 +379,7 @@ struct NativeMemoryReviewView: View {
     }
 }
 
-private struct MemoryReviewThumbnail: View {
+struct MemoryReviewThumbnail: View {
     let source: String
     var width: CGFloat = 72
     var height: CGFloat = 86
@@ -463,7 +398,7 @@ extension MemoryMatchCandidate {
     }
 }
 
-private struct NativeOrganizationSettingsView: View {
+struct NativeOrganizationSettingsView: View {
     @StateObject private var store: NativeMemoryReviewStore
     init(session: NativeSession) {
         _store = StateObject(wrappedValue: NativeMemoryReviewStore(session: session, tab: .organization))
@@ -491,13 +426,37 @@ private struct NativeOrganizationSettingsView: View {
                             }
                         }
                     }
-                    ForEach((store.organizationSettings?.person_rules.keys.sorted() ?? []), id: \.self) { id in
-                        let name = store.profiles.first { String($0.id) == id }?.name ?? id
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("\(name) · \(store.organizationSettings?.person_rules[id] == "manual" ? "每次人工确认" : "明确匹配时自动通过")").font(.subheadline)
-                            Button("移除习惯") { store.organizationSettings?.person_rules.removeValue(forKey: id) }.disabled(store.busy)
-                        }
+                }
+                Section {
+                    ForEach(store.people + store.dogs) { profile in
+                        let key = String(profile.id)
+                        let excluded = store.organizationSettings?.face_excluded_child_ids.contains(profile.id) == true
+                        Picker(selection: Binding(get: {
+                            excluded ? "excluded" : store.organizationSettings?.person_rules[key] ?? "default"
+                        }, set: { value in
+                            store.organizationSettings?.face_excluded_child_ids.removeAll { $0 == profile.id }
+                            if value == "excluded" {
+                                store.organizationSettings?.face_excluded_child_ids.append(profile.id)
+                            } else {
+                                store.organizationSettings?.person_rules[key] = value == "default" ? nil : value
+                            }
+                        })) {
+                            Text("跟随默认").tag("default")
+                            Text("明确匹配时自动确认").tag("automatic")
+                            Text("每次手动确认").tag("manual")
+                            if !profile.isPet { Text("排除人脸匹配").tag("excluded") }
+                        } label: {
+                            HStack {
+                                NativeFamilyAvatar(session: store.session, mediaID: profile.avatar_media_id, name: profile.displayName,
+                                                   pet: profile.isPet, color: profile.portraitColor, size: 36)
+                                Text(profile.displayName)
+                            }
+                        }.disabled(store.busy)
                     }
+                } header: { Text("按家人设置") } footer: {
+                    Text("默认情况下，明确匹配的人脸可自动归类，狗狗需要手动确认。关闭上方的自动确认后，所有人和宠物都需要手动确认。")
+                }
+                Section {
                     Button("保存设置") { Task { await store.saveOrganizationSettings() } }.disabled(store.busy)
                 }
             }
@@ -645,7 +604,7 @@ private struct NativeOrganizationReviewCard: View {
     }
 }
 
-private struct NativeCurationView: View {
+struct NativeCurationView: View {
     @StateObject private var store: NativeCurationStore
     let onUpdated: () -> Void
     @State private var previewing: NativeTimelineItem?

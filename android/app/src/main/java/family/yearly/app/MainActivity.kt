@@ -153,6 +153,7 @@ data class Destination(
 ) {
     // Only keep the visible account's in-memory pages while this route is on the stack.
     internal val album by lazy { AlbumFeed() }
+    internal val organization by lazy { SmartOrganizationState() }
     val search by lazy { SearchSession() }
 }
 
@@ -414,7 +415,7 @@ fun YearlyApp(model: AppModel) {
                                             "map" -> PhotoMapScreen(model, close, navigate)
                                             "search" -> AISearchScreen(model, destination.search, close, navigate)
                                             "assistant" ->
-                                                PhotoAssistantScreen(model, navigate, close)
+                                                PhotoAssistantScreen(model, destination.organization, navigate, close)
                                             "duplicate-review" -> DuplicateReviewScreen(model, close, navigate)
                                             "album-curation" -> AlbumCurationScreen(model, close, navigate)
                                             "face-review",

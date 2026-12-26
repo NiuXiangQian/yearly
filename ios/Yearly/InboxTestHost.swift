@@ -39,6 +39,7 @@ struct InboxTestHost: View {
                 }
             } else if ready {
                 NativeAppShell(session: session, queue: queue, appearance: .constant(.system), editSite: {})
+                    .preferredColorScheme(CommandLine.arguments.contains("--smart-dark") ? .dark : nil)
             } else {
                 ProgressView()
             }
@@ -47,6 +48,22 @@ struct InboxTestHost: View {
             await session.restore()
             session.invalidateCachedLists()
             await FamilyAlerts.shared.refresh(session)
+            if InboxHTTP.organize, let scope = session.cacheScope {
+                let format = UIGraphicsImageRendererFormat.default()
+                format.scale = 1
+                let renderer = UIGraphicsImageRenderer(size: CGSize(width: 240, height: 180), format: format)
+                for i in 1001...1086 {
+                    let tile = renderer.image { context in
+                        UIColor(hue: CGFloat((i - 1000) % 9) / 18 + 0.10, saturation: 0.25, brightness: 0.82, alpha: 1).setFill()
+                        context.fill(CGRect(x: 0, y: 0, width: 240, height: 180))
+                        ("\(i - 1000)" as NSString).draw(at: CGPoint(x: 108, y: 70),
+                            withAttributes: [.font: UIFont.boldSystemFont(ofSize: 24), .foregroundColor: UIColor.black])
+                    }
+                    for purpose in i <= 1008 ? ["thumbnail", "preview"] : ["thumbnail"] {
+                        NativeImageCache.insert(tile, for: "\(scope)|\(i)|\(i)|\(purpose)")
+                    }
+                }
+            }
             ready = true
         }
         .onChange(of: phase) { newPhase in
@@ -76,6 +93,10 @@ private final class InboxHTTP: URLProtocol {
     static let background = CommandLine.arguments.contains("--background-inbox")
     static let review = CommandLine.arguments.contains("--share-review")
     static let rail = CommandLine.arguments.contains("--date-rail")
+    static let organize = CommandLine.arguments.contains("--smart-organize")
+    nonisolated(unsafe) private static var savedStory: [String: Any]?
+    nonisolated(unsafe) private static var failSaveOnce = CommandLine.arguments.contains("--fail-smart-save")
+    nonisolated(unsafe) private static var reviewed = Set<Int>()
     static let total = CommandLine.arguments.contains("--large-share") ? 405 : 123
     private static let lock = NSLock()
     private static let start = Date()
@@ -107,6 +128,11 @@ private final class InboxHTTP: URLProtocol {
             client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
             return
         }
+        if Self.organize, request.httpMethod == "POST", url.path == "/yearly/api/events",
+           Self.lock.withLock({ let fail = Self.failSaveOnce; Self.failSaveOnce = false; return fail }) {
+            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+            return
+        }
         let payload = Self.lock.withLock { responseBody(url) }
         let data = try! JSONSerialization.data(withJSONObject: payload)
         let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
@@ -118,9 +144,10 @@ private final class InboxHTTP: URLProtocol {
 
     private func responseBody(_ url: URL) -> Any {
         let visible = Self.background ? Self.arrived : Date().timeIntervalSince(Self.start) > 4
+        if Self.organize, let result = smartResponse(url) { return result }
         switch url.path {
         case "/yearly/api/auth/me":
-            return ["id": 1, "username": "viewer", "role": Self.review || Self.rail ? "admin" : "viewer", "csrf_token": "test"] as [String: Any]
+            return ["id": 1, "username": "viewer", "role": Self.review || Self.rail || Self.organize ? "admin" : "viewer", "csrf_token": "test"] as [String: Any]
         case "/yearly/api/shares" where Self.review:
             return [["id": 61, "title": "周末看海", "start_date": "2026-04-03", "end_date": "2026-04-04",
                      "expires_at": "2026-04-04T12:00:00Z", "expired": true, "revoked": false,
@@ -164,7 +191,7 @@ private final class InboxHTTP: URLProtocol {
         default:
             return [:] as [String: Any]
         }
-        let unread = visible && !Self.rail ? Self.unread : []
+        let unread = visible && !Self.rail && !Self.organize ? Self.unread : []
         var payload: [String: Any] = ["unread": unread.count, "latest_id": unread.max() ?? 0]
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         if url.path.hasSuffix("/summary") {
@@ -231,7 +258,87 @@ private final class InboxHTTP: URLProtocol {
          "media_type": "photo", "timeline_day": "2026-04-03", "uploaded_at": "2026-05-01T06:00:00"]
     }
 
-    private func readIDs() -> [Int] {
+    // Only the simulator host sees these records. Use numbered tiles so a wrong selection is visible.
+    private func smartPhoto(_ i: Int) -> [String: Any] {
+        let file: [String: Any] = ["id": i, "file_role": "original", "file_size": 1200,
+            "original_filename": "fixture-\(i).jpg", "mime_type": "image/jpeg", "sha256": "sample-\(i)"]
+        let offset = i - 1001
+        var item: [String: Any] = ["id": i, "kind": "media", "media_type": "photo", "title": "海边 \(offset + 1)",
+            "timeline_day": "2026-12-24", "width": 640, "height": 480, "owner_id": 1, "files": [file],
+            "taken_at_local": String(format: "2026-12-24T%02d:%02d:%02d", 9 + offset / 60, offset < 6 ? 0 : offset % 60, offset < 6 ? offset : 0),
+            "is_favorite": i == 1003, "tags": ["沙滩"], "share_allowed": true]
+        if offset < 6 { item["capture_stack"] = "beach" }
+        return item
+    }
+
+    private func smartResponse(_ url: URL) -> Any? {
+        switch url.path {
+        case "/yearly/api/children":
+            return [["id": 1, "name": "小禾", "nickname": "禾禾", "profile_type": "child"],
+                    ["id": 2, "name": "小满", "nickname": "", "profile_type": "child"],
+                    ["id": 3, "name": "豆豆", "nickname": "", "profile_type": "pet", "species": "狗"]] as [[String: Any]]
+        case "/yearly/api/timeline":
+            let events = Self.savedStory.map { [$0] } ?? []
+            if url.query?.contains("q=") == true { return ["items": events, "total": events.count] as [String: Any] }
+            let rows = (1001...1086).map(smartPhoto) + events
+            return ["items": rows, "total": rows.count, "dates": ["2026-12-24"]] as [String: Any]
+        case "/yearly/api/faces/review":
+            let rows = (1001...1008).filter { !Self.reviewed.contains($0) }.map { id -> [String: Any] in
+                let ambiguous = id > 1006
+                let options: [[String: Any]] = [
+                    ["child_id": 1, "name": "禾禾", "reference_thumbnail": "", "similarity": ambiguous ? 0.72 : 0.92],
+                    ["child_id": 2, "name": "小满", "reference_thumbnail": "", "similarity": 0.7]]
+                return ["id": id, "ignored": false, "thumbnail": "", "review_group_id": 1001, "candidates": options,
+                        "box": [0.35, 0.24, 0.3, 0.42], "media": smartPhoto(id)]
+            }
+            return ["items": rows, "pending_faces": rows.count, "pending_memories": rows.count,
+                    "unanalysed_media": 0, "enabled": true, "ready": true, "message": ""] as [String: Any]
+        case "/yearly/api/faces/review/confirm-group":
+            let body = requestFields()
+            guard let ids = body["face_ids"] as? [Int], let child = body["child_id"] as? Int,
+                  child == 1 || child == 2, Self.reviewed.isDisjoint(with: ids) else { return [String: Bool]() }
+            Self.reviewed.formUnion(ids)
+            return ["confirmed": ids.count, "matching_queued": false] as [String: Any]
+        case "/yearly/api/pets/review":
+            return ["items": [], "pending_pets": 0, "unanalysed_media": 0] as [String: Any]
+        case "/yearly/api/organization/settings":
+            return ["tags_enabled": false, "people_enabled": true, "tag_rules": [String: Any](),
+                    "person_rules": ["3": "automatic"], "face_excluded_child_ids": [2]] as [String: Any]
+        case "/yearly/api/organization/reviews":
+            return ["pending": 0, "items": []] as [String: Any]
+        case "/yearly/api/curation/groups":
+            return ["items": [], "group_count": 0, "unfiled_media": 0, "total_media": 86, "quality_enabled": false] as [String: Any]
+        case "/yearly/api/events":
+            if request.httpMethod == "POST" {
+                var entry = requestFields()
+                guard let ids = entry["media_ids"] as? [Int], !ids.isEmpty, Self.savedStory == nil else { return [String: Bool]() }
+                entry["id"] = 901
+                entry["kind"] = "event"
+                entry["child_ids"] = [Int]()
+                entry["can_edit"] = true
+                entry["created_by"] = 1
+                Self.savedStory = entry
+                return entry
+            }
+            let items = Self.savedStory.map { [$0] } ?? []
+            return ["items": items, "total": items.count] as [String: Any]
+        case "/yearly/api/events/901":
+            guard var entry = Self.savedStory else { return nil }
+            if request.httpMethod == "PUT" {
+                entry.merge(requestFields()) { _, value in value }
+                Self.savedStory = entry
+            }
+            entry["media"] = (entry["media_ids"] as? [Int] ?? []).map(smartPhoto)
+            return entry
+        case let path where path.hasPrefix("/yearly/api/media/"):
+            if let i = Int(url.lastPathComponent) { return smartPhoto(i) }
+            return nil
+        default: return nil
+        }
+    }
+
+    private func readIDs() -> [Int] { requestFields()["ids"] as? [Int] ?? [] }
+    private func requestFields() -> [String: Any] {
         var body = request.httpBody ?? Data()
         if body.isEmpty, let stream = request.httpBodyStream {
             stream.open()
@@ -243,7 +350,7 @@ private final class InboxHTTP: URLProtocol {
                 body.append(buffer, count: count)
             }
         }
-        return (try? JSONDecoder().decode([String: [Int]].self, from: body))?["ids"] ?? []
+        return (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
     }
 }
 #endif

@@ -16,6 +16,7 @@ struct MemoryReviewFace: Decodable, Identifiable {
     let frame_seconds: Double?
     let auto_assigned: Bool?
     let review_group_id: Int?
+    let box: [Double]?
     let candidates: [MemoryMatchCandidate]
     let media: NativeTimelineItem?
     var choice: Int { ignored ? -1 : child_id ?? 0 }
@@ -124,8 +125,8 @@ struct MemoryReviewCursor {
     static let batchLimit = 24
     private var before = MemoryReviewCursor()
     private var checkingPendingFaceCount = false
-    init(session: NativeSession, mediaID: Int? = nil, tab: Tab = .faces) {
-        self.session = session; self.mediaID = mediaID; self.tab = tab
+    init(session: NativeSession, mediaID: Int? = nil, tab: Tab = .faces, includeReviewed: Bool = false) {
+        self.session = session; self.mediaID = mediaID; self.tab = tab; self.includeReviewed = includeReviewed
     }
     var people: [UploadProfile] { profiles.filter { $0.profile_type != "pet" } }
     var dogs: [UploadProfile] { profiles.filter { $0.profile_type == "pet" && $0.species == "狗" } }
@@ -404,9 +405,11 @@ struct MemoryOrganizationSettings: Codable {
     var people_enabled: Bool
     var tag_rules: [String: TagRule]
     var person_rules: [String: String]
+    var face_excluded_child_ids: [Int]
     var json: [String: Any] {
         ["tags_enabled": tags_enabled, "people_enabled": people_enabled,
-         "tag_rules": tag_rules.mapValues { ["target": $0.target, "mode": $0.mode] }, "person_rules": person_rules]
+         "tag_rules": tag_rules.mapValues { ["target": $0.target, "mode": $0.mode] }, "person_rules": person_rules,
+         "face_excluded_child_ids": face_excluded_child_ids]
     }
 }
 struct MemoryOrganizationValue: Decodable {

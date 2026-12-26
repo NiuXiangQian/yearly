@@ -467,7 +467,7 @@ struct NativeAppShell: View {
                         }
                         if session.isAdmin {
                             NavigationLink { NativeOrganizationHomeView(session: session, onUpdated: { Task { await timeline.load(refresh: true) } }) } label: {
-                                NativeSettingsLabel(title: "照片助手", symbol: "sparkles", detail: "整理家人相册 · 自动整理记录")
+                                NativeSettingsLabel(title: "智能整理", symbol: "sparkles", detail: "核对家人与宠物 · 挑选照片 · 整理记录")
                             }
                             NavigationLink { NativeFamilyHealth(session: session) } label: {
                                 NativeSettingsLabel(title: "存储与备份", symbol: "externaldrive.badge.checkmark")

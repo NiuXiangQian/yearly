@@ -314,6 +314,7 @@ struct NativeDiaryEditor: View {
     let onSaved: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var title = ""
+    @State private var titlePrefix = ""
     @State private var content = ""
     @State private var start = NativeLocalDateTime.localNow
     @State private var end = NativeLocalDateTime.localNow
@@ -360,10 +361,12 @@ struct NativeDiaryEditor: View {
                     Group {
                     Section("日记内容") {
                         NativeFormField(
-                            title: "标题", hint: "必填，最多 255 个字符。",
-                            error: nativeRequiredNameError(title, label: "日记标题")
+                            title: titlePrefix.isEmpty ? "标题" : "精选名称",
+                            hint: "必填，最多 \(255 - titlePrefix.unicodeScalars.count) 个字符。",
+                            error: (titlePrefix + title).unicodeScalars.count > 255 ? "标题太长，请缩短后再保存。" :
+                                nativeRequiredNameError(title, label: "日记标题")
                         ) {
-                            TextField("", text: $title)
+                            TextField("", text: $title).accessibilityIdentifier("diary-title")
                         }
                         NativeFormField(
                             title: "正文",
@@ -436,7 +439,7 @@ struct NativeDiaryEditor: View {
                     Button("保存") { Task { await save() } }
                         .buttonStyle(NativeActionStyle(kind: .primary, compact: true))
                         .disabled(!permitted || !ready || busy || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                                  title.unicodeScalars.count > 255 || content.unicodeScalars.count > 50_000 || (useStart && useEnd && end < start))
+                                  (titlePrefix + title).unicodeScalars.count > 255 || content.unicodeScalars.count > 50_000 || (useStart && useEnd && end < start))
                 }
             }
             .interactiveDismissDisabled(busy)
@@ -456,7 +459,9 @@ struct NativeDiaryEditor: View {
                 let diary: Diary = try await session.get("/events/\(existing.id)")
                 permitted = session.account?.canEdit(ownerID: diary.created_by, allowed: diary.can_edit) ?? false
                 modifier = diary.updated_by_name
-                title = diary.title; content = diary.content; people = Set(diary.child_ids)
+                titlePrefix = diary.title.hasPrefix(NativeHighlight.prefix) ? NativeHighlight.prefix : ""
+                title = String(diary.title.dropFirst(titlePrefix.count))
+                content = diary.content; people = Set(diary.child_ids)
                 linked = diary.media; linkedIDs = diary.media_ids; cover = diary.cover_media_id; allowed = diary.share_allowed
                 originalStart = diary.start_at; originalEnd = diary.end_at
                 if let value = NativeLocalDateTime.date(diary.start_at) { start = value; useStart = true }
@@ -490,7 +495,7 @@ struct NativeDiaryEditor: View {
                 let startValue = start == NativeLocalDateTime.date(originalStart) ? originalStart : NativeLocalDateTime.string(start)
                 let endValue = end == NativeLocalDateTime.date(originalEnd) ? originalEnd : NativeLocalDateTime.string(end)
                 let payload: [String: Any] = [
-                    "title": title, "content": content, "share_allowed": allowed, "child_ids": people.sorted(),
+                    "title": titlePrefix + title, "content": content, "share_allowed": allowed, "child_ids": people.sorted(),
                     "media_ids": linkedIDs, "cover_media_id": cover as Any? ?? NSNull(),
                     "start_at": (useStart ? startValue : nil) as Any? ?? NSNull(),
                     "end_at": (useEnd ? endValue : nil) as Any? ?? NSNull(),

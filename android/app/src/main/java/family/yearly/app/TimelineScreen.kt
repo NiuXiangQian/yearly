@@ -444,10 +444,12 @@ private fun TimelineContent(
         filter.batch.isNotBlank(), filter.people.isNotEmpty(), filter.uploader != null,
         filter.type.isNotBlank(), filter.restriction != null, filter.start.isNotBlank() || filter.end.isNotBlank(),
     ).count { it }
-    val inlineTools = width >= 330.dp && density.fontScale <= 1.25f
+    val inlineTools = width >= (if (account.admin) 385.dp else 330.dp) && density.fontScale <= 1.25f
     val changeSelection = { selecting = !selecting; selected = emptySet<Int>() }
     Column(Modifier.fillMaxSize()) {
         val tools: @Composable RowScope.() -> Unit = {
+            if (account.admin) TextButton({ navigate(Destination("assistant")) },
+                Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), contentPadding = PaddingValues(horizontal = 8.dp)) { Text("整理") }
             IconButton({ navigate(Destination("search")) }) { Icon(Icons.Outlined.Search, "搜索照片和视频") }
             IconButton({ filtering = true }, Modifier.semantics {
                 if (filterCount > 0) stateDescription = "${filterCount} 项已选"

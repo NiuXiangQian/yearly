@@ -4,8 +4,6 @@ import android.util.Base64
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -21,49 +19,6 @@ import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 
 @Composable
-fun PhotoAssistantScreen(
-    model: AppModel,
-    navigate: (Destination) -> Unit,
-    close: (() -> Unit)? = null,
-) {
-    val account by model.api.account.collectAsStateWithLifecycle()
-    Column(Modifier.fillMaxSize()) {
-        if (close != null) PageBar("照片助手", close)
-        Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
-        ) {
-            if (account?.admin == true)
-                SettingsGroup("") {
-                    SettingsAction("整理到家人相册", "选择影像，再关联家人或宠物", Icons.Outlined.Collections) {
-                        navigate(Destination("album-curation"))
-                    }
-                    HorizontalDivider()
-                    SettingsAction("疑似重复", "对比系统发现的相似照片和视频", Icons.Outlined.Compare) {
-                        navigate(Destination("duplicate-review"))
-                    }
-                }
-            if (account?.admin == true) {
-                SettingsGroup("人物与宠物") {
-                    SettingsAction("确认人物与宠物", "查看待确认的人脸和宠物", Icons.Outlined.Face) {
-                        navigate(Destination("face-review"))
-                    }
-                }
-                SettingsGroup("记录与设置") {
-                    SettingsAction("自动整理记录", "", Icons.Outlined.History) {
-                        navigate(Destination("organization-review"))
-                    }
-                    HorizontalDivider()
-                    SettingsAction("自动整理设置", "", Icons.Outlined.Tune) {
-                        navigate(Destination("organization-settings"))
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 fun PhotoReviewScreen(
     model: AppModel,
     destination: Destination,
@@ -72,7 +27,7 @@ fun PhotoReviewScreen(
 ) {
     val faces = destination.page == "face-review"
     var kind by remember { mutableStateOf(if (faces) "face" else "") }
-    var reviewScope by remember { mutableStateOf("pending") }
+    var reviewScope by remember { mutableStateOf(if (destination.resource == "all") "all" else "pending") }
     var cursor by remember(kind, reviewScope) { mutableStateOf<Int?>(null) }
     var next by remember(kind, reviewScope) { mutableStateOf<Int?>(null) }
     var items by remember(kind, reviewScope) { mutableStateOf<List<JSONObject>>(emptyList()) }
@@ -143,9 +98,9 @@ fun PhotoReviewScreen(
             items(items, key = { it.getInt("id") }) { row ->
                 val memory = Memory(row.getJSONObject("media"))
                 val id = row.getInt("id")
-                val proposal = row.optJSONObject("proposed")
+                val proposal = if (faceQueue || row.text("kind") == "tags") row.optJSONObject("proposed") else row.optJSONObject("current")
                 var person by
-                    remember(faceQueue, id) {
+                    remember(faceQueue, id, proposal?.optionalInt("child_id")) {
                         mutableStateOf(
                             if (faceQueue) ""
                             else proposal?.optionalInt("child_id")?.toString().orEmpty()
@@ -153,11 +108,12 @@ fun PhotoReviewScreen(
                     }
                 val thumbnail = row.text("thumbnail")
                 val pending = faceQueue || row.text("status") == "pending"
+                val canCorrect = !faceQueue && row.text("status") != "superseded"
                 val tags = proposal?.strings("tags").orEmpty()
                 val reviewProfiles =
                     model.profiles.filter { profile ->
                         profile.raw.text("status") == "active" &&
-                            if (kind == "pet" || row.text("kind") == "pet") profile.type == "pet"
+                            if (kind == "pet" || row.text("kind") == "pet") profile.type == "pet" && profile.raw.text("species") == "狗"
                             else profile.type != "pet"
                     }
                 fun applyReview(accept: Boolean) {
@@ -228,7 +184,17 @@ fun PhotoReviewScreen(
                             }
                         }
                         if (tags.isNotEmpty()) Text("建议标签 · ${tags.joinToString("、")}")
-                        if (pending) {
+                        if (!pending) {
+                            Text(when (row.text("status")) {
+                                "approved" -> "已确认"
+                                "corrected" -> "已修正"
+                                "automatic" -> "已自动整理"
+                                "rejected" -> "未采用"
+                                "superseded" -> "已有后续修改"
+                                else -> "已处理"
+                            }, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (pending || canCorrect) {
                             if (tags.isEmpty())
                                 PeoplePicker(model, setOfNotNull(person.toIntOrNull()), profiles = reviewProfiles,
                                     title = "关联档案", single = true, quickLimit = 4, enabled = !model.busy,
@@ -239,23 +205,13 @@ fun PhotoReviewScreen(
                                     enabled =
                                         !model.busy && (tags.isNotEmpty() || person.isNotEmpty()),
                                 ) {
-                                    Text("确认")
+                                    Text(if (pending) "确认" else if (tags.isNotEmpty()) "重新采用" else "保存更正")
                                 }
                                 TextButton({ applyReview(false) }, enabled = !model.busy) {
-                                    Text(if (faceQueue) "忽略" else "不采用")
+                                    Text(if (faceQueue) "忽略" else if (pending) "不采用" else "撤回")
                                 }
                             }
-                        } else
-                            Text(
-                                when (row.text("status")) {
-                                    "approved" -> "已确认"
-                                    "corrected" -> "已修正"
-                                    "rejected" -> "未采用"
-                                    else -> "已处理"
-                                },
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodySmall,
-                            )
+                        }
                     }
                 }
             }
@@ -280,6 +236,7 @@ fun PhotoOrganizationSettings(model: AppModel, close: () -> Unit) {
     var tags by remember { mutableStateOf(false) }
     var people by remember { mutableStateOf(false) }
     var excluded by remember { mutableStateOf(emptySet<Int>()) }
+    var rules by remember { mutableStateOf(emptyMap<String, String>()) }
     var retry by remember { mutableIntStateOf(0) }
     LaunchedEffect(retry) {
         model.run {
@@ -287,6 +244,8 @@ fun PhotoOrganizationSettings(model: AppModel, close: () -> Unit) {
             tags = current.getBoolean("tags_enabled")
             people = current.getBoolean("people_enabled")
             excluded = current.ids("face_excluded_child_ids")
+            val configured = current.getJSONObject("person_rules")
+            rules = configured.keys().asSequence().associateWith { configured.getString(it) }
             options = current
         }
     }
@@ -306,6 +265,7 @@ fun PhotoOrganizationSettings(model: AppModel, close: () -> Unit) {
                     JSONObject(initial.toString())
                         .put("tags_enabled", tags)
                         .put("people_enabled", people)
+                        .put("person_rules", JSONObject(rules))
                         .put("face_excluded_child_ids", org.json.JSONArray(excluded.toList()))
                 model.api.write("/organization/settings", "PUT", body)
                 close()
@@ -313,6 +273,15 @@ fun PhotoOrganizationSettings(model: AppModel, close: () -> Unit) {
         ) {
             ToggleRow("自动整理标签", tags) { tags = it }
             ToggleRow("自动整理人物与宠物", people) { people = it }
+            Text("按家人设置", style = MaterialTheme.typography.titleMedium)
+            Text("默认情况下，明确匹配的人脸可以自动归类，狗狗需要手动确认。", style = MaterialTheme.typography.bodySmall)
+            model.profiles.filter { it.type != "pet" || it.raw.text("species") == "狗" }.forEach { profile ->
+                val key = profile.id.toString()
+                Choice(profile.label, rules[key] ?: "default", listOf("default" to "跟随默认",
+                    "automatic" to "明确匹配时自动确认", "manual" to "每次手动确认"), enabled = people && profile.id !in excluded) {
+                    rules = if (it == "default") rules - key else rules + (key to it)
+                }
+            }
             Text("排除人脸自动匹配", style = MaterialTheme.typography.titleMedium)
             PeoplePicker(
                 model,
