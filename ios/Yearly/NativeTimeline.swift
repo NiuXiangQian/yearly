@@ -599,7 +599,7 @@ struct NativeTimelineView: View {
     private var railOverlay: some View {
         ZStack(alignment: .bottom) {
             if dateRail.expanded && railAvailable {
-                NativeTimelineRail(state: dateRail, store: store, days: store.railDays, current: currentDay,
+                NativeTimelineRail(state: dateRail, scale: store.railScale, current: currentDay,
                                    right: railOnRight, hold: { held in
                     railHeld = held
                     if held {
@@ -687,7 +687,6 @@ struct NativeTimelineView: View {
         return VStack(alignment: .leading, spacing: 3) {
             HStack {
                 NativeAlbumDate(day: day, count: dayItems.count, includeYear: store.year == nil, ages: store.dayAges(day))
-                    .padding(.leading, dateRail.expanded && !railOnRight ? 68 : 0)
                 Spacer(minLength: 0)
                 if store.showingUploads && NativeDay.date(day) != nil {
                     Button("查看当天全部") { destination = .day(day) }.font(.caption)
@@ -705,7 +704,8 @@ struct NativeTimelineView: View {
                 }
             }
             .frame(minHeight: 44)
-            .padding(.leading, 13).padding(.trailing, 4)
+            .padding(.leading, dateRail.expanded && !railOnRight ? NativeTimelineRail.width + 6 : 13)
+            .padding(.trailing, dateRail.expanded && railOnRight ? NativeTimelineRail.width + 4 : 4)
 
             LazyVGrid(columns: NativeAlbumPhoto.columns(for: fontSize), alignment: .leading, spacing: showDetails || showAge ? 11 : 3) {
                 ForEach(visibleItems, id: \.stableID) { item in

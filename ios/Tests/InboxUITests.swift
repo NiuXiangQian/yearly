@@ -291,8 +291,9 @@ final class TimelineRailUITests: XCTestCase {
         XCTAssertTrue(pin.waitForExistence(timeout: 3))
         pin.tap()
         XCTAssertTrue(rail.exists)
-        XCTAssertGreaterThanOrEqual(rail.frame.minX, 19)
-        XCTAssertLessThan(rail.frame.maxX, app.frame.width / 3)
+        XCTAssertEqual(rail.frame.minX, app.frame.minX, accuracy: 1)
+        XCTAssertEqual(rail.frame.width, 44, accuracy: 1)
+        XCTAssertLessThan(rail.frame.maxX, first.frame.midX)
         XCTAssertEqual(first.frame, before)
         let start = rail.coordinate(withNormalizedOffset: CGVector(dx: 0.22, dy: 0.04))
         let end = rail.coordinate(withNormalizedOffset: CGVector(dx: 0.22, dy: 0.62))
@@ -345,7 +346,12 @@ final class TimelineRailUITests: XCTestCase {
         XCTAssertTrue(rail.waitForNonExistence(timeout: 5))
         toggle.tap()
         pin.tap()
-        app.buttons["album-item-media-3"].tap()
+        // The middle of the first column used to hit the floating panel.
+        let photo = app.buttons["album-item-media-4"]
+        XCTAssertGreaterThan(photo.frame.midY, rail.frame.minY)
+        XCTAssertLessThan(photo.frame.midY, rail.frame.maxY)
+        XCTAssertGreaterThan(photo.frame.midX, rail.frame.maxX)
+        photo.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(app.buttons["media-close"].waitForExistence(timeout: 6))
         app.buttons["media-close"].tap()
         app.buttons["timeline-select"].tap()
@@ -360,11 +366,11 @@ final class TimelineRailUITests: XCTestCase {
         app.buttons["右侧"].tap()
         // Menu dismissal already waited for the transition. Inspect before the idle timer folds it.
         XCTAssertTrue(rail.exists)
-        XCTAssertGreaterThan(rail.frame.minX, app.frame.width * 0.7)
+        XCTAssertEqual(rail.frame.maxX, app.frame.maxX, accuracy: 1)
         launch(flags: ["--keep-rail-side"])
         toggle.tap()
         XCTAssertTrue(rail.waitForExistence(timeout: 3))
-        XCTAssertGreaterThan(rail.frame.minX, app.frame.width * 0.7)
+        XCTAssertEqual(rail.frame.maxX, app.frame.maxX, accuracy: 1)
         toggle.tap()
         XCTAssertFalse(rail.exists)
     }
@@ -375,7 +381,7 @@ final class TimelineRailUITests: XCTestCase {
         start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0.1)
         XCTAssertTrue(rail.exists)
         XCTAssertGreaterThan(rail.frame.height, 200)
-        XCTAssertLessThan(rail.frame.maxX, app.frame.width / 3)
+        XCTAssertEqual(rail.frame.minX, app.frame.minX, accuracy: 1)
     }
 
     func testFastScrollImmediatelyOffersFullRailAndPin() {

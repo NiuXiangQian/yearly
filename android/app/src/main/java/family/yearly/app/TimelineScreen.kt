@@ -692,7 +692,8 @@ private fun TimelineContent(
                         val visible = visibleGroups[day]
                         if (visible != null) {
                             item("day-$day") {
-                                Row(Modifier.fillMaxWidth().padding(start = if (rail.visible && !railRight) 84.dp else 13.dp,
+                                Row(Modifier.fillMaxWidth().padding(start = if (rail.visible && !railRight) TimelineRailWidth + 6.dp else 13.dp,
+                                    end = if (rail.visible && railRight) TimelineRailWidth else 0.dp,
                                     top = 5.dp).heightIn(min = 44.dp),
                                     verticalAlignment = Alignment.CenterVertically) {
                                     AlbumDate(day, memories, model.splitDayAges[day], Modifier.weight(1f), includeYear = filter.year == null)
@@ -860,7 +861,7 @@ private fun TimelineContent(
                 PullToRefreshContainer(refreshState, Modifier.align(Alignment.TopCenter))
             }
             if (canScrub && rail.visible) {
-                TimelineRail(rail, railDays, railDay ?: readingDay, railRight, model.api, groups, ::jumpFromRail)
+                TimelineRail(rail, railDays, railDay ?: readingDay, railRight, ::jumpFromRail)
             }
             var waitingForJump by remember(jumpOrigin, filter.anchor) { mutableStateOf(false) }
             LaunchedEffect(jumpOrigin, filter.anchor) {

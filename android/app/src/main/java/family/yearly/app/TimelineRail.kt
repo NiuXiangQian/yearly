@@ -3,11 +3,11 @@ package family.yearly.app
 import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.outlined.*
@@ -15,7 +15,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -34,6 +38,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+internal val TimelineRailWidth = 48.dp
+
 internal data class RailLocation(val day: String, val row: String, val offset: Int)
 
 @Stable
@@ -49,8 +55,6 @@ internal class TimelineRailState(
     val pinned get() = mode == Mode.Pinned
     var held by mutableStateOf(false)
         private set
-    var showingDate by mutableStateOf(false)
-        private set
     var previous by mutableStateOf<RailLocation?>(null)
     var restoring: RailLocation? = null
     private var deadline = 0L
@@ -61,7 +65,6 @@ internal class TimelineRailState(
         timer = null
         mode = Mode.Hidden
         held = false
-        showingDate = false
         if (reset) {
             previous = null
             restoring = null
@@ -71,13 +74,11 @@ internal class TimelineRailState(
     fun toggle() {
         if (visible) return hide()
         mode = Mode.Open
-        showingDate = true
         schedule()
     }
 
     fun pin() {
         mode = if (pinned) Mode.Open else Mode.Pinned
-        showingDate = false
         schedule()
     }
 
@@ -85,12 +86,10 @@ internal class TimelineRailState(
         timer?.cancel()
         timer = null
         held = true
-        showingDate = false
     }
 
     fun release() {
         held = false
-        showingDate = false
         schedule()
     }
 
@@ -113,7 +112,6 @@ internal class TimelineRailState(
                 mode = Mode.Open
             }
             distance = 0f
-            showingDate = false
             schedule()
             return Offset.Zero
         }
@@ -136,10 +134,7 @@ internal class TimelineRailState(
                     mode = Mode.Hidden
                     break
                 }
-                if (showingDate && remaining > 900) {
-                    delay(remaining - 900)
-                    showingDate = false
-                } else delay(remaining)
+                delay(remaining)
             }
         }
     }
@@ -151,15 +146,12 @@ internal fun TimelineRail(
     days: List<String>,
     current: String,
     right: Boolean,
-    api: YearlyApi,
-    groups: Map<String, List<Memory>>,
     select: (String) -> Unit,
 ) {
     val scale = remember(days) { TimelineScale(days) }
     var dragRatio by remember(days) { mutableStateOf<Float?>(null) }
     val currentSelect by rememberUpdatedState(select)
     val primary = MaterialTheme.colorScheme.primary
-    val secondary = MaterialTheme.colorScheme.onSurfaceVariant
     val ratio = dragRatio ?: scale.ratio(current).toFloat()
     val day = scale.nearest(ratio.toDouble())
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -170,22 +162,16 @@ internal fun TimelineRail(
         val labels = remember(scale, track) { scale.labels(track.value) }
         val ticks = remember(scale, track) { scale.markers(track.value, spacing = 10f) }
         val edge = if (right) Alignment.CenterEnd else Alignment.CenterStart
-        val inset = if (right) Modifier.padding(end = 9.dp) else Modifier.padding(start = 20.dp)
-        Box(Modifier.align(edge).then(inset).size(56.dp, height), contentAlignment = Alignment.Center) {
-            Surface(
-                Modifier.size(56.dp, height),
-                shape = CircleShape, shadowElevation = 7.dp,
-            ) {}
+        Box(Modifier.align(edge).size(TimelineRailWidth, height), contentAlignment = Alignment.Center) {
             IconButton({ state.hide() }, Modifier.align(Alignment.TopCenter)) {
-                Icon(Icons.Outlined.Close, "收起日期轴", Modifier.size(19.dp), tint = secondary)
+                RailIcon(Icons.Outlined.Close, "收起日期轴")
             }
             IconButton(state::pin, Modifier.align(Alignment.BottomCenter)) {
-                Icon(if (state.pinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
-                    if (state.pinned) "取消固定日期轴" else "保持日期轴展开", Modifier.size(18.dp),
-                    tint = if (state.pinned) primary else secondary)
+                RailIcon(if (state.pinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                    if (state.pinned) "取消固定日期轴" else "保持日期轴展开")
             }
             Box(
-                Modifier.size(56.dp, height - 96.dp)
+                Modifier.size(TimelineRailWidth, height - 96.dp)
                     .clearAndSetSemantics {
                         contentDescription = "拖动时间轴定位日期"
                         stateDescription = day
@@ -205,7 +191,7 @@ internal fun TimelineRail(
                         awaitEachGesture {
                             val down = awaitFirstDown()
                             down.consume()
-                            val labelSide = if (right) down.position.x < 34.dp.toPx() else down.position.x > 22.dp.toPx()
+                            val labelSide = if (right) down.position.x < size.width - 12.dp.toPx() else down.position.x > 12.dp.toPx()
                             fun position(point: Offset): Float {
                                 val y = point.y - padding
                                 if (labelSide && abs(point.y - down.position.y) < slop) {
@@ -238,65 +224,61 @@ internal fun TimelineRail(
                         }
                     },
             ) {
-                val x = if (right) 44.dp else 12.dp
+                val x = if (right) TimelineRailWidth - 5.dp else 5.dp
                 Canvas(Modifier.fillMaxSize()) {
                     val px = x.toPx()
                     val start = 11.dp.toPx()
-                    val end = start + track.toPx()
-                    drawLine(secondary.copy(alpha = .25f), Offset(px, start), Offset(px, end), 1.5.dp.toPx())
+                    fun mark(from: Offset, to: Offset) {
+                        drawLine(Color.Black.copy(alpha = .4f), from, to, 2.dp.toPx())
+                        drawLine(Color.White.copy(alpha = .9f), from, to, 1.dp.toPx())
+                    }
+                    mark(Offset(px, start), Offset(px, start + track.toPx()))
                     for (tick in ticks) {
                         val row = start + track.toPx() * scale.ratio(tick).toFloat()
-                        drawLine(secondary.copy(alpha = .6f), Offset(px, row),
-                            Offset(px + (if (right) -5.dp else 5.dp).toPx(), row), 1.dp.toPx())
+                        mark(Offset(px, row), Offset(px + (if (right) -5.dp else 5.dp).toPx(), row))
                     }
+                }
+                val ink = with(LocalDensity.current) {
+                    TextStyle(
+                        fontSize = if (fontScale > 1.1f) 13.dp.toSp() else 12.sp,
+                        lineHeight = 17.dp.toSp(),
+                        shadow = Shadow(Color.Black, Offset(0f, .5.dp.toPx()), 1.5.dp.toPx()),
+                    )
                 }
                 labels.forEach { marker ->
                     val active = day.startsWith(marker.prefix)
-                    Box(Modifier.offset(x = if (right) 1.dp else 17.dp, y = track * marker.position)
-                        .size(38.dp, 22.dp), contentAlignment = Alignment.Center) {
-                        Text(marker.title, color = if (active) primary else secondary, maxLines = 1,
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                            fontSize = 12.sp, lineHeight = 15.sp)
+                    Box(Modifier.offset(x = if (right) 0.dp else 11.dp, y = track * marker.position)
+                        .size(37.dp, 22.dp), contentAlignment = Alignment.Center) {
+                        Text(marker.title, color = Color.White, maxLines = 1, style = ink,
+                            fontWeight = if (active) FontWeight.Black else FontWeight.SemiBold)
                     }
                 }
-                Box(Modifier.offset(x - 8.dp, y - 13.dp).size(16.dp, 26.dp).background(primary, CircleShape),
-                    contentAlignment = Alignment.Center) {
-                    Icon(Icons.Outlined.DragHandle, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onPrimary)
-                }
+                val thumb = if (dragRatio != null) 10.dp else 8.dp
+                val thumbHeight = if (dragRatio != null) 30.dp else 24.dp
+                Box(Modifier.offset(x - thumb / 2, y - thumbHeight / 2).size(thumb, thumbHeight)
+                    .background(primary, CircleShape).border(1.dp, Color.White, CircleShape))
             }
         }
-        if (state.showingDate || dragRatio != null) {
+        if (dragRatio != null) {
             val anchor = if (right) Alignment.TopEnd else Alignment.TopStart
-            val x = if (right) -75.dp else 86.dp
-            val top = (maxHeight - height) / 2 + 48.dp + y - 29.dp
-            RailDateBubble(day, api, groups[day].orEmpty(),
-                Modifier.align(anchor).offset(x, top).widthIn(max = maxWidth - 96.dp).clearAndSetSemantics {})
+            val x = if (right) -58.dp else 58.dp
+            val top = (maxHeight - height) / 2 + 48.dp + y - 15.dp
+            val date = remember(day) { LocalDate.parse(day).format(DateTimeFormatter.ofPattern("yyyy年M月d日 E", Locale.CHINA)) }
+            Text(date, color = Color.White, style = MaterialTheme.typography.titleSmall, maxLines = 1,
+                modifier = Modifier.align(anchor).offset(x, top).widthIn(max = maxWidth - 68.dp)
+                    .background(Color.Black.copy(alpha = .62f), CircleShape)
+                    .padding(horizontal = 10.dp, vertical = 6.dp).clearAndSetSemantics {})
         }
     }
 }
 
+// Outline just the glyph so the image behind the button stays visible.
 @Composable
-private fun RailDateBubble(day: String, api: YearlyApi, items: List<Memory>, modifier: Modifier) {
-    val date = remember(day) { LocalDate.parse(day) }
-    val item = items.firstOrNull { it.kind == "media" && it.primary != null }
-    var ready by remember(day) { mutableStateOf(false) }
-    LaunchedEffect(day) { delay(150); ready = true }
-    Surface(modifier, shape = RoundedCornerShape(14.dp), shadowElevation = 6.dp) {
-        Row(Modifier.padding(start = 8.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-            Box(Modifier.size(42.dp).clip(RoundedCornerShape(8.dp))
-                .background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
-                if (ready && item != null)
-                    PreviewImage(api, item, Modifier.fillMaxSize(), "thumbnail", showBadge = false, showRetry = false)
-                else Icon(Icons.Outlined.DateRange, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
-            }
-            Column {
-                Text(date.format(DateTimeFormatter.ofPattern("yyyy年M月d日", Locale.CHINA)),
-                    style = MaterialTheme.typography.titleSmall, maxLines = 1)
-                val count = if (items.isEmpty()) "" else " · 已加载 " + items.size + " 项"
-                Text(date.format(DateTimeFormatter.ofPattern("E", Locale.CHINA)) + count,
-                    style = MaterialTheme.typography.bodySmall, maxLines = 1)
-            }
+private fun RailIcon(icon: ImageVector, description: String) {
+    Box(contentAlignment = Alignment.Center) {
+        for ((dx, dy) in listOf(-1 to 0, 1 to 0, 0 to -1, 0 to 1)) {
+            Icon(icon, null, Modifier.offset(dx.dp, dy.dp).size(18.dp), tint = Color.Black.copy(alpha = .45f))
         }
+        Icon(icon, description, Modifier.size(18.dp), tint = Color.White)
     }
 }

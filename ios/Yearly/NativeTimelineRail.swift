@@ -10,22 +10,14 @@ import SwiftUI
     }
 
     @Published private(set) var mode = Mode.hidden
-    @Published private(set) var showingDate = false
     @Published var previous: ReturnPoint?
     private var foldTask: Task<Void, Never>?
-    private var hintTask: Task<Void, Never>?
     private var deadline = 0.0
     var expanded: Bool { mode != .hidden }
 
     func toggle() {
         if expanded { hide(); return }
         mode = .open
-        showingDate = true
-        hintTask?.cancel()
-        hintTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 1_600_000_000)
-            if !Task.isCancelled { self?.showingDate = false }
-        }
         scheduleFold()
     }
 
@@ -44,8 +36,6 @@ import SwiftUI
     func pause() {
         foldTask?.cancel()
         foldTask = nil
-        hintTask?.cancel()
-        showingDate = false
     }
 
     func scrolled(quickly: Bool) {
@@ -54,7 +44,6 @@ import SwiftUI
             guard quickly, !UIAccessibility.isVoiceOverRunning else { return }
             mode = .open
         }
-        if showingDate { showingDate = false }
         scheduleFold()
     }
 
@@ -76,15 +65,23 @@ import SwiftUI
     }
 }
 
+// Keep the grid visible between marks. Contrast follows the glyphs, not a full-height panel.
+private struct RailInk: ViewModifier {
+    func body(content: Content) -> some View {
+        content.foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.95), radius: 0.7)
+            .shadow(color: .black.opacity(0.8), radius: 1.4, y: 0.5)
+    }
+}
+
 struct NativeTimelineRail: View {
+    static let width: CGFloat = 44
     @ObservedObject var state: NativeDateRailState
-    let store: NativeTimelineStore
-    let days: [String]
+    let scale: NativeTimelineScale
     let current: String
     let right: Bool
     let hold: (Bool) -> Void
     let select: (String) -> Void
-    private var scale: NativeTimelineScale { store.railScale }
     @State private var labels: [NativeTimelineScale.Label] = []
     @State private var ticks: [String] = []
     @State private var dragRatio: Double?
@@ -101,35 +98,29 @@ struct NativeTimelineRail: View {
             let ratio = dragRatio ?? scale.ratio(for: current)
             let day = scale.nearest(to: ratio) ?? current
             ZStack {
-                Capsule().fill(Color(uiColor: .secondarySystemGroupedBackground))
-                    .overlay { Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5) }
-                    .frame(width: 56, height: height)
-                    .shadow(color: .black.opacity(0.18), radius: 7, y: 2)
-                    .allowsHitTesting(false)
                 VStack(spacing: 0) {
                     Button { state.hide() } label: {
-                        Image(systemName: "xmark").frame(width: 56, height: 44).contentShape(Rectangle())
+                        Image(systemName: "xmark").modifier(RailInk())
+                            .frame(width: Self.width, height: 44).contentShape(Rectangle())
                     }
-                    .foregroundStyle(NativeTheme.secondaryText)
                     .accessibilityLabel("收起日期轴").accessibilityIdentifier("timeline-rail-close")
                     Spacer(minLength: 0)
                     Button { state.pin() } label: {
                         Image(systemName: pinned ? "pin.fill" : "pin")
                             .rotationEffect(.degrees(pinned ? 0 : 25))
-                            .frame(width: 56, height: 44).contentShape(Rectangle())
+                            .modifier(RailInk())
+                            .frame(width: Self.width, height: 44).contentShape(Rectangle())
                     }
-                    .foregroundStyle(pinned ? NativeTheme.accent : NativeTheme.secondaryText)
                     .accessibilityLabel(pinned ? "取消固定日期轴" : "保持日期轴展开")
                     .accessibilityIdentifier("timeline-rail-pin")
                 }
-                .font(.system(size: 16, weight: .medium)).buttonStyle(.plain)
+                .font(.system(size: 14, weight: .semibold)).buttonStyle(.plain)
                 control(day: day, ratio: ratio, track: track, height: height)
             }
-            .frame(width: 56, height: height)
-            .padding(.leading, right ? 0 : 20).padding(.trailing, right ? 9 : 0)
+            .frame(width: Self.width, height: height)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: right ? .trailing : .leading)
             .onAppear { rebuild(track) }
-            .onChange(of: days) { _ in rebuild(track) }
+            .onChange(of: scale.days) { _ in rebuild(track) }
             .onChange(of: track) { length in rebuild(length) }
         }
         .onDisappear { if dragRatio != nil { hold(false) } }
@@ -142,30 +133,31 @@ struct NativeTimelineRail: View {
 
     private func control(day: String, ratio: Double, track: CGFloat, height: CGFloat) -> some View {
         let y = 11 + ratio * track
-        let x: CGFloat = right ? 44 : 12
+        let x: CGFloat = right ? Self.width - 5 : 5
         return ZStack(alignment: .topLeading) {
-            Rectangle().fill(Color.secondary.opacity(0.25))
-                .frame(width: 1.5, height: track).position(x: x, y: 11 + track / 2)
+            Rectangle().fill(.white.opacity(0.85))
+                .frame(width: 1, height: track)
+                .shadow(color: .black.opacity(0.85), radius: 0.7)
+                .position(x: x, y: 11 + track / 2)
             ForEach(ticks, id: \.self) { tick in
-                Rectangle().fill(Color.secondary.opacity(0.5)).frame(width: 5, height: 1)
+                Rectangle().fill(.white).frame(width: 5, height: 1)
+                    .shadow(color: .black.opacity(0.85), radius: 0.7)
                     .position(x: x + (right ? -2 : 2), y: 11 + track * scale.ratio(for: tick))
             }
             ForEach(labels) { marker in
                 let active = day.hasPrefix(marker.prefix)
                 Text(marker.title)
-                    .font(.system(size: 12, weight: active ? .bold : .medium)).monospacedDigit()
-                    .foregroundStyle(active ? NativeTheme.accent : NativeTheme.secondaryText)
-                    .position(x: right ? 20 : 36, y: 11 + marker.position * track)
+                    .font(.system(size: 12, weight: active ? .heavy : .semibold)).monospacedDigit()
+                    .modifier(RailInk())
+                    .position(x: right ? 17 : 27, y: 11 + marker.position * track)
             }
             Capsule().fill(NativeTheme.accent)
-                .frame(width: dragging ? 18 : 15, height: dragging ? 30 : 25)
-                .overlay {
-                    Image(systemName: "line.3.horizontal").font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(NativeTheme.onAccent)
-                }
+                .frame(width: dragging ? 10 : 8, height: dragging ? 30 : 24)
+                .overlay { Capsule().strokeBorder(.white, lineWidth: 1.2) }
+                .shadow(color: .black.opacity(0.55), radius: 1)
                 .position(x: x, y: y)
         }
-        .frame(width: 56, height: height - 88)
+        .frame(width: Self.width, height: height - 88)
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 0)
             .updating($dragging) { _, active, _ in active = true }
@@ -206,10 +198,16 @@ struct NativeTimelineRail: View {
             if scale.days.indices.contains(next) { commit(scale.days[next]) }
         }
         .overlay(alignment: right ? .topTrailing : .topLeading) {
-            if dragRatio != nil || state.showingDate {
-                NativeRailDateBubble(store: store, day: day)
+            if dragRatio != nil {
+                let date = NativeDay.date(day)
+                Text(date?.formatted(.dateTime.year().month().day().weekday(.abbreviated)
+                    .locale(Locale(identifier: "zh_CN"))) ?? day)
+                    .font(.subheadline.bold()).monospacedDigit().foregroundStyle(.white)
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .background(.black.opacity(0.62), in: Capsule())
                     .fixedSize()
-                    .offset(x: right ? -66 : 66, y: y - 29)
+                    .offset(x: right ? -54 : 54, y: y - 15)
                     .allowsHitTesting(false).accessibilityHidden(true)
             }
         }
@@ -219,7 +217,7 @@ struct NativeTimelineRail: View {
     // that period, while a vertical drag can still reach every day on the track.
     private func position(_ value: DragGesture.Value, track: CGFloat) -> Double {
         let point = value.location.y - 11
-        let nearLabel = right ? value.startLocation.x < 34 : value.startLocation.x > 22
+        let nearLabel = right ? value.startLocation.x < Self.width - 12 : value.startLocation.x > 12
         if nearLabel, abs(value.translation.height) < 4,
            let label = labels.min(by: { abs($0.position * track - point) < abs($1.position * track - point) }),
            abs(label.position * track - point) <= 22 {
@@ -232,46 +230,6 @@ struct NativeTimelineRail: View {
         state.pause()
         select(day)
         state.scheduleFold()
-    }
-}
-
-private struct NativeRailDateBubble: View {
-    let store: NativeTimelineStore
-    let day: String
-    @State private var settledDay = ""
-
-    var body: some View {
-        let items = store.groupedItems[day] ?? []
-        let date = NativeDay.date(day)
-        let locale = Locale(identifier: "zh_CN")
-        HStack(spacing: 9) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 8).fill(NativeTheme.accent.opacity(0.10))
-                if settledDay == day, let item = items.first(where: { $0.kind == "media" }),
-                   let fileID = item.thumbnail_file_id ?? item.primary?.id {
-                    NativeMediaImage(session: store.session, mediaID: item.id, fileID: fileID,
-                                     contentMode: .fill, showsStatus: false)
-                } else {
-                    Image(systemName: "calendar").foregroundStyle(NativeTheme.accent)
-                }
-            }.frame(width: 42, height: 42).clipShape(RoundedRectangle(cornerRadius: 8))
-            VStack(alignment: .leading, spacing: 3) {
-                Text(date?.formatted(.dateTime.year().month().day().locale(locale)) ?? day)
-                    .font(.subheadline.bold()).monospacedDigit()
-                Text((date?.formatted(.dateTime.weekday(.abbreviated).locale(locale)) ?? "") +
-                     (items.isEmpty ? "" : " · 已加载 \(items.count) 项"))
-                    .font(.caption).foregroundStyle(NativeTheme.secondaryText)
-            }
-        }
-        .dynamicTypeSize(...DynamicTypeSize.large)
-        .padding(.leading, 8).padding(.trailing, 12).frame(height: 58)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
-        .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
-        .task(id: day) {
-            // Do not start a thumbnail request for every date crossed by a fast drag.
-            try? await Task.sleep(nanoseconds: 150_000_000)
-            if !Task.isCancelled { settledDay = day }
-        }
     }
 }
 
