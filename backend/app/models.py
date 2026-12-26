@@ -525,6 +525,55 @@ class MediaDuplicatePair(Base, Timestamp):
     status: Mapped[str] = mapped_column(String(16), default="pending")
 
 
+class UploadNotice(Base):
+    __tablename__ = "upload_notice"
+    __table_args__ = (
+        UniqueConstraint("user_id", "media_id", name="uq_notice_media"),
+        Index("ix_notice_inbox", "user_id", "read_at", "id"),
+        Index("ix_notice_history", "user_id", "id"),
+    )
+    id: Mapped[int] = mapped_column(ID, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("sys_user.id", ondelete="CASCADE"))
+    media_id: Mapped[int] = mapped_column(ForeignKey("media.id", ondelete="CASCADE"))
+    created_at: Mapped[datetime] = mapped_column(DT, default=now)
+    read_at: Mapped[datetime | None] = mapped_column(DT)
+
+
+class WebPushTarget(Base):
+    __tablename__ = "web_push_target"
+    id: Mapped[int] = mapped_column(ID, primary_key=True)
+    session_id: Mapped[str] = mapped_column(ForeignKey("user_session.id", ondelete="CASCADE"), unique=True)
+    endpoint_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    subscription: Mapped[dict] = mapped_column(JSON)
+    due_at: Mapped[datetime | None] = mapped_column(DT, index=True)
+    first_notice: Mapped[int | None] = mapped_column(ID)
+    revision: Mapped[int] = mapped_column(ID, default=0)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class MemoryPreferences(Base):
+    __tablename__ = "memory_preferences"
+    user_id: Mapped[int] = mapped_column(ForeignKey("sys_user.id", ondelete="CASCADE"), primary_key=True)
+    settings: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class FamilyNote(Base):
+    __tablename__ = "family_note"
+    __table_args__ = (Index("ix_family_note_media", "media_id", "id"),)
+    id: Mapped[int] = mapped_column(ID, primary_key=True)
+    media_id: Mapped[int] = mapped_column(ForeignKey("media.id", ondelete="CASCADE"))
+    user_id: Mapped[int] = mapped_column(ForeignKey("sys_user.id", ondelete="CASCADE"))
+    text: Mapped[str] = mapped_column(String(500))
+    created_at: Mapped[datetime] = mapped_column(DT, default=now)
+
+
+class ArchiveCheck(Base):
+    __tablename__ = "archive_check"
+    kind: Mapped[str] = mapped_column(String(32), primary_key=True)
+    checked_at: Mapped[datetime] = mapped_column(DT, default=now)
+    file_count: Mapped[int] = mapped_column(Integer)
+
+
 for table in Base.metadata.tables.values():
     table.dialect_options["mysql"]["engine"] = "InnoDB"
     table.dialect_options["mysql"]["charset"] = "utf8mb4"

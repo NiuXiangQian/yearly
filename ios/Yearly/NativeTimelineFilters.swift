@@ -4,6 +4,7 @@ struct NativeTimelineFilterSelection: Equatable {
     var uploaderID: Int?
     var batchName: String
     var selected: Set<Int>
+    var matchAll: Bool
     var mediaType: String
     var restriction: NativeMediaRestriction?
     var useDateRange: Bool
@@ -14,6 +15,7 @@ struct NativeTimelineFilterSelection: Equatable {
         uploaderID = store.uploaderID
         self.batchName = batchName
         selected = store.selected
+        matchAll = store.matchAll
         mediaType = store.mediaType
         self.restriction = restriction
         useDateRange = store.useDateRange
@@ -25,6 +27,7 @@ struct NativeTimelineFilterSelection: Equatable {
         uploaderID = nil
         batchName = ""
         selected = []
+        matchAll = false
         mediaType = ""
         restriction = nil
         useDateRange = false
@@ -53,6 +56,7 @@ struct NativeTimelineFilters: View {
             store.uploaderID = filters.uploaderID
             if showsBatch { store.batchName = filters.batchName }
             store.selected = filters.selected
+            store.matchAll = filters.matchAll && filters.selected.count > 1
             store.mediaType = filters.mediaType
             store.restriction = filters.restriction
             store.useDateRange = filters.useDateRange
@@ -77,11 +81,25 @@ struct NativeTimelineFilters: View {
             Form {
                 Section {
                     let current = store.profiles.filter { $0.id == store.familyProfileID }
+                    if let me = current.first {
+                        Button(filters.selected.contains(me.id) ? "移除我" : "有我一起", systemImage: "person.crop.circle.badge.checkmark") {
+                            if filters.selected.contains(me.id) { filters.selected.remove(me.id) }
+                            else { filters.selected.insert(me.id); filters.matchAll = true }
+                        }.buttonStyle(.borderless)
+                    }
                     NativeInlineProfilePicker(title: "人物与宠物", session: store.session,
                         profiles: current + store.profiles.filter { $0.id != store.familyProfileID },
                         selection: $filters.selected, currentProfileID: store.familyProfileID,
                         loading: store.profilesLoading, error: store.profilesError,
                         retry: { Task { await store.loadProfiles(refresh: true) } })
+                }
+                if filters.selected.count > 1 {
+                    Section("档案匹配方式") {
+                        Picker("档案匹配方式", selection: $filters.matchAll) {
+                            Text("任意一位").tag(false)
+                            Text("全部都有").tag(true)
+                        }.pickerStyle(.segmented)
+                    }
                 }
                 Section("影像") {
                     if dynamicTypeSize.isAccessibilitySize {

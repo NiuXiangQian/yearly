@@ -53,7 +53,7 @@ class MotionBackdrop {
 val LocalMotionBackdrop = staticCompositionLocalOf { MotionBackdrop() }
 
 @Composable
-fun LiquidNavigation(selected: Int, admin: Boolean, select: (Int) -> Unit) {
+fun LiquidNavigation(selected: Int, admin: Boolean, readOnly: Boolean, select: (Int) -> Unit) {
     val left = remember { Animatable(selected.toFloat()) }
     val right = remember { Animatable(selected.toFloat()) }
     LaunchedEffect(selected) {
@@ -61,8 +61,8 @@ fun LiquidNavigation(selected: Int, admin: Boolean, select: (Int) -> Unit) {
         launch { (if (forward) right else left).animateTo(selected.toFloat(), motionSpring()) }
         launch { kotlinx.coroutines.delay(55); (if (forward) left else right).animateTo(selected.toFloat(), motionSpring()) }
     }
-    val titles = listOf("时间线", "上传", "家人", "账号") + if (admin) listOf("照片助手") else emptyList()
-    val icons = listOf(Icons.Outlined.PhotoLibrary, Icons.Outlined.FileUpload, Icons.Outlined.People, Icons.Outlined.AccountCircle, Icons.Outlined.AutoAwesome)
+    val titles = listOf("时间线", if (readOnly) "收藏" else "上传", "家人", "账号") + if (admin) listOf("照片助手") else emptyList()
+    val icons = listOf(Icons.Outlined.PhotoLibrary, if (readOnly) Icons.Outlined.FavoriteBorder else Icons.Outlined.FileUpload, Icons.Outlined.People, Icons.Outlined.AccountCircle, Icons.Outlined.AutoAwesome)
     val color = MaterialTheme.colorScheme.primary.copy(alpha = .12f)
     Surface(color = MaterialTheme.colorScheme.surface) {
         Box(Modifier.navigationBarsPadding().fillMaxWidth().padding(horizontal = 8.dp).heightIn(min = 60.dp)) {

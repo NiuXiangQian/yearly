@@ -37,6 +37,8 @@ export const useYearly = defineStore("yearly", () => {
     await post("/auth/logout");
     clearMediaResources();
     user.value = null;
+    selected.value = [];
+    children.value = [];
     setCSRF("");
   }
   return {

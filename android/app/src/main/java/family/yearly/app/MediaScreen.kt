@@ -110,6 +110,10 @@ fun MediaScreen(
         if (lastVisitedMediaId != settledMediaId) {
             lastVisitedMediaId = settledMediaId
             model.recordMediaVisit(settledMediaId)
+            val viewed = dataset[pager.settledPage.coerceIn(dataset.indices)].raw
+            if (viewed.optBoolean("unread")) viewed.optionalInt("notice_id")?.let { id ->
+                model.markNoticesRead(listOf(id)) { viewed.put("unread", false) }
+            }
         }
     }
     val detailsScroll = rememberScrollState()
@@ -175,6 +179,11 @@ fun MediaScreen(
     }
     val canEdit = account?.canEdit(memory.raw) == true
     val canShare = canEdit && !memory.sharingLocked
+    var favorite by remember(memory.id) { mutableStateOf(memory.raw.optBoolean("is_favorite")) }
+    LaunchedEffect(memory.id) {
+        runCatching { model.api.getObject("/media/${memory.id}", true) }
+            .onSuccess { favorite = it.optBoolean("is_favorite") }
+    }
     val edit = { navigate(Destination("media-edit", memory)) }
     val share = { navigate(Destination("shares", ids = setOf(memory.id))) }
     val compact = LocalConfiguration.current.screenWidthDp / density.fontScale.coerceAtLeast(1f) < 340f
@@ -185,6 +194,17 @@ fun MediaScreen(
                     immersive = true,
                     compactTitle = compact && density.fontScale >= 1.3f,
                     actions = {
+                        IconButton({
+                            val next = !favorite
+                            model.run {
+                                val response = model.api.write("/media/${memory.id}/favorite", if (next) "PUT" else "DELETE")
+                                favorite = response.getBoolean("is_favorite")
+                                memory.raw.put("is_favorite", favorite)
+                            }
+                        }, enabled = !model.busy) {
+                            Icon(if (favorite) Icons.Outlined.Favorite else Icons.Outlined.FavoriteBorder,
+                                if (favorite) "取消收藏" else "收藏")
+                        }
                         if (canEdit) {
                             IconButton(edit) {
                                 Icon(Icons.Outlined.Edit, "编辑影像")
@@ -198,6 +218,9 @@ fun MediaScreen(
                                 Icon(Icons.Outlined.MoreHoriz, "影像操作")
                             }
                             DropdownMenu(menu, { menu = false }) {
+                                DropdownMenuItem({ Text("家人补记") }, {
+                                    menu = false; navigate(Destination("family-notes", item = memory))
+                                })
                                 DropdownMenuItem(
                                     { Text("保存原件到相册") },
                                     {
@@ -340,7 +363,7 @@ fun MediaScreen(
             Column(Modifier.fillMaxWidth().padding(horizontal = if (compact) 8.dp else 16.dp).padding(bottom = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally) {
                 if (mapError) TextButton({ mapRetry++ }) { Text("重试读取后续影像") }
-                if (memory.sharingLocked) Text("禁止分享", style = MaterialTheme.typography.labelSmall)
+                if (memory.sharingLocked) Text("禁止外链分享", style = MaterialTheme.typography.labelSmall)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     IconButton({ scope.launch { pager.animateScrollToPage(pager.currentPage - 1) } },
                         enabled = !zoomed && pager.currentPage > 0) { Icon(Icons.Outlined.ChevronLeft, "上一项影像") }
@@ -672,6 +695,7 @@ internal fun MediaCanvas(
                     NativePlayer(
                         url, rendered, onFirstFrame = { rendered = true }, onEnd = { ended = true },
                         onError = { playbackError = it; play = false; rendered = false }, controls = video,
+                        startMs = if (video) (memory.raw.optDouble("search_hit_seconds", 0.0) * 1000).toLong() else 0L,
                     )
                 }
             }
@@ -756,15 +780,16 @@ private fun previewImageKey(api: YearlyApi, mediaId: Int, fileId: Int?, purpose:
 internal fun NativePlayer(
     url: String, rendered: Boolean, onFirstFrame: () -> Unit, onEnd: () -> Unit, onError: (String) -> Unit, controls: Boolean,
     autoPlay: Boolean = true,
+    startMs: Long = 0L,
 ) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val firstFrame by rememberUpdatedState(onFirstFrame)
     val currentEnd by rememberUpdatedState(onEnd)
     val currentError by rememberUpdatedState(onError)
-    val player = remember(url, autoPlay) {
+    val player = remember(url, autoPlay, startMs) {
         ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(url))
+            setMediaItem(MediaItem.fromUri(url), startMs.coerceAtLeast(0L))
             prepare()
             playWhenReady = autoPlay
         }

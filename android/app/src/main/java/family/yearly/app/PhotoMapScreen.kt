@@ -488,7 +488,7 @@ private fun MapMediaTile(api: YearlyApi, memory: Memory, open: () -> Unit) {
         Box {
             PreviewImage(api, memory, Modifier.fillMaxWidth().aspectRatio(1.25f).clip(RoundedCornerShape(10.dp)),
                 contentScale = ContentScale.Fit, backdrop = thumbnailBackdrop())
-            if (memory.sharingLocked) Icon(Icons.Outlined.Lock, "禁止分享",
+            if (memory.sharingLocked) Icon(Icons.Outlined.Lock, "禁止外链分享",
                 Modifier.align(Alignment.TopEnd).padding(5.dp).size(21.dp)
                     .background(MaterialTheme.colorScheme.surface, CircleShape).padding(4.dp))
         }

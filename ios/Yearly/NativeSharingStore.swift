@@ -62,6 +62,7 @@ struct NativeShareDraft: Hashable {
     var mediaIDs: [Int]? = nil
     var batchName: String? = nil
     var profileIDs: [Int] = []
+    var previewRevision: String?
 
     func payload() throws -> [String: Any] {
         if let batchName, mediaIDs != nil || batchName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || batchName.unicodeScalars.count > 255 {
@@ -141,6 +142,7 @@ struct NativeShareCardChoice {
         do {
             var payload = try draft.payload()
             payload["hours"] = hours
+            payload["preview_revision"] = draft.previewRevision
             payload["card_copy"] = cardCopy?.payload
             let result: NativeShare = try await session.post("/shares", json: payload)
             let batchMismatch = draft.batchName.map { result.scope != "batch" || result.batch_name != $0 } ?? false
@@ -173,12 +175,13 @@ struct NativeShareCardChoice {
         return share.link(site: session.site, recoveredToken: data.token)
     }
 
-    func createCopy(of shareID: Int, hours: Int, cardCopy: NativeShareCardChoice? = nil) async {
+    func createCopy(of shareID: Int, hours: Int, previewRevision: String? = nil, cardCopy: NativeShareCardChoice? = nil) async {
         guard !busy, (1...168).contains(hours) else { return }
         busy = true; error = ""
         defer { busy = false }
         do {
             var payload: [String: Any] = ["hours": hours]
+            payload["preview_revision"] = previewRevision
             payload["card_copy"] = cardCopy?.payload
             let result: NativeShare = try await session.post("/shares/\(shareID)/copy", json: payload)
             created = result

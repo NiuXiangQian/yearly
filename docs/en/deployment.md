@@ -2,6 +2,8 @@
 
 [简体中文](../deployment.md) | **English** · [Home](../../README.en.md)
 
+For family notifications, apply migrations through `0040_web_push`. See [family updates](family-updates.md) for the optional VAPID key and HTTPS requirements.
+
 ## Environment selection
 
 Local testing uses `.env.test`, `yearly_test`, and a dedicated test database account. Start it with `scripts/start-local.sh`. Production uses `.env.production`, `yearly`, and a separate production account. Both environments use MySQL; the interface and health endpoint identify the active environment. The following steps target production. Skip initial database/schema creation if it has already been completed.

@@ -32,7 +32,7 @@ const fields: Record<string, string> = {
   active: "启用账户",
   password: "密码",
   status: "状态",
-  share_allowed: "允许分享",
+  share_allowed: "家人可见",
   link_share_allowed: "允许链接分享",
   hidden: "仅管理员可见",
   note: "批次备注",

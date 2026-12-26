@@ -347,6 +347,7 @@ struct NativeMediaCollection: View {
     var onArchiveMoved: ((NativeTimelineItem) -> Void)? = nil
     var initialPlaybackSeconds: Double? = nil
     var restore: ((NativeTimelineItem) async throws -> Void)? = nil
+    var onViewed: ((NativeTimelineItem) -> Void)? = nil
     @State private var selection: NativeTimelineItem?
 
     var body: some View {
@@ -364,5 +365,7 @@ struct NativeMediaCollection: View {
                           initialPlaybackSeconds: item.id == initial.id ? initialPlaybackSeconds : nil,
                           restoreFromTrash: restore.map { action in { try await action(item) } },
                           previousItem: previous, nextItem: next)
+            .onAppear { onViewed?(item) }
+            .onChange(of: item.id) { _ in onViewed?(item) }
     }
 }

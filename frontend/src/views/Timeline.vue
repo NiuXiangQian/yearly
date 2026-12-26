@@ -4,6 +4,7 @@ import { hasGrowthTimeline } from "../lib/profiles";
 import { t, ageLabel } from "../lib/i18n";
 import PageHeading from "../components/PageHeading.vue";
 import MotionPager from "../components/MotionPager.vue";
+import { captureStacks } from "../lib/capture-stacks";
 import AISearch from "../components/AISearch.vue";
 import ShareDialog from "../components/ShareDialog.vue";
 import TimelineMonths from "../components/TimelineMonths.vue";
@@ -52,6 +53,15 @@ const yearly = useYearly(),
   router = useRouter();
 const shareOpen = ref(false);
 const aiSearchOpen = ref(false);
+const savedSearch = ref<{ filters: Record<string, unknown>; query: string }>();
+function showSearch() {
+  savedSearch.value ??= {
+    filters: { child_ids: [...yearly.selected], match: match.value, owner_id: uploader.value ? Number(uploader.value) : null,
+      media_type: type.value || null, restriction: restriction.value || null, ...range() },
+    query: q.value,
+  };
+  aiSearchOpen.value = true;
+}
 const filtersOpen = ref(false);
 const locatingSearchResult = ref(false);
 const timelineMonths = ref<{ reveal(date: string): void }>();
@@ -133,7 +143,7 @@ const items = ref<any[]>([]),
   eventOpen = ref(false),
   eventId = ref<number | null>(null),
   eventDate = ref("");
-const mediaRestrictionLabels = { sharing_blocked: "禁止分享", admin_only: "仅管理员可见" } as const;
+const mediaRestrictionLabels = { sharing_blocked: "禁止外链分享", admin_only: "仅管理员可见" } as const;
 const q = ref(""),
   type = ref(""),
   restriction = ref<keyof typeof mediaRestrictionLabels | "">(""),
@@ -282,6 +292,18 @@ function clearFilters() {
   dateValue.value = "";
 }
 const expandedDays = ref<Record<string, boolean>>({});
+const foldShots = ref(localStorage.getItem("yearly-fold-shots") === "true");
+watch(foldShots, enabled => localStorage.setItem("yearly-fold-shots", String(enabled)));
+const expandedShots = ref(new Set<string>());
+const covers = ref<Record<string, number>>({});
+function toggleShots(key: string, date: string) {
+  if (expandedShots.value.has(key)) expandedShots.value.delete(key);
+  else { expandedShots.value.add(key); expandedDays.value[date] = true; }
+}
+function setCover(key: string, id: number) {
+  covers.value[key] = id;
+  expandedShots.value.delete(key);
+}
 async function toggleDay(date: string) {
   expandedDays.value[date] = !expandedDays.value[date];
   if (!expandedDays.value[date]) {
@@ -300,6 +322,8 @@ const groups = computed(() => {
   return [...map].map(([date, media]) => ({
     date,
     media,
+    ...captureStacks(media, foldShots.value && !trash.value && !selection.value && sortDate.value !== date,
+      expandedShots.value, covers.value),
     files: media.filter((item) => item.kind === "media"),
     folders: media.filter((item) => item.kind === "folder"),
     orderable: media.filter(
@@ -307,6 +331,15 @@ const groups = computed(() => {
     ),
   }));
 });
+function toggleMe() {
+  const id = yearly.user?.family_profile_id;
+  if (!id) return;
+  if (yearly.selected.includes(id)) yearly.selected = yearly.selected.filter(profile => profile !== id);
+  else {
+    yearly.selected = [...yearly.selected, id];
+    match.value = "all";
+  }
+}
 function calendarMonth(birth: string, months: number) {
   const [y, m, d] = birth.split("-").map(Number);
   const value = new Date(y, m - 1 + months, 1, 12);
@@ -357,6 +390,11 @@ async function load(reset = true, preserveLoaded = false, locate?: { id: number;
         view.value === "calendar" && !trash.value ? "true" : "false",
     });
     yearly.selected.forEach((id) => params.append("child_id", String(id)));
+    const me = yearly.user?.family_profile_id;
+    if (!trash.value && me && yearly.selected.includes(me) && (yearly.selected.length === 1 || match.value === "all")) {
+      params.set("contains_me", "true");
+      params.set("expected_family_profile_id", String(me));
+    }
     if (uploader.value) params.set("owner_id", uploader.value);
     if (type.value) params.set("media_type", type.value);
     if (restriction.value) params.set("restriction", restriction.value);
@@ -442,6 +480,8 @@ async function locateSearchResult(item: { id: number; timeline_day: string; fold
   await nextTick();
   locatingSearchResult.value = false;
   await load(true, false, item);
+  const hit = items.value.find(m => m.kind === "media" && m.id === item.id);
+  if (hit?.capture_stack) expandedShots.value.add(hit.capture_stack);
   await nextTick();
   document.getElementById(`timeline-day-${item.timeline_day}`)?.scrollIntoView({ block: "start" });
   if (item.folder_id && items.value.some((row) => row.kind === "folder" && row.id === item.folder_id)) folderId.value = item.folder_id;
@@ -866,6 +906,13 @@ function saveStages() {
 </script>
 <template>
   <div class="timeline-page">
+    <nav v-if="!trash" class="family-nav" :aria-label="t('家庭回忆')">
+      <RouterLink to="/family?tab=recent">{{ t("最近加入") }}</RouterLink>
+      <RouterLink to="/family?tab=favorites">{{ t("我的收藏") }}</RouterLink>
+      <RouterLink to="/family?tab=recall">{{ t("往年这周") }}</RouterLink>
+      <RouterLink to="/family?tab=book">{{ t("家庭年册") }}</RouterLink>
+      <RouterLink to="/family?tab=age">{{ t("同龄对比") }}</RouterLink>
+    </nav>
     <PageHeading
       :title="heading"
       :description="trash ? t('这里的回忆可以恢复，原文件会继续安全保存。') : undefined"
@@ -900,8 +947,8 @@ function saveStages() {
             :aria-label="t('搜索回忆')"
           />
         </div>
-        <button v-if="!trash" type="button" class="button" @click="aiSearchOpen = true">
-          <Sparkles :size="16" aria-hidden="true" /> {{ t("智能找回忆") }}
+        <button v-if="!trash" type="button" class="button" @click="showSearch">
+          <Sparkles :size="16" aria-hidden="true" /> {{ t(savedSearch ? "返回搜索结果" : "智能找回忆") }}
         </button>
         <button
           type="button"
@@ -942,10 +989,15 @@ function saveStages() {
             </select>
           </label>
         </div>
+        <label v-if="!trash" class="fold-shots">
+          <input type="checkbox" v-model="foldShots" />{{ t("自动折叠密集连拍") }}
+        </label>
         <p v-if="uploadersError" class="notice" role="alert">
           {{ uploadersError }} <button type="button" class="text-button" @click="loadUploaders">{{ t("重试") }}</button>
         </p>
         <div class="child-filter">
+        <button v-if="yearly.user?.family_profile_id && !trash" class="button" :aria-pressed="yearly.selected.includes(yearly.user.family_profile_id)"
+          @click="toggleMe">{{ t(yearly.selected.includes(yearly.user.family_profile_id) ? '移除我' : '有我一起') }}</button>
         <ChildPicker v-model="yearly.selected" all
           ><RouterLink
             v-if="yearly.canEdit"
@@ -1197,7 +1249,7 @@ function saveStages() {
                   :checked="daySharing[group.date] !== false"
                   :disabled="!!savingDaySharing"
                   @change="saveDaySharing(group.date, $event)"
-                />{{ t("允许分享当天") }}</label
+                />{{ t("当天内容对家人可见并可通过外链分享") }}</label
               >
               <button
                 v-if="group.date !== 'unknown'"
@@ -1279,7 +1331,7 @@ function saveStages() {
             :class="{ 'order-preview': dragDay === group.date && dropTarget }"
           >
             <div
-              v-for="m in selection || sortDate === group.date || expandedDays[group.date] ? group.media : group.media.slice(0, 8)"
+              v-for="m in selection || sortDate === group.date || expandedDays[group.date] ? group.display : group.display.slice(0, 8)"
               :key="m.kind + '-' + m.id"
               class="timeline-entry"
               :class="{
@@ -1399,7 +1451,7 @@ function saveStages() {
                         )
                       "
                     >
-                      <MediaCard :media="preview" thumbnail />
+                      <MediaCard :media="preview" thumbnail :hide-lock="!yearly.canEdit" />
                     </div>
                   </div>
                   <div v-else class="folder-empty-preview">
@@ -1440,12 +1492,20 @@ function saveStages() {
               ><MediaCard
                 v-else
                 :media="m"
+                :hide-lock="!yearly.canEdit"
                 :selection="selection"
                 :selected="selected.includes(m.id)"
                 @open="openMedia"
                 @select="toggle"
                 @longpress="longpress"
-              /><button
+              />
+              <div v-if="group.stacks.has(m.capture_stack)" class="shot-actions">
+                <button class="text-button" :aria-expanded="expandedShots.has(m.capture_stack)" @click="toggleShots(m.capture_stack, group.date)">
+                  {{ expandedShots.has(m.capture_stack) ? t("收起连拍") : t("展开连拍 · {count} 张", {count: group.stacks.get(m.capture_stack)!.length}) }}
+                </button>
+                <button v-if="expandedShots.has(m.capture_stack)" class="text-button" @click="setCover(m.capture_stack, m.id)">{{ t("设为封面") }}</button>
+              </div>
+              <button
                 v-if="trash && yearly.canEdit && m.can_edit !== false"
                 class="button small restore-button"
                 @click="restore(m.id, m.kind)"
@@ -1454,9 +1514,9 @@ function saveStages() {
               </button>
             </div>
           </TransitionGroup>
-          <button v-if="group.media.length > 8 && !selection && sortDate !== group.date"
+          <button v-if="group.display.length > 8 && !selection && sortDate !== group.date"
             class="button day-toggle" :aria-expanded="!!expandedDays[group.date]" @click="toggleDay(group.date)">
-            {{ expandedDays[group.date] ? t("收起当天影像") : t("展开其余 {p0} 项", { p0: group.media.length - 8 }) }}
+            {{ expandedDays[group.date] ? t("收起当天影像") : t("展开其余 {p0} 项", { p0: group.display.length - 8 }) }}
           </button>
         </div>
       </TimelineMonths>
@@ -1517,7 +1577,8 @@ function saveStages() {
         height: rect.height + 'px',
       }"
     ></div>
-    <AISearch v-if="aiSearchOpen" :filters="{ child_ids: yearly.selected, match, owner_id: uploader ? Number(uploader) : null, media_type: type || null, ...range() }" @close="aiSearchOpen = false" @locate="locateSearchResult" />
+    <AISearch v-if="savedSearch" :open="aiSearchOpen" :filters="savedSearch.filters" :initial-query="savedSearch.query"
+      :read-only="!yearly.canEdit" @close="aiSearchOpen = false; savedSearch = undefined" @locate="locateSearchResult" />
     <ShareDialog
       :open="shareOpen"
       :initial-date="day"

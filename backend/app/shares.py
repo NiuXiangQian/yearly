@@ -21,6 +21,7 @@ from .config import settings
 from .db import get_db, now
 from .models import (
     TimelineShare,
+    MediaFile,
     ShareVisit,
     Media,
     TimelineFolder,
@@ -72,6 +73,7 @@ class ShareScope(BaseModel):
 
 
 class ShareCreate(ShareScope):
+    preview_revision: str | None = Field(default=None, max_length=64)
     hours: int = Field(default=24, ge=1, le=168)
     card_copy: ShareCardChoice | None = None
 
@@ -176,9 +178,64 @@ def managed_share(sid, db, user):
     return share
 
 
+def preview_rows(db, share, offset):
+    root = root_query(share)
+    query = select(root).order_by(root.c.day.desc(), root.c.position.desc(),
+        root.c.taken.is_(None).asc(), root.c.taken.desc(), root.c.id.desc(), root.c.kind.desc())
+    # Cover both membership and edits to the entries reviewed by the sender.
+    digest = hashlib.sha256()
+    counts = {"media": 0, "event": 0}
+    page = []
+    for index, row in enumerate(db.execute(query.execution_options(yield_per=500))):
+        counts[row.kind] += 1
+        digest.update(f"{row.kind}/{row.id}/{row.day}/{row.changed};".encode())
+        if offset <= index < offset + 40:
+            page.append(row)
+    return digest.hexdigest(), counts, page
+
+
+@router.post("/shares/preview")
+def preview_share(data: ShareScope, response: Response, offset: int = Query(0, ge=0),
+                  db=Depends(get_db), user=Depends(editor)):
+    response.headers["Cache-Control"] = "private, no-store"
+    share = prepare_share(data, db, user, user.id if user.role != "admin" else None)
+    return share_preview_page(db, share, offset)
+
+
+def share_preview_page(db, share, offset):
+    revision, counts, page = preview_rows(db, share, offset)
+    mids = [r.id for r in page if r.kind == "media"]
+    eids = [r.id for r in page if r.kind == "event"]
+    media = {m.id: m for m in db.execute(select(Media.id, Media.title, Media.media_type, Media.duration_ms)
+                                         .where(Media.id.in_(mids)))}
+    files = dict(db.execute(select(MediaFile.media_id, MediaFile.id).where(
+        MediaFile.media_id.in_(mids), MediaFile.file_role == "original", MediaFile.upload_status == "complete")).all())
+    events = {e.id: e for e in db.execute(select(Event.id, Event.title, Event.content).where(Event.id.in_(eids)))}
+    ages = public_child_ages(db, mids)
+    items = []
+    for r in page:
+        if r.kind == "media":
+            item = public_media(media[r.id], ages.get(r.id))
+            # An authenticated thumbnail reference, never a reusable public URL.
+            item["thumbnail_file_id"] = files.get(r.id)
+        else:
+            item = dict(kind="event", id=r.id, title=events[r.id].title, content=events[r.id].content)
+        item["day"] = r.day
+        items.append(item)
+    return {"revision": revision, "items": items, "media_count": counts["media"],
+            "event_count": counts["event"], "dynamic": share.media_ids is None,
+            "next_offset": offset + 40 if offset + 40 < sum(counts.values()) else None}
+
+
+def verify_share_preview(db, share, revision):
+    if revision is not None and preview_rows(db, share, 0)[0] != revision:
+        raise HTTPException(409, "分享内容发生了变化，请重新预览并确认")
+
+
 @router.post("/shares")
 def create_share(data: ShareCreate, response: Response, db=Depends(get_db), user=Depends(editor)):
     share = prepare_share(data, db, user, user.id if user.role != "admin" else None)
+    verify_share_preview(db, share, data.preview_revision)
     return save_share(share, data.hours, data.card_copy, response, db)
 
 
@@ -293,6 +350,7 @@ def read_share_link(sid: int, response: Response, db=Depends(get_db), user=Depen
 
 
 class ShareCopy(BaseModel):
+    preview_revision: str | None = Field(default=None, max_length=64)
     model_config = ConfigDict(extra="forbid")
     hours: int = Field(default=24, ge=1, le=168)
     card_copy: ShareCardChoice | None = None
@@ -303,9 +361,17 @@ class ShareCopyOptionsRequest(BaseModel):
     previous_round: ShareCardRoundToken | None = None
 
 
+@router.post("/shares/{sid}/copy/preview")
+def preview_copy(sid: int, response: Response, offset: int = Query(0, ge=0),
+                 db=Depends(get_db), user=Depends(editor)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return share_preview_page(db, prepare_share_copy(sid, db, user), offset)
+
+
 @router.post("/shares/{sid}/copy")
 def copy_share(sid: int, data: ShareCopy, response: Response, db=Depends(get_db), user=Depends(editor)):
     draft = prepare_share_copy(sid, db, user)
+    verify_share_preview(db, draft, data.preview_revision)
     return save_share(draft, data.hours, data.card_copy, response, db)
 
 
@@ -584,6 +650,7 @@ def root_query(share):
             literal(share.start_date).label("day"),
             position.label("position"),
             Media.taken_at_local.label("taken"),
+            Media.updated_at.label("changed"),
         ).subquery()
     return union_all(
         media.with_only_columns(
@@ -592,6 +659,7 @@ def root_query(share):
             func.date(timeline_time()).label("day"),
             Media.sort_order.label("position"),
             Media.taken_at_local.label("taken"),
+            Media.updated_at.label("changed"),
         ),
         events.with_only_columns(
             literal("event"),
@@ -599,6 +667,7 @@ def root_query(share):
             func.date(Event.start_at),
             literal(0),
             Event.start_at,
+            Event.updated_at,
         ),
     ).subquery()
 

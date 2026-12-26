@@ -39,6 +39,8 @@ These screenshots show the app running on an iPhone 15 simulator and in a browse
 
 ## Features
 
+- **Family uploads.** Open the bell for new uploads, including recently added older photos. Enable alerts, compare photos at the same age, browse yearbooks and add private family notes. [Setup and usage](docs/en/family-updates.md)
+
 - **Browse and organize.** Group photos, videos, Live Photos, and journals by day, collapse months, and jump with the date rail. Mix folders and media within a day, move several items together, and reorder them. The iOS photo map groups geotagged media and lets you browse everything captured at a location. [iOS photo map](docs/en/storage-and-metadata.md#ios-photo-map)
 - **Record growth.** Create individual profiles for children, other family members, and pets. Link a memory to several profiles and browse their timelines. Children's profiles support ages at capture and growth milestones. Birthdays are optional. [People and pets](docs/en/pets.md)
 - **Keep originals.** Batch-import originals from the iPhone photo library. A Live Photo's still image and paired MOV upload together as one item. The queue supports pausing, retrying, and continuing transfers in the background. Originals are stored in private Tencent Cloud COS, with thumbnails or compressed previews for browsing. [iOS uploads and background transfers](ios/README.md)

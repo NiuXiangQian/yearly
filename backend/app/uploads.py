@@ -17,6 +17,7 @@ from .storage import get_storage, verify_object
 from .cos_storage import UPLOAD_PART_SIZE
 from .config import settings
 from .visibility import visible_query
+from .family_updates import notify_family
 
 router = APIRouter(prefix="/api/uploads", tags=["uploads"])
 EXTENSIONS = {
@@ -454,5 +455,7 @@ def complete_upload(
     media = db.get(Media, task.media_id)
     if not remaining and media.status == "uploading":
         media.status = "active"
+        db.flush()
+        notify_family(db, media)
     db.commit()
     return {"status": "complete", "media_id": task.media_id}

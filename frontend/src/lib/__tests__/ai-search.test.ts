@@ -5,15 +5,16 @@ import AISearch from "../../components/AISearch.vue";
 import { api, searchMemories, type SearchPage } from "../api";
 vi.mock("../api", () => ({ api: vi.fn(), searchMemories: vi.fn(), localDate: (v: string) => v }));
 vi.mock("../../components/MotionDialog.vue", () => ({default: {template:'<div role="dialog"><slot /></div>'}}));
+vi.mock("../../components/EventEditor.vue", () => ({default: {props:["eventId"],template:'<div :data-event="eventId"></div>'}}));
 vi.mock("../../components/MediaDetail.vue", () => ({default: {props:["id"],template:'<div :data-detail="id"></div>'}}));
 vi.mock("../../components/MediaCard.vue", () => ({default: {props:["media"],emits:["open"],template:'<button class="test-media" @click="$emit(\'open\')">{{media.title}}</button>'}}));
 let app: ReturnType<typeof createApp>;
 afterEach(() => { app?.unmount(); document.body.innerHTML = ""; vi.resetAllMocks(); });
 async function mount(enabled=true, indexed=3, onLocate = vi.fn()) {
-  vi.mocked(api).mockResolvedValue({enabled,indexed,total:5,failed:0});
+  vi.mocked(api).mockImplementation(async path => path.startsWith("/timeline?") ? {items:[],next_cursor:null} : {enabled,indexed,total:5,failed:0});
   const host=document.createElement("div"); document.body.append(host);
   app=createApp(AISearch,{filters:{child_ids:[7],media_type:"video"},onLocate}); app.mount(host);
-  await vi.waitFor(()=>expect(host.textContent).toContain(`${indexed} / 5`));
+  await vi.waitFor(()=>expect(host.textContent).toContain(enabled ? `${indexed} / 5` : "画面搜索未开启"));
   const input=host.querySelector("input")!;
   input.value="小狗跑步";input.dispatchEvent(new Event("input",{bubbles:true}));await nextTick();
   return {host,input,form:host.querySelector("form")!,button:host.querySelector('button[type="submit"]') as HTMLButtonElement};
@@ -136,4 +137,35 @@ it("reads a result from split SSE chunks before receiving page metadata", async 
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+it("finds journal entries with AI off and reuses the submitted keyword on pagination", async () => {
+  const {host, input, form} = await mount(false);
+  vi.mocked(api).mockResolvedValueOnce({items:[{id:11,kind:"event",title:"小狗跑步的日记"}], next_cursor:"next"})
+    .mockResolvedValueOnce({items:[{id:12,kind:"media",title:"另一段记忆"}],next_cursor:null});
+  form.dispatchEvent(new Event("submit"));
+  await vi.waitFor(() => expect(host.textContent).toContain("小狗跑步的日记"));
+  expect(searchMemories).not.toHaveBeenCalled();
+  const buttons = () => Array.from(host.querySelectorAll<HTMLButtonElement>("button"));
+  buttons().find(b => b.textContent?.includes("小狗跑步的日记"))!.click();
+  await nextTick();
+  expect(host.querySelector('[data-event="11"]')).not.toBeNull();
+  input.value = "改变输入"; input.dispatchEvent(new Event("input"));
+  buttons().find(b => b.textContent?.includes("更多文字结果"))!.click();
+  await vi.waitFor(() => expect(host.textContent).toContain("另一段记忆"));
+  const params = new URL(vi.mocked(api).mock.calls.at(-1)![0], "https://local.invalid").searchParams;
+  expect(params.get("q")).toBe("小狗跑步");
+  expect(params.get("child_id")).toBe("7");
+  expect(params.get("cursor")).toBe("next");
+});
+
+it("keeps the scene match and time hint once when it also matches the title", async () => {
+  const {host,form} = await mount();
+  const item = {id:12,kind:"media",title:"小狗跑步"};
+  vi.mocked(api).mockResolvedValueOnce({items:[item],next_cursor:null});
+  vi.mocked(searchMemories).mockResolvedValue({search_id:"test",page:1,page_size:20,total:1,
+    items:[{...item,search_hit_seconds:3.5}]});
+  form.dispatchEvent(new Event("submit"));
+  await vi.waitFor(() => expect(host.textContent).toContain("从第 3.5 秒播放"));
+  expect(host.querySelectorAll(".test-media")).toHaveLength(1);
 });

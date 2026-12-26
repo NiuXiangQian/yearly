@@ -2,27 +2,25 @@
 
 [简体中文](../sharing.md) | **English** · [Home](../../README.en.md)
 
-Set **Allow sharing** during normal content editing. When creating a link, choose the profiles, date range, and lifetime.
+Preview guest-visible media, journals, dates, ages and counts before creating or copying a link. Previewing creates no public URL and records no visit. Changes to the reviewed selection can require a new preview. Dynamic scopes include newly eligible items until the link expires. [API](family-updates.md)
 
-- **File:** open its details, change **Allow sharing** in the existing edit form, and save.
-- **Folder:** open it, choose **Edit folder**, change **Allow sharing**, and save. Disabling a folder hides all its contents too.
-- **Timeline day:** toggle **Allow sharing this day** in the date action bar. It saves immediately and controls all files, folders, and diaries on that day.
-- **Diary:** change **Allow sharing** in its editor and save.
+- **Individual items** have separate family visibility and link-sharing controls. Turning off link sharing preserves signed-in access for authorized family members.
+- **Folders, timeline days and journals** hidden from family members are excluded from links. Per-item and batch restrictions still apply after a scope is made visible.
 - Administrators can set a **named batch** to **Administrators only** in the iOS batch settings. This hides the whole batch from family members and existing share links, including media added later. Making the batch visible again restores access subject to each item's, folder's, and day's settings.
 - A named batch also has an independent **Allow link sharing** setting. Turning it off hides the batch from public links. Signed-in family members retain access under their existing permissions. Dedicated batch links become unavailable when no shareable media remains and resume if access is restored before expiry.
 
-In timeline filters, select **Access → Sharing disabled** to find media you can view that is blocked from share links. Administrators can also select **Visible to administrators only** to find media hidden from family members. Both filters include restrictions inherited from a batch, folder, or archive day. The photo map uses the same access filter.
+In timeline filters, select **Access → Link sharing blocked** to find media you can view that is blocked from share links. Administrators can also select **Visible to administrators only** to find media hidden from family members. Both filters include restrictions inherited from a batch, folder, or archive day. The photo map uses the same access filter.
 
 Media records in the timeline, media list and detail, photo map results, and search results include `admin_only`, which accounts for visibility restrictions from the media item, batch, folder, and archive date. On iOS, a slashed eye indicates administrator-only media, which is also excluded from share links. A lock indicates a link sharing restriction alone.
 
-Sharing is allowed by default. These persistent settings apply to **all existing and new links**. A file is hidden if its parent folder or day disallows sharing, even when the file itself allows it. Enabling this option does not publish a link. Disabled content is visible only to administrators. Regular editors and viewers cannot see it in the signed-in management interface, timeline, search, folders, or diaries, even when they uploaded it themselves. Folder and day restrictions apply to their contents. Direct detail, preview, download, and edit requests enforce the same restrictions. Administrators retain access and can allow sharing again.
+Changes apply to **all existing and new share links**. Blocking link sharing for an item or named batch preserves access for authorized family members. An administrator-only setting or a hidden parent folder or day also prevents ordinary members, including the uploader, from accessing the item through lists, details, previews, downloads or editing. Allowing sharing again does not create a link.
 
 Click **Share timeline**:
 
 1. Choose **Earliest, One year ago, Six months ago, or Custom date** for the start. Earliest uses the first archive date among currently shareable content. Relative dates use the local calendar and clamp to valid month-end dates (February 29 becomes February 28 one year earlier). The end date is inclusive, with a Today shortcut. Main-page child, search, and media-type filters do not scope the share.
 2. **People to share** preselects child profiles. You can add other people or pets. Media and diaries linked to any selected profile appear once. Choose **All content** to include untagged items in the range. Selected-media shares on mobile can also be filtered by profile.
 3. Choose **1–168 hours (up to 7 days)** from successful creation.
-4. Create, copy, or preview the link. The server filters content using its saved sharing permissions.
+4. Review the guest preview, counts, photos and journal entries before creating and copying the link. Refresh the preview if content changes.
 5. Revoke links under **Manage recent shares**. Members manage their own links and can share their own content. Administrators manage all links and may share all authorized content. Day-wide sharing settings require an administrator. The list shows the latest 100. Viewers cannot create or modify sharing settings.
 
 Shares update with the timeline and saved permissions, including new content allowed for sharing. To change a link's date range, revoke it and create a new link.

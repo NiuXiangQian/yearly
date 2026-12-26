@@ -67,6 +67,7 @@ from .security import (
     DUMMY_HASH,
 )
 from .services import (
+    capture_stack_key,
     require_row,
     child_data,
     media_data,
@@ -95,6 +96,8 @@ from .uploads import router as upload_router
 from .ai_search import router as ai_search_router
 from .faces import router as face_router
 from .curation import router as curation_router
+from .family_updates import router as family_updates_router
+from . import web_push
 from .memory_interviews import router as interview_router
 from .pets import router as pet_router, detach_profile as detach_pet_profile
 from .folders import (
@@ -119,7 +122,8 @@ async def lifespan(app):
         not cfg.cookie_secure or not cfg.allowed_origin.startswith("https://")
     ):
         raise RuntimeError("生产环境需要 HTTPS 和 Secure Cookie")
-    yield
+    async with web_push.worker():
+        yield
 
 
 app = FastAPI(
@@ -139,6 +143,8 @@ app.include_router(ai_search_router)
 app.include_router(face_router)
 app.include_router(curation_router)
 app.include_router(interview_router)
+app.include_router(family_updates_router)
+app.include_router(web_push.router)
 app.include_router(pet_router)
 app.include_router(media_map_router)
 app.include_router(media_batches_router)
@@ -1156,43 +1162,44 @@ def timeline_boundary(ordering, position, *, before, inclusive=False):
     return or_(*alternatives)
 
 
-def timeline_media_positions(db, media_query, rows, order):
-    if not rows:
-        return {}
-    first = TimelineCursor(**dict(rows[0]), order=order)
-    media = media_query.subquery()
-    day = media.c.sort_day
-    prior_on_first_day = and_(
-        day == first.sort_day,
-        timeline_boundary(timeline_ordering(media, order), first, before=True),
-    )
-    # Count within the current filters, including days outside the loaded cursor window.
-    groups = db.execute(
-        select(day, func.count(), func.count(case((prior_on_first_day, 1))))
-        .group_by(day)
-        .order_by(day.is_(None), day.asc() if order == "asc" else day.desc())
-    ).all()
-    counts = {value: count for value, count, _ in groups}
-    previous_in_day = {value: earlier for value, _, earlier in groups}
+def timeline_overview(db, mixed, rows, order, include_dates, include_positions):
+    """Share the filtered day counts between the rail, total and media positions."""
+    media_rows = [r for r in rows if r["kind"] == "media"] if include_positions else []
+    if not media_rows and not include_dates:
+        return db.scalar(select(func.count()).select_from(mixed)), [], {}
+
+    day = mixed.c.sort_day
+    query = select(day, func.count())
+    if media_rows:
+        first = TimelineCursor(**dict(media_rows[0]), order=order)
+        is_media = mixed.c.kind == "media"
+        prior = and_(is_media, day == first.sort_day,
+                     timeline_boundary(timeline_ordering(mixed, order), first, before=True))
+        query = query.add_columns(func.count(case((is_media, 1))), func.count(case((prior, 1))))
+    groups = db.execute(query.group_by(day).order_by(day.is_(None), day.asc() if order == "asc" else day.desc())).all()
+    total = sum(row[1] for row in groups)
+    dates = sorted(row[0] for row in groups if row[0] is not None) if include_dates else []
+    if not media_rows:
+        return total, dates, {}
+
+    counts = {value: count for value, _, count, _ in groups}
+    previous = {value: earlier for value, _, _, earlier in groups}
     index = 0
-    for value, count, earlier in groups:
+    for value, _, count, earlier in groups:
         if value == first.sort_day:
             index += earlier
             break
         index += count
-    total = sum(counts.values())
     positions = {}
-    for row in rows:
+    media_total = sum(counts.values())
+    for row in media_rows:
         value = row["sort_day"]
         index += 1
-        previous_in_day[value] += 1
+        previous[value] += 1
         positions[row["id"]] = {
-            "index": index,
-            "total": total,
-            "day_index": previous_in_day[value],
-            "day_total": counts[value],
+            "index": index, "total": media_total, "day_index": previous[value], "day_total": counts[value]
         }
-    return positions
+    return total, dates, positions
 
 
 @app.get("/api/timeline")
@@ -1217,11 +1224,14 @@ def timeline(
     anchor_media_id: int | None = Query(default=None, ge=1),
     anchor_day: date | None = None,
     include_dates: bool = False,
+    years_only: bool = False,
     timezone_offset_minutes: int = Query(default=0, ge=-840, le=840),
     before: bool = False,
     order: Literal["asc", "desc"] = "desc",
     media_positions: bool = False,
     favorites_only: bool = False,
+    age_months: int | None = Query(None, ge=0, le=1440),
+    age_span: Literal["month", "year"] = "year",
     include_media_visits: bool = False,
     db=Depends(get_db),
     user=Depends(current_user),
@@ -1238,7 +1248,24 @@ def timeline(
 
     upload_order = date_basis == "upload"
     # These filters list individual media, including matches inside folders.
-    media_only = favorites_only or batch_name is not None or restriction is not None
+    if age_months is not None:
+        from dateutil.relativedelta import relativedelta
+
+        if len(child_id) != 1 or contains_me or date_basis != "capture" or start or end or status != "active":
+            raise HTTPException(422, "按年龄查看需要一份孩子档案和拍摄日期")
+        child = db.get(Child, child_id[0])
+        if (not child or child.status != "active" or not child.growth_enabled or not child.birthday
+                or not (child.profile_type == "child" or
+                        (child.profile_type == "person" and child.relationship == "孩子"))):
+            raise HTTPException(422, "请先为孩子填写生日并开启成长记录")
+        span = 12 if age_span == "year" else 1
+        # Compute both ends from the birthday so month-end clamping never accumulates.
+        try:
+            start = child.birthday + relativedelta(months=age_months)
+            end = child.birthday + relativedelta(months=age_months + span)
+        except (OverflowError, ValueError):
+            raise HTTPException(422, "年龄范围超出可用日期")
+    media_only = age_months is not None or favorites_only or batch_name is not None or restriction is not None
     group_folders = group_folders and not media_only and not contains_me
     if anchor_media_id is not None and (date_basis != "timeline" or group_folders):
         raise HTTPException(422, "只能在归档时间线定位影像")
@@ -1247,7 +1274,7 @@ def timeline(
     if before and anchor_media_id is None and anchor_day is None:
         raise HTTPException(422, "加载较新的记录需要归档位置")
     sort_time = Media.taken_at_local
-    sort_day = func.date(timeline_time())
+    sort_day = func.date(sort_time if age_months is not None else timeline_time())
     sort_position = Media.sort_order
     if upload_order:
         # The last verified resource completes the logical media. Restored records
@@ -1302,6 +1329,8 @@ def timeline(
     if owner_id is not None:
         media_query = media_query.where(Media.owner_id == owner_id)
         event_query = event_query.where(Event.created_by == owner_id)
+    if age_months is not None:
+        media_query = media_query.where(Media.time_unknown.is_(False))
     filter_time = sort_time if date_basis != "timeline" else timeline_time()
     if start:
         media_query = media_query.where(filter_time >= start)
@@ -1366,7 +1395,9 @@ def timeline(
             folder_query,
         ]
     mixed = (media_query if upload_order or media_only else union_all(*queries)).subquery()
-    total = db.scalar(select(func.count()).select_from(mixed))
+    if years_only:
+        year = func.year(mixed.c.sort_day)
+        return {"years": db.scalars(select(year).where(mixed.c.sort_day.is_not(None)).distinct().order_by(year.desc())).all()}
     ordering = timeline_ordering(mixed, order)
     sort_clauses = []
     for column, ascending, nullable in ordering:
@@ -1430,7 +1461,7 @@ def timeline(
         for f in db.scalars(
             select(TimelineFolder).where(TimelineFolder.id.in_(folder_ids))
         )
-    }
+    } if folder_ids else {}
     folder_counts = dict(
         db.execute(
             visible_query(select(Media.folder_id, func.count()), Media, user)
@@ -1441,7 +1472,7 @@ def timeline(
             )
             .group_by(Media.folder_id)
         ).all()
-    )
+    ) if folder_ids else {}
     # Fetch at most four matching thumbnails per visible folder in one MySQL 5.7 query.
     folder_previews = {fid: [] for fid in folder_ids}
     if folder_ids:
@@ -1470,25 +1501,29 @@ def timeline(
             folder_previews[media.folder_id].append(media_data(media))
     media_rows = select(Media).where(Media.id.in_(media_ids)).options(media_visibility_option())
     media_rows = media_rows.add_columns(Media.id.in_(favorites))
-    media_map = {m.id: (m, favorite) for m, favorite in db.execute(media_rows)}
+    media_map = {m.id: (m, favorite) for m, favorite in db.execute(media_rows)} if media_ids else {}
     media_visits = {}
     if include_media_visits and media_ids:
         media_visits = dict(db.execute(
             select(MediaVisit.media_id, MediaVisit.visit_count)
             .where(MediaVisit.media_id.in_(media_ids))
         ).all())
-    positions = timeline_media_positions(
-        db, media_query, [row for row in rows if row["kind"] == "media"], order
-    ) if media_positions and not group_folders else {}
+    total, dates, positions = timeline_overview(
+        db, mixed, rows, order, include_dates, media_positions and not group_folders
+    )
     event_map = {
         e.id: e for e in db.scalars(select(Event).where(Event.id.in_(event_ids)))
-    }
+    } if event_ids else {}
+    from .accounts import load_display_names
+    load_display_names(db, [m for m, _ in media_map.values()] + list(event_map.values()) + list(folder_map.values()))
     event_child_ids = [*child_id, own_profile] if own_profile is not None and child_id else child_id
     items = []
     for row in rows:
         if row["kind"] == "media":
             media, favorite = media_map[row["id"]]
             item = {**media_data(media), "kind": "media", "is_favorite": favorite}
+            if not upload_order:
+                item["capture_stack"] = capture_stack_key(media)
             if include_media_visits:
                 item["visit_count"] = media_visits.get(row["id"], 0)
             if row["id"] in positions:
@@ -1521,10 +1556,7 @@ def timeline(
         "page": page,
         "page_size": page_size,
         "next_cursor": next_cursor,
-        **({"dates": db.scalars(
-            select(mixed.c.sort_day).where(mixed.c.sort_day.is_not(None))
-            .distinct().order_by(mixed.c.sort_day)
-        ).all()} if include_dates else {}),
+        **({"dates": dates} if include_dates else {}),
         **({"previous_cursor": previous_cursor} if before else {}),
         "day_sharing": {
             row.timeline_date.isoformat(): row.share_allowed

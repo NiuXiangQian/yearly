@@ -87,6 +87,10 @@ private final class SessionHTTP: URLProtocol {
             else { body = Self.profilesJSON }
         case "/yearly/api/children/1":
             body = #"{"id":1,"name":"家庭成员","nickname":"新昵称","profile_type":"person","birthday":"2020-01-03","avatar_media_id":42,"status":"archived"}"#
+        case "/yearly/api/family/selection":
+            let payload = try! JSONSerialization.jsonObject(with: Self.bodyData(request)) as! [String: [Int]]
+            precondition(payload["ids"] == [43, 42, 44], "keep the caller's order and skip repeated IDs")
+            body = #"{"items":[{"kind":"media","id":43,"media_type":"video","visit_count":0},{"kind":"media","id":42,"media_type":"live_photo","timeline_day":"2018-01-03","visit_count":9}]}"#
         case "/yearly/api/media/42":
             body = request.url?.query == "include_media_visits=true"
                 ? #"{"id":42,"media_type":"live_photo","timeline_day":"2018-01-03","visit_count":9}"#
@@ -177,6 +181,9 @@ private final class SessionHTTP: URLProtocol {
             body = "{\"ok\":true,\"family_profile_id\":\(Self.familyProfileID.map(String.init) ?? "null")}"
         }
         if request.httpMethod != "GET", let failure = Self.writeFailure { status = 422; body = failure }
+        if request.url!.path == "/yearly/api/timeline", request.url!.query?.contains("years_only=true") == true {
+            body = #"{"years":[2026,2020]}"#
+        }
         if request.url!.path == "/yearly/api/timeline", status == 200,
            request.url!.query?.contains("include_dates=true") == true {
             body.removeLast()
@@ -545,14 +552,19 @@ private final class SessionHTTP: URLProtocol {
         timeline.focusOnUploads([43, 42, 42, 44])
         await timeline.loadIfNeeded()
         precondition(SessionHTTP.requests.dropFirst(beforeUploadReview).map { $0.url!.path } ==
-                     ["/yearly/api/media/42", "/yearly/api/media/43", "/yearly/api/media/44"])
-        precondition(timeline.items.map(\.stableID) == ["media-42", "media-43"] && timeline.cursor == nil)
-        precondition(timeline.items.map(\.day) == ["2018-01-03", "日期未知"])
-        precondition(timeline.visitCount(for: timeline.items[0]) == 9)
+                     ["/yearly/api/family/selection"])
+        precondition(timeline.items.map(\.stableID) == ["media-43", "media-42"] && timeline.cursor == nil)
+        precondition(timeline.items.map(\.day) == ["日期未知", "2018-01-03"])
+        precondition(timeline.visitCount(for: timeline.items[1]) == 9)
         let beforeUploadRefresh = SessionHTTP.requests.count
         await timeline.load(refresh: true)
-        precondition(SessionHTTP.requests.count == beforeUploadRefresh + 3, "refresh the focused upload details from the server")
+        precondition(SessionHTTP.requests.count == beforeUploadRefresh + 1, "refresh the focused upload details from the server")
 
+        let burst = (1...9).map { NativeTimelineItem(id: $0, kind: "media", capture_stack: $0 <= 4 ? "one" : nil) }
+        let cover = NativeCaptureStacks(burst, enabled: true, expanded: [], covers: ["one": 3])
+        precondition(cover.visible.map(\.id) == [3,5,6,7,8,9] && cover.groups["one"]?.count == 4)
+        precondition(NativeCaptureStacks(burst, enabled: true, expanded: ["one"], covers: [:]).visible.count == 9)
+        precondition(NativeCaptureStacks(burst, enabled: false, expanded: [], covers: [:]).visible.count == 9)
         let yearTimeline = NativeTimelineStore(session: session)
         precondition(yearTimeline.year == nil)
         await yearTimeline.load(refresh: true)
@@ -587,7 +599,7 @@ private final class SessionHTTP: URLProtocol {
         await yearTimeline.loadAvailableYears(refresh: true)
         let index = URLComponents(url: SessionHTTP.requests.last!.url!, resolvingAgainstBaseURL: false)!.queryItems!
         precondition(index.contains(URLQueryItem(name: "date_basis", value: "upload")))
-        precondition(index.contains(URLQueryItem(name: "include_dates", value: "true")))
+        precondition(index.contains(URLQueryItem(name: "years_only", value: "true")))
         precondition(!index.contains { ["start", "end", "child_id", "media_type", "owner_id", "batch_name"].contains($0.name) })
 
         timeline.focusOnUploads([])

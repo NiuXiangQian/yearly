@@ -17,6 +17,7 @@ const router = createRouter({
     },
     { path: "/login", component: () => import("./views/Login.vue") },
     { path: "/", component: () => import("./views/Timeline.vue") },
+    { path: "/family", component: () => import("./views/Family.vue") },
     { path: "/children", component: () => import("./views/Children.vue") },
     { path: "/upload", component: () => import("./views/Upload.vue") },
     { path: "/events", component: () => import("./views/Events.vue") },
@@ -38,7 +39,7 @@ router.beforeEach(async (to) => {
   if (to.meta.public) return;
   const yearly = useYearly();
   if (!yearly.user && !(await yearly.session()) && to.path !== "/login")
-    return "/login";
+    return to.path === "/family" ? "/login?inbox=1" : "/login";
   if ((to.meta.admin || to.path === "/backup") && yearly.user && !yearly.isAdmin) return "/settings";
   if (yearly.user && to.path === "/login") return "/";
 });

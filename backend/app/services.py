@@ -103,6 +103,21 @@ def child_data(child):
     return {**{c.name: getattr(child, c.name) for c in Child.__table__.columns}, **modification_data(child)}
 
 
+def capture_stack_key(media):
+    """A stable hint for reversible fast-shot folding, independent of pagination."""
+    from hashlib import sha256
+
+    taken = media.taken_at_local
+    if (media.media_type != "photo" or not taken or media.time_unknown or not media.device_model
+            or media.time_source in {"unknown", "manual"} or not media.owner_id):
+        return None
+    window = taken.replace(second=taken.second // 10 * 10, microsecond=0)
+    key = (media.owner_id, media.device_make, media.device_model, window.isoformat(),
+           media.timeline_date, media.folder_id, media.batch_name, media.admin_only,
+           media.link_share_allowed, media.batch_share_allowed, media.share_allowed)
+    return sha256(repr(key).encode()).hexdigest()[:24]
+
+
 def media_data(media, child_ids=None, detail=False):
     data = {**{c.name: getattr(media, c.name) for c in Media.__table__.columns}, **modification_data(media)}
     data["batch_hidden"] = media.batch_hidden

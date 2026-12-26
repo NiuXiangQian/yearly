@@ -227,7 +227,7 @@ fun SharesScreen(
                     enabled = !saving && people != null && (allProfiles || profileIds.isNotEmpty()) &&
                         (selection.isNotEmpty() || batchName.isNotEmpty() || validDates) &&
                         title.codePointCount(0, title.length) <= 120,
-                ) { Text(if (aiCopy) "选择卡片文案" else "创建链接") }
+                ) { Text("预览访客能看到的内容") }
                 Spacer(Modifier.height(24.dp))
             }
         }
@@ -245,7 +245,7 @@ fun SharesScreen(
             confirmButton = {
                 TextButton({
                     pending = ShareSubmission("/shares/${row.getInt("id")}/copy", json("hours" to hours.toInt()))
-                }) { Text(if (aiCopy) "选择卡片文案" else "创建链接") }
+                }) { Text("预览访客能看到的内容") }
             },
             dismissButton = { TextButton({ copySource = null }) { Text("取消") } },
         )
@@ -305,17 +305,39 @@ private fun ShareCopyChooser(
     close: () -> Unit, create: (JSONObject?) -> Unit,
 ) {
     var confirmed by remember { mutableStateOf(false) }
+    var preview by remember { mutableStateOf<JSONObject?>(null) }
+    var entries by remember { mutableStateOf(emptyList<JSONObject>()) }
+    var offset by remember { mutableIntStateOf(0) }
+    var attempt by remember { mutableIntStateOf(0) }
     var round by remember { mutableStateOf<JSONObject?>(null) }
     var selection by remember { mutableStateOf<Int?>(null) }
     var generation by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
+    LaunchedEffect(offset, attempt) {
+        loading = true
+        error = ""
+        try {
+            val data = if (request.copy) JSONObject() else JSONObject(request.body.toString()).apply {
+                remove("hours"); remove("preview_revision")
+            }
+            val page = api.write("${request.path}/preview?offset=$offset", "POST", data, invalidateLists = false)
+            if (offset > 0 && page.text("revision") != preview?.text("revision"))
+                error = "分享内容已变化，请重新预览。"
+            else {
+                entries = (if (offset == 0) emptyList() else entries) + page.objects("items")
+                preview = page
+            }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) { error = failure.message ?: "预览失败" }
+        finally { loading = false }
+    }
     LaunchedEffect(confirmed, generation) {
         if (!confirmed || !useAI) return@LaunchedEffect
         loading = true
         error = ""
         try {
-            val body = if (request.copy) JSONObject() else JSONObject(request.body.toString()).apply { remove("hours") }
+            val body = if (request.copy) JSONObject() else JSONObject(request.body.toString()).apply { remove("hours"); remove("preview_revision") }
             round?.let { body.put("previous_round", it.getString("round_token")) }
             round = api.write(request.optionsPath, "POST", body, invalidateLists = false)
             selection = null
@@ -337,9 +359,9 @@ private fun ShareCopyChooser(
         }
         AlertDialog(
             onDismissRequest = close,
-            title = { Text("确认分享范围") },
+            title = { Text("访客预览") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(range)
                     if (!request.copy) {
                         val count = body.ids("profile_ids").size
@@ -347,12 +369,37 @@ private fun ShareCopyChooser(
                     }
                     Text("链接有效期 ${body.getInt("hours")} 小时，持链接者可查看。")
                     if (useAI) Text("用于生成文案的内容摘要将发送给站点配置的 AI 服务。")
+                    preview?.let { page ->
+                        Text("${page.getInt("media_count")} 项影像 · ${page.getInt("event_count")} 篇日记")
+                        Text(if (page.getBoolean("dynamic")) "后续加入且符合范围的内容也会展示。" else "仅限所选影像。")
+                        entries.forEach { entry ->
+                            val file = entry.optionalInt("thumbnail_file_id")
+                            if (file != null) {
+                                val previewRow = JSONObject(entry.toString()).put("files", org.json.JSONArray().put(
+                                    json("id" to file, "file_role" to "original", "mime_type" to "image/jpeg",
+                                        "original_filename" to "", "file_size" to 0)))
+                                PreviewImage(api, Memory(previewRow), Modifier.fillMaxWidth().aspectRatio(4f / 3))
+                            }
+                            Text(entry.text("day") + " · " + entry.text("title"))
+                            if (entry.has("content")) Text(entry.text("content"))
+                            entry.objects("child_ages").forEach { Text(it.text("name") + " · " + it.text("age")) }
+                            HorizontalDivider()
+                        }
+                        page.optionalInt("next_offset")?.let { next ->
+                            TextButton({ offset = next }, enabled = !loading && error.isBlank()) { Text("查看更多") }
+                        }
+                    }
+                    if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (error.isNotBlank()) { Text(error); TextButton({ offset = 0; attempt++ }) { Text("重新预览") } }
                 }
             },
             confirmButton = {
                 TextButton({
+                    request.body.put("preview_revision", preview?.getString("revision"))
                     if (useAI) confirmed = true else create(null)
-                }, enabled = !saving) { Text(if (useAI) "生成文案" else "创建链接") }
+                }, enabled = !saving && !loading && entries.isNotEmpty() && error.isBlank()) {
+                    Text(if (useAI) "生成文案" else "创建链接")
+                }
             },
             dismissButton = { TextButton(close, enabled = !saving) { Text("返回检查") } },
         )

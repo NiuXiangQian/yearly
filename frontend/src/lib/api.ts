@@ -81,6 +81,7 @@ export interface SearchItem {
   title?: string;
   timeline_day?: string;
   search_description?: string;
+  search_hit_seconds?: number;
 }
 
 export interface SearchPage {

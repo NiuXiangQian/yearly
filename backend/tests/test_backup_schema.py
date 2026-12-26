@@ -32,10 +32,14 @@ def test_export_restore_stable_ids_and_relationships(context, archive_format):
         "/api/events",
         json={"title": "共同事件", "child_ids": [a["id"], b["id"]], "media_ids": [mid]},
     ).json()["id"]
+    note_url = f"/api/family/media/{mid}/notes"
+    assert context.client.post(note_url, json={"text": "海边的风很大。"}).is_success
     response = context.client.get("/api/export/manifest")
     assert response.status_code == 200
     document = response.json()
     assert document["format"] == "yearly"
+    assert document["tables"]["family_note"][0]["text"] == "海边的风很大。"
+    assert not set(document["tables"]).intersection({"web_push_target", "memory_preferences", "upload_notice"})
     document["format"] = archive_format
     assert (
         "sys_user" not in document["tables"]
@@ -61,6 +65,7 @@ def test_export_restore_stable_ids_and_relationships(context, archive_format):
     assert set(items["items"][0]["child_ids"]) == {a["id"], b["id"]}
     assert items["items"][0]["batch_hidden"] is True
     assert context.client.get("/api/media-batches/detail", params=batch_name).json()["note"] == "家庭资料"
+    assert context.client.get(note_url).json()["items"][0]["text"] == "海边的风很大。"
     event = context.client.get("/api/events/" + str(eid)).json()
     assert event["media_ids"] == [mid]
     assert set(event["child_ids"]) == {a["id"], b["id"]}

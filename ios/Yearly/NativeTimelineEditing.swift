@@ -333,6 +333,11 @@ struct NativeDiaryEditor: View {
     @State private var deleting = false
     @State private var failure = ""
 
+    private var draftKey: String {
+        let selected = (request?.items ?? []).map { String($0.id) }.sorted().joined(separator: ",")
+        return "diary-draft|\(session.cacheScope ?? "")|\(request?.day ?? "")|\(selected)"
+    }
+
     private struct Diary: Decodable {
         let title: String
         let content: String
@@ -367,7 +372,14 @@ struct NativeDiaryEditor: View {
                             TextField("", text: $content, prompt: NativeTheme.inputPrompt("记录这段回忆"), axis: .vertical)
                                 .lineLimit(4...12)
                         }
-                        Toggle("允许分享日记", isOn: $allowed)
+                        Toggle("家人可见并可通过外链分享", isOn: $allowed)
+                        if existing == nil {
+                            Button("保存标题和正文到本机草稿") {
+                                UserDefaults.standard.set(["title": title, "content": content], forKey: draftKey)
+                                dismiss()
+                            }.disabled(title.isEmpty && content.isEmpty)
+                            Text("再次从相同日期和影像写日记时恢复草稿。").font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                     Section("时间") {
                         Toggle("设置开始时间", isOn: $useStart)
@@ -453,6 +465,12 @@ struct NativeDiaryEditor: View {
                 permitted = session.canEdit
                 linked = request?.items ?? []
                 linkedIDs = linked.map(\.id)
+                people = Set(linked.flatMap { $0.child_ids ?? $0.children?.map(\.id) ?? [] })
+                    .intersection(profiles.map(\.id))
+                cover = linkedIDs.first
+                if let draft = UserDefaults.standard.dictionary(forKey: draftKey) as? [String: String] {
+                    title = draft["title"] ?? ""; content = draft["content"] ?? ""
+                }
                 if let day = request?.day, let date = NativeLocalDateTime.date(day + "T00:00:00") {
                     start = date; end = date; useStart = true
                 }
@@ -479,6 +497,7 @@ struct NativeDiaryEditor: View {
                 ]
                 try await session.write(existing.map { "/events/\($0.id)" } ?? "/events", method: existing == nil ? "POST" : "PUT", json: payload)
             }
+            if existing == nil { UserDefaults.standard.removeObject(forKey: draftKey) }
             onSaved()
             dismiss()
         } catch { failure = friendly(error) }
@@ -515,8 +534,8 @@ struct NativeDaySettings: View {
             Form {
                 if dated {
                     Section {
-                        Toggle("允许分享当天", isOn: Binding(get: { store.daySharing[day] ?? true }, set: { allowed in
-                            Task { await perform("当天分享设置已保存") { try await store.setDaySharing(day, allowed: allowed) } }
+                        Toggle("当天内容对家人可见并可通过外链分享", isOn: Binding(get: { store.daySharing[day] ?? true }, set: { allowed in
+                            Task { await perform("当天可见范围已保存") { try await store.setDaySharing(day, allowed: allowed) } }
                         })).disabled(!store.session.isAdmin)
                         NavigationLink("当天设置修改日志") { NativeAuditView(session: store.session, resourceType: "timeline_day", resourceID: day) }
                     } footer: { Text("管理员可设置当天的分享权限。关闭后，这一天的内容会从现有及新建分享中隐藏。") }
@@ -605,7 +624,7 @@ private struct NativeFolderEditor: View {
                 }
                 .disabled(!editable)
                 if folder != nil {
-                    Toggle("允许分享文件夹及其内容", isOn: $allowed).disabled(!editable)
+                    Toggle("家人可见并可通过外链分享", isOn: $allowed).disabled(!editable)
                     if editable { Button("删除文件夹", role: .destructive) { deleting = true } }
                     if let folder {
                         if !editable { Label("已锁定", systemImage: "lock.fill") }

@@ -17,9 +17,10 @@ import { useYearly } from "../stores/yearly";
 import ChildPicker from "./ChildPicker.vue";
 import FaceReview from "./FaceReview.vue";
 import MediaViewer from "./MediaViewer.vue";
+import FamilyNotes from "./FamilyNotes.vue";
 const historyOpen = ref(false);
-const props = defineProps<{ id: number | null }>(),
-  emit = defineEmits(["close", "saved"]);
+const props = defineProps<{ id: number | null; collection?: any[]; initialSeconds?: number }>(),
+  emit = defineEmits(["close", "saved", "move"]);
 const yearly = useYearly(),
   media = ref<any>(),
   form = ref<any>({}),
@@ -27,7 +28,17 @@ const yearly = useYearly(),
 const editable = computed(() => yearly.canEdit && media.value?.can_edit !== false);
 const downloadStates = ref<Record<number, MediaResource>>({});
 const restoringFile = ref<number | null>(null);
-const faceBusy = ref(false);
+const faceBusy = ref(false), notesOpen = ref(false), favoriting = ref(false);
+const index = computed(() => props.collection?.findIndex(row => row.id === props.id) ?? -1);
+async function toggleFavorite() {
+  if (favoriting.value || !media.value) return;
+  const row = media.value;
+  favoriting.value = true;
+  try {
+    const result = await api("/media/" + row.id + "/favorite", { method: row.is_favorite ? "DELETE" : "PUT" });
+    row.is_favorite = result.is_favorite;
+  } catch (e) { notify(e); } finally { favoriting.value = false; }
+}
 watch(
   () => props.id,
   async (id, _, onCleanup) => {
@@ -37,10 +48,11 @@ watch(
     });
     media.value = null;
     faceBusy.value = false;
+    notesOpen.value = false;
     downloadStates.value = {};
     if (!id) return;
     try {
-      const value = await api(`/media/${id}`);
+      const value = await api(`/media/${id}`, { cache: "no-store" });
       if (!active) return;
       media.value = value;
       form.value = {
@@ -133,11 +145,24 @@ async function trash() {
     @close="emit('close')"
     ><div v-if="media" class="detail-layout">
       <div class="detail-viewer">
-        <MediaViewer :key="media.id" :media="media" />
+        <MediaViewer :key="media.id" :media="media" :initial-seconds="initialSeconds" />
       </div>
       <div class="detail-info">
-        <span class="eyebrow">A MOMENT TO KEEP</span>
-        <p v-if="!editable" class="notice">{{ t("已锁定，只能编辑自己添加的内容。") }}</p>
+        <div class="family-actions">
+          <button class="button" :disabled="favoriting" :aria-pressed="media.is_favorite" @click="toggleFavorite">
+            {{ media.is_favorite ? "♥ " + t("取消收藏") : "♡ " + t("收藏") }}
+          </button>
+          <template v-if="collection && index >= 0">
+            <button class="icon-button" :aria-label="t('上一项')" :disabled="index < 1" @click="emit('move', collection[index-1])">‹</button>
+            <span>{{ index + 1 }} / {{ collection.length }}</span>
+            <button class="icon-button" :aria-label="t('下一项')" :disabled="index + 1 >= collection.length" @click="emit('move', collection[index+1])">›</button>
+          </template>
+        </div>
+        <details @toggle="notesOpen = ($event.target as HTMLDetailsElement).open">
+          <summary>{{ t("家人补记") }}</summary>
+          <FamilyNotes v-if="notesOpen" :id="media.id" :key="media.id" />
+        </details>
+        <p v-if="yearly.canEdit && !editable" class="notice">{{ t("已锁定，只能编辑自己添加的内容。") }}</p>
         <p class="muted">{{ t("上传人") }} · {{ media.owner_name || t("历史记录") }}<br />{{ t("修改人") }} · {{ media.updated_by_name || t("暂无记录") }}</p>
         <h2>{{ media.title || media.batch_name || t("珍藏的瞬间") }}</h2>
         <p class="muted">
@@ -161,7 +186,7 @@ async function trash() {
               v-model="form.link_share_allowed"
               type="checkbox"
               :disabled="!editable"
-            />{{ t("允许分享") }}</label
+            />{{ t("允许通过外链分享") }}</label
           >
           <label class="checkbox-label">
             <input v-model="form.share_allowed" type="checkbox" :true-value="false" :false-value="true" :disabled="!editable" />

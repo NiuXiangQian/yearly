@@ -8,6 +8,8 @@ const props = defineProps<{
   selected?: boolean;
   selection?: boolean;
   thumbnail?: boolean;
+  eager?: boolean;
+  hideLock?: boolean;
 }>();
 const emit = defineEmits(["open", "select", "longpress"]);
 const root = ref<HTMLElement>(),
@@ -41,7 +43,7 @@ onMounted(() => {
         failed.value = true;
       }
     },
-    { rootMargin: "250px" },
+    { rootMargin: props.eager ? "10000px" : "250px" },
   );
   if (root.value) observer.observe(root.value);
 });
@@ -69,7 +71,7 @@ function move(e: PointerEvent) {
   if (Math.hypot(e.clientX - touchStart.x, e.clientY - touchStart.y) > 10)
     cancel();
 }
-function click(e: MouseEvent) {
+function click(e: MouseEvent | KeyboardEvent) {
   if (long) {
     long = false;
     return;
@@ -89,6 +91,11 @@ function click(e: MouseEvent) {
       'has-title': !thumbnail && media.title?.trim(),
     }"
     :data-media-id="media.id"
+    tabindex="0"
+    role="button"
+    :aria-label="media.title || media.batch_name || t('查看影像')"
+    @keydown.enter.prevent="click"
+    @keydown.space.prevent="click"
     @click="click"
     @pointerdown="press"
     @pointerup="cancel"
@@ -97,7 +104,7 @@ function click(e: MouseEvent) {
     @contextmenu.prevent
   >
     <div class="media-visual">
-      <span v-if="media.can_edit === false" class="content-lock" :title="t('已锁定，只能编辑自己添加的内容。')"><LockKeyhole :size="13" />{{ t("已锁定") }}</span>
+      <span v-if="media.can_edit === false && !hideLock" class="content-lock" :title="t('已锁定，只能编辑自己添加的内容。')"><LockKeyhole :size="13" />{{ t("已锁定") }}</span>
       <div v-if="!loaded && !failed" class="skeleton"></div>
       <img
         :draggable="false"
@@ -105,7 +112,7 @@ function click(e: MouseEvent) {
         :src="url"
         class="preview-image"
         :class="{ 'is-loaded': loaded }"
-        loading="lazy"
+        :loading="eager ? 'eager' : 'lazy'"
         :alt="media.title || t('家庭影像')"
         @load="loaded = true"
         @error="failed = true"

@@ -73,7 +73,7 @@ async function login() {
       captcha_position: position.value,
     });
     setCSRF(yearly.user.csrf_token);
-    router.push("/");
+    router.replace(router.currentRoute.value.query.inbox === "1" ? "/family" : "/");
   } catch (e) {
     error.value = e instanceof Error ? e.message : t("操作失败");
     await refresh();

@@ -57,6 +57,10 @@
 		B00000000000000000000037 /* UploadTaskPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000037 /* UploadTaskPreview.swift */; };
 		B00000000000000000000006 /* NativeSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000006 /* NativeSession.swift */; };
 		B00000000000000000000007 /* NativeTimeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000007 /* NativeTimeline.swift */; };
+		B000000000000000000000D4 /* NativeFamilyAge.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000000000000000000000D4 /* NativeFamilyAge.swift */; };
+		B000000000000000000000D3 /* NativeFamilyMemories.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000000000000000000000D3 /* NativeFamilyMemories.swift */; };
+		B000000000000000000000D2 /* NativeFamilyNotes.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000000000000000000000D2 /* NativeFamilyNotes.swift */; };
+		B000000000000000000000D1 /* NativeFamilyUpdates.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000000000000000000000D1 /* NativeFamilyUpdates.swift */; };
 		B00000000000000000000008 /* NativeTimelineStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000008 /* NativeTimelineStore.swift */; };
 		B00000000000000000000009 /* NativeSharingStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000009 /* NativeSharingStore.swift */; };
 		B00000000000000000000010 /* NativeSharingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000010 /* NativeSharingView.swift */; };
@@ -149,6 +153,10 @@
 		A00000000000000000000037 /* UploadTaskPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UploadTaskPreview.swift; sourceTree = "<group>"; };
 		A00000000000000000000006 /* NativeSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeSession.swift; sourceTree = "<group>"; };
 		A00000000000000000000007 /* NativeTimeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeTimeline.swift; sourceTree = "<group>"; };
+		A000000000000000000000D4 /* NativeFamilyAge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeFamilyAge.swift; sourceTree = "<group>"; };
+		A000000000000000000000D3 /* NativeFamilyMemories.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeFamilyMemories.swift; sourceTree = "<group>"; };
+		A000000000000000000000D2 /* NativeFamilyNotes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeFamilyNotes.swift; sourceTree = "<group>"; };
+		A000000000000000000000D1 /* NativeFamilyUpdates.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeFamilyUpdates.swift; sourceTree = "<group>"; };
 		A00000000000000000000008 /* NativeTimelineStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeTimelineStore.swift; sourceTree = "<group>"; };
 		A00000000000000000000009 /* NativeSharingStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeSharingStore.swift; sourceTree = "<group>"; };
 		A00000000000000000000010 /* NativeSharingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeSharingView.swift; sourceTree = "<group>"; };
@@ -269,6 +277,10 @@
 				A00000000000000000000005 /* NativeUploadView.swift */,
 				A00000000000000000000037 /* UploadTaskPreview.swift */,
 				A00000000000000000000007 /* NativeTimeline.swift */,
+				A000000000000000000000D4 /* NativeFamilyAge.swift */,
+				A000000000000000000000D3 /* NativeFamilyMemories.swift */,
+				A000000000000000000000D2 /* NativeFamilyNotes.swift */,
+				A000000000000000000000D1 /* NativeFamilyUpdates.swift */,
 				A00000000000000000000006 /* NativeSession.swift */,
 				F00000000000000000000018 /* Assets.xcassets */,
 				F00000000000000000000019 /* PrivacyInfo.xcprivacy */,
@@ -435,6 +447,10 @@
 				B00000000000000000000009 /* NativeSharingStore.swift in Sources */,
 				B00000000000000000000008 /* NativeTimelineStore.swift in Sources */,
 				B00000000000000000000007 /* NativeTimeline.swift in Sources */,
+				B000000000000000000000D4 /* NativeFamilyAge.swift in Sources */,
+				B000000000000000000000D3 /* NativeFamilyMemories.swift in Sources */,
+				B000000000000000000000D2 /* NativeFamilyNotes.swift in Sources */,
+				B000000000000000000000D1 /* NativeFamilyUpdates.swift in Sources */,
 				B00000000000000000000006 /* NativeSession.swift in Sources */,
 				B00000000000000000000000 /* UploadCore.swift in Sources */,
 				B00000000000000000000001 /* UploadAPI.swift in Sources */,

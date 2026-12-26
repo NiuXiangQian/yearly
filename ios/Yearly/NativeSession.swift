@@ -313,6 +313,16 @@ struct LoginCaptcha: Decodable {
         localCache.clear(scope: cacheScope, category: Self.mediaVisitCacheCategory)
         mediaVisited.send((id, visit.visit_count))
     }
+    // Read-only family accounts also own their inbox and recall preferences.
+    func personal<T: Decodable>(_ path: String, method: String = "POST", json: [String: Any]) async throws -> T {
+        guard account != nil, ["/family/updates/read", "/family/preferences", "/family/selection"].contains(path) else {
+            throw NativeAPIError(status: 403, message: "操作不可用。")
+        }
+        let current = generation
+        let (data, _) = try await send(path, method: method, body: JSONSerialization.data(withJSONObject: json))
+        guard current == generation else { throw CancellationError() }
+        return try JSONDecoder().decode(T.self, from: data)
+    }
     func write(_ path: String, method: String = "PUT", json: [String: Any]) async throws {
         guard canEdit else { throw NativeAPIError(status: 403, message: "此账号为只读账号。") }
         _ = try await send(path, method: method, body: JSONSerialization.data(withJSONObject: json))

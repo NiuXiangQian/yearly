@@ -12,8 +12,16 @@ import {
   Check,
 } from "lucide-vue-next";
 import { useYearly } from "../stores/yearly";
-import { bytes, sitePath } from "../lib/api";
+import { ref, onMounted } from "vue";
+import { api, bytes, sitePath } from "../lib/api";
 const yearly = useYearly();
+const health = ref<any>(), failure = ref("");
+async function loadHealth() {
+  if (!yearly.isAdmin) return;
+  failure.value = "";
+  try { health.value = await api("/family/health"); } catch (e) { failure.value = (e as Error).message; }
+}
+onMounted(loadHealth);
 </script>
 <template>
   <PageHeading :title="t('备份与导出')" />
@@ -21,7 +29,19 @@ const yearly = useYearly();
     {{ t("备份与导出由家庭管理员管理。请联系管理员获取家庭数据。") }}
   </div>
   <template v-else
-    ><div class="backup-banner">
+    >
+    <section class="notice">
+      <strong>{{ t("存储与备份") }}</strong>
+      <p v-if="failure" role="alert">{{ failure }} <button class="button" @click="loadHealth">{{ t("重试") }}</button></p>
+      <template v-if="health">
+        <p>{{ t("已完成") }} {{ health.complete }} · {{ bytes(health.bytes) }} · {{ t("未完成") }} {{ health.pending }}</p>
+        <p v-for="kind in ['backup','verify']" :key="kind">
+          {{ t(kind === "backup" ? "最近备份" : "最近完整性校验") }} ·
+          {{ health.checks[kind] ? health.checks[kind].at.slice(0,16).replace("T"," ") + " UTC · " + health.checks[kind].count : t("暂无成功记录") }}
+        </p>
+      </template>
+    </section>
+    <div class="backup-banner">
       <div class="backup-symbol">
         <FolderArchive :size="42" stroke-width="1.4" />
       </div>

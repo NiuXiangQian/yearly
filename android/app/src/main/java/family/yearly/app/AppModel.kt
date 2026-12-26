@@ -18,6 +18,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 
 class YearlyApplication : Application() {
@@ -41,7 +43,7 @@ class YearlyApplication : Application() {
 }
 
 enum class MediaRestriction(val parameter: String, val label: String) {
-    SHARING_BLOCKED("sharing_blocked", "禁止分享"),
+    SHARING_BLOCKED("sharing_blocked", "禁止外链分享"),
     ADMIN_ONLY("admin_only", "仅管理员可见"),
 }
 
@@ -51,6 +53,7 @@ data class TimelineFilter(
     val type: String = "",
     val restriction: MediaRestriction? = null,
     val people: Set<Int> = emptySet(),
+    val matchAll: Boolean = false,
     val uploader: Int? = null,
     val start: String = "",
     val end: String = "",
@@ -91,6 +94,7 @@ data class TimelineFilter(
         restriction?.let { values += "restriction" to it.parameter }
         uploader?.let { values += "owner_id" to it.toString() }
         people.sorted().forEach { values += "child_id" to it.toString() }
+        if (matchAll && people.size > 1) values += "match" to "all"
         values += dateParameters()
         if (byUpload) {
             values += "date_basis" to "upload"
@@ -117,6 +121,23 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     var error by mutableStateOf("")
     var tab by mutableStateOf(0)
+    var openInbox by mutableStateOf(false)
+    var unread by mutableIntStateOf(0)
+        private set
+    var latestNotice by mutableIntStateOf(0)
+        private set
+    private val noticeWrites = Mutex()
+    var inboxVersion = 0
+        private set
+
+    fun receivedSummary(scope: String, value: JSONObject) {
+        if (api.scope != scope || api.account.value == null) return
+        inboxVersion++
+        unread = value.getInt("unread")
+        latestNotice = value.getInt("latest_id")
+        FamilyAlerts.observe(yearlyApplication, scope, value, false)
+    }
+
     var sharedMedia by mutableStateOf<List<Uri>>(emptyList())
     var memories by mutableStateOf<List<Memory>>(emptyList())
     var profiles by mutableStateOf<List<Profile>>(emptyList())
@@ -164,6 +185,11 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 if (account == null && previous != null) {
                     if (api.sessionMessage.isNotBlank()) error = api.sessionMessage
                     uploads.pauseAll()
+                    FamilyAlerts.clear(yearlyApplication)
+                    unread = 0
+                    latestNotice = 0
+                    openInbox = false
+                    inboxVersion++
                     memories = emptyList()
                     profiles = emptyList()
                     uploaders = emptyList()
@@ -249,10 +275,10 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         val byUpload = filter.byUpload
         val params = TimelineFilter(byUpload = byUpload).parameters().filter {
             it.first !in setOf("page_size", "media_positions")
-        } + listOf("page_size" to "1", "include_dates" to "true")
+        } + ("years_only" to "true")
         val page = api.getObject(YearlyApi.query("/timeline", params), refresh)
         if (ticket == yearRequest && accountScope == api.scope && byUpload == filter.byUpload) {
-            availableYears = page.strings("dates").mapNotNull { it.take(4).toIntOrNull() }.distinct().sortedDescending()
+            availableYears = page.ids("years").sortedDescending()
         }
     }
 
@@ -285,6 +311,12 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                     if (requested.emptyRange) return TimelinePage(emptyList(), 0, null, null, emptyList(), emptyMap())
                     val query = buildList {
                         addAll(params)
+                        api.account.value?.familyProfileId?.let { me ->
+                            if (!requested.trash && me in requested.people && (requested.people.size == 1 || requested.matchAll)) {
+                                add("contains_me" to "true")
+                                add("expected_family_profile_id" to me.toString())
+                            }
+                        }
                         cursor?.let { add("cursor" to it) }
                         if (before) add("before" to "true")
                         if (includeDates) add("include_dates" to "true")
@@ -360,6 +392,21 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                     loadingPage = null
                     loading = false
                 }
+            }
+        }
+    }
+
+    fun markNoticesRead(ids: List<Int>, done: () -> Unit = {}) {
+        if (ids.isEmpty()) return
+        val scope = api.scope
+        run {
+            noticeWrites.withLock {
+                for (chunk in ids.distinct().chunked(200)) {
+                    if (scope != api.scope) return@withLock
+                    val data = api.write("/family/updates/read", "POST", json("ids" to chunk), invalidateLists = false)
+                    receivedSummary(scope, data)
+                }
+                if (scope == api.scope) done()
             }
         }
     }

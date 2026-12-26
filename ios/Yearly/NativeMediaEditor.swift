@@ -297,7 +297,7 @@ struct NativeMediaInfo: View {
             NativeFormField(title: "标签", hint: "多个标签用逗号分隔。") {
                 TextField("", text: $tags)
             }
-            Toggle("允许分享", isOn: Binding(get: { draft?.link_share_allowed ?? true }, set: { draft?.link_share_allowed = $0 }))
+            Toggle("允许通过外链分享", isOn: Binding(get: { draft?.link_share_allowed ?? true }, set: { draft?.link_share_allowed = $0 }))
             Toggle("仅管理员可见", isOn: Binding(get: { draft?.share_allowed == false }, set: { draft?.share_allowed = !$0 }))
             if current.batch_hidden == true {
                 Label("所属批次仅管理员可见", systemImage: "eye.slash")

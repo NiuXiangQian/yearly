@@ -25,6 +25,7 @@
                 <data android:mimeType="video/*" />
             </intent-filter>
         </activity>
+        <service android:name=".FamilyRefreshJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false" />
         <service android:name=".UploadService" android:exported="false"
             android:foregroundServiceType="dataSync" />
         <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.files"

@@ -106,7 +106,7 @@ fun MediaEditor(model: AppModel, memory: Memory, close: () -> Unit, locate: (Mem
         Field("地点", location) { location = it }
         Field("纬度", latitude) { latitude = it }
         Field("经度", longitude) { longitude = it }
-        ToggleRow("允许分享", share) { share = it }
+        ToggleRow("允许通过外链分享", share) { share = it }
         ToggleRow("仅管理员可见", adminsOnly) { adminsOnly = it }
         if (row.optBoolean("batch_hidden")) {
             Text("所属批次仅管理员可见", style = MaterialTheme.typography.bodySmall)
@@ -289,8 +289,11 @@ fun EventScreen(
         }
         return
     }
-    var title by remember { mutableStateOf(value.text("title")) }
-    var content by remember { mutableStateOf(value.text("content")) }
+    val drafts = model.getApplication<YearlyApplication>().getSharedPreferences("diary-drafts", 0)
+    val draftKey = model.api.scope + "|" + destination.day + "|" + destination.ids.sorted().joinToString(",")
+    val draft = if (existing == null) JSONObject(drafts.getString(draftKey, "{}") ?: "{}") else value
+    var title by remember { mutableStateOf(draft.text("title")) }
+    var content by remember { mutableStateOf(draft.text("content")) }
     var start by remember {
         mutableStateOf(
             value.text(
@@ -300,9 +303,11 @@ fun EventScreen(
         )
     }
     var end by remember { mutableStateOf(value.text("end_at")) }
-    var children by remember { mutableStateOf(value.ids("child_ids")) }
+    var children by remember { mutableStateOf(value.ids("child_ids").ifEmpty {
+        destination.collection.flatMap { it.childIds }.toSet()
+    }) }
     var mediaIds by remember { mutableStateOf(value.ids("media_ids").ifEmpty { destination.ids }) }
-    var cover by remember { mutableStateOf(value.optionalInt("cover_media_id")) }
+    var cover by remember { mutableStateOf(value.optionalInt("cover_media_id") ?: destination.ids.firstOrNull()) }
     var share by remember { mutableStateOf(value.optBoolean("share_allowed", true)) }
     var chooser by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
@@ -327,14 +332,19 @@ fun EventScreen(
                     "share_allowed" to share,
                 ),
             )
+            if (existing == null) drafts.edit().remove(draftKey).apply()
             close()
         },
     ) {
+        if (existing == null) TextButton({
+            drafts.edit().putString(draftKey, json("title" to title, "content" to content).toString()).apply()
+            close()
+        }, enabled = title.isNotEmpty() || content.isNotEmpty()) { Text("保存标题和正文到本机草稿") }
         Field("日记标题", title) { title = it }
         Field("写下这一天的回忆", content, multiline = true) { content = it }
         Field("开始时间，例如 2026-11-10T12:00:00", start) { start = it }
         Field("结束时间，可留空", end) { end = it }
-        ToggleRow("允许分享", share) { share = it }
+        ToggleRow("家人可见并可通过外链分享", share) { share = it }
         SectionTitle("人物与宠物")
         PeoplePicker(model, children) { children = it }
         OutlinedButton({ chooser = true }) { Text("选择关联影像 · ${mediaIds.size} 项") }

@@ -60,20 +60,37 @@ def validate_account_profile(db, profile_id, user_id=None):
         raise HTTPException(409, "该家人档案已关联其他账号")
 
 
+def load_display_names(db, rows):
+    """Read just the names referenced by the current page within this request."""
+    ids = {uid for row in rows for uid in (getattr(row, "owner_id", None), getattr(row, "created_by", None),
+                                          row.updated_by) if uid}
+    ids.update(uid for row in rows if isinstance(row, Media) for child in row.children
+               for uid in (child.owner_id, child.updated_by) if uid)
+    db.info["display_names"] = {uid: nickname or username for uid, nickname, username in
+        db.execute(select(User.id, User.nickname, User.username).where(User.id.in_(ids)))} if ids else {}
+
+
 def modification_data(row):
     db = object_session(row)
     actor = db.info.get("actor") if db else None
-    modifier = db.get(User, row.updated_by) if db and row.updated_by else None
+    def display_name(uid):
+        if not db or not uid:
+            return None
+        names = db.info.get("display_names", {})
+        if uid in names:
+            return names[uid]
+        user = db.get(User, uid)
+        return user.display_name if user else None
+
     owner_id = (
         row.created_by
         if isinstance(row, (Event, TimelineShare))
         else getattr(row, "owner_id", None)
     )
-    owner = db.get(User, owner_id) if db and owner_id else None
     return {
         "can_edit": can_edit(actor, row),
-        "owner_name": owner.display_name if owner else None,
-        "updated_by_name": modifier.display_name if modifier else None,
+        "owner_name": display_name(owner_id),
+        "updated_by_name": display_name(row.updated_by),
     }
 
 

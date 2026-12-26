@@ -33,12 +33,13 @@ struct NativeSharingView: View {
     }
     private enum Route: Hashable {
         case selection, history
+        case preview(PendingShare, Bool)
         case cardCopy(PendingShare)
         case link(Int, newlyCreated: Bool)
     }
     private enum PendingShare: Hashable {
         case new(NativeShareDraft, NativeShareDuration)
-        case copy(Int, NativeShareDuration)
+        case copy(Int, NativeShareDuration, String?)
     }
     private struct Bounds: Decodable { let earliest: String?; let latest: String? }
 
@@ -62,7 +63,6 @@ struct NativeSharingView: View {
     @State private var latest: Date?
     @State private var dateRangeError = ""
     @State private var loadingRange = false
-    @State private var confirming = false
     @State private var creating = false
     @State private var creationError = ""
 
@@ -95,7 +95,7 @@ struct NativeSharingView: View {
     private var selectionError: String? {
         guard let selectedItems else { return nil }
         if !(1...200).contains(selectedItems.count) { return "请选择 1 至 200 项影像。" }
-        if selectedItems.contains(where: \.sharingLocked) { return "请返回时间线，取消选择禁止分享的影像。" }
+        if selectedItems.contains(where: \.sharingLocked) { return "请返回时间线，取消选择禁止外链分享的影像。" }
         return nil
     }
 
@@ -158,7 +158,9 @@ struct NativeSharingView: View {
                             .font(.footnote).foregroundStyle(NativeTheme.inputError)
                     }
                     Button {
-                        confirming = true
+                        let draft = NativeShareDraft(title: title, start: resolvedStart ?? start, end: end,
+                            mediaIDs: selectedItems?.map(\.id), batchName: batch?.name, profileIDs: selectedProfiles.map(\.id))
+                        path.append(.preview(.new(draft, duration), generateCardCopy))
                     } label: {
                         HStack {
                             if creating {
@@ -166,7 +168,7 @@ struct NativeSharingView: View {
                                 Text("正在创建…")
                             } else {
                                 Image(systemName: generateCardCopy ? "text.bubble" : "link").accessibilityHidden(true)
-                                Text(generateCardCopy ? "选择卡片文案" : "创建链接")
+                                Text("预览访客能看到的内容")
                             }
                         }
                         .frame(maxWidth: .infinity)
@@ -179,24 +181,10 @@ struct NativeSharingView: View {
                 .frame(maxWidth: .infinity)
                 .background(.bar)
             }
-            .alert(generateCardCopy ? "确认分享范围" : "确认创建分享链接", isPresented: $confirming) {
-                Button(generateCardCopy ? "生成文案" : "创建链接") {
-                    let draft = NativeShareDraft(title: title, start: resolvedStart ?? start, end: end,
-                        mediaIDs: selectedItems?.map(\.id), batchName: batch?.name, profileIDs: selectedProfiles.map(\.id))
-                    let share = PendingShare.new(draft, duration)
-                    Task { creationError = await proceed(with: share, useAI: generateCardCopy) }
-                }
-                Button("返回检查", role: .cancel) { }
-            } message: {
-                let scope = batch.map { "「\($0.name)」批次中获准分享的影像" }
-                    ?? selectedItems.map { "所选 \($0.count) 项影像" }
-                    ?? "\(NativeDay.string(resolvedStart ?? start)) 至 \(NativeDay.string(end)) 的回忆"
-                let people = allProfiles ? "全部内容" : "关联 \(profileNames) 中任一人物的内容"
-                let notice = generateCardCopy ? "\n" + NativeShareCardCopyField.disclosure : ""
-                Text("\(scope)\n\(people)\n链接有效期 \(duration.hours) 小时，持链接者可查看。\(notice)")
-            }
             .navigationDestination(for: Route.self) { route in
                 switch route {
+                case let .preview(share, useAI):
+                    previewView(share, useAI: useAI)
                 case .selection:
                     selectionList
                 case .history:
@@ -205,7 +193,7 @@ struct NativeSharingView: View {
                     NativeShareCardOptionsView(generate: { previous in
                         switch pendingShare {
                         case let .new(draft, _): return try await store.cardOptions(for: draft, previousRound: previous)
-                        case let .copy(id, _): return try await store.cardOptions(forCopyOf: id, previousRound: previous)
+                        case let .copy(id, _, _): return try await store.cardOptions(forCopyOf: id, previousRound: previous)
                         }
                     }, create: { choice in
                         await createLink(for: pendingShare, cardCopy: choice)
@@ -213,7 +201,8 @@ struct NativeSharingView: View {
                 case let .link(id, newlyCreated):
                     if let share = store.shares.first(where: { $0.id == id }) {
                         NativeShareLinkView(store: store, share: share, newlyCreated: newlyCreated, onDone: { dismiss() }) { duration, useAI in
-                            await proceed(with: .copy(share.id, duration), useAI: useAI)
+                            path.append(.preview(.copy(share.id, duration, nil), useAI))
+                            return ""
                         }
                     }
                 }
@@ -225,11 +214,9 @@ struct NativeSharingView: View {
         .onChange(of: store.created?.id) { id in
             if let id {
                 let link = Route.link(id, newlyCreated: true)
-                if case .cardCopy? = path.last {
-                    path[path.count - 1] = link
-                } else {
-                    path.append(link)
-                }
+                if case .cardCopy? = path.last { path.removeLast() }
+                if case .preview? = path.last { path.removeLast() }
+                path.append(link)
             }
         }
     }
@@ -411,6 +398,23 @@ struct NativeSharingView: View {
         .refreshable { await store.load() }
     }
 
+    @ViewBuilder private func previewView(_ share: PendingShare, useAI: Bool) -> some View {
+        switch share {
+        case let .new(draft, duration):
+            NativeGuestPreview(session: store.session, endpoint: "/shares/preview", bodyData: { try draft.payload() },
+                               hours: duration.hours, useAI: useAI) { revision in
+                var confirmed = draft
+                confirmed.previewRevision = revision
+                return await proceed(with: .new(confirmed, duration), useAI: useAI)
+            }
+        case let .copy(id, duration, _):
+            NativeGuestPreview(session: store.session, endpoint: "/shares/\(id)/copy/preview", bodyData: { [:] },
+                               hours: duration.hours, useAI: useAI) { revision in
+                await proceed(with: .copy(id, duration, revision), useAI: useAI)
+            }
+        }
+    }
+
     private func proceed(with share: PendingShare, useAI: Bool) async -> String {
         if useAI {
             path.append(.cardCopy(share))
@@ -432,9 +436,9 @@ struct NativeSharingView: View {
             if let created = store.created, created.id != previousID {
                 NativeInputHistory.shared.record(draft.title, for: .account(.shareTitle, scope: scope))
             }
-        case let .copy(id, duration):
+        case let .copy(id, duration, revision):
             submittedDuration = duration
-            await store.createCopy(of: id, hours: duration.hours, cardCopy: cardCopy)
+            await store.createCopy(of: id, hours: duration.hours, previewRevision: revision, cardCopy: cardCopy)
         }
         if let created = store.created, created.id != previousID {
             submittedDuration.rememberCustomHours(scope: scope)
@@ -796,8 +800,8 @@ private struct NativeShareLinkView: View {
                 }
             }
         }
-        .alert("按原范围创建新链接？", isPresented: $copying) {
-            Button(generateCardCopy ? "生成文案" : "创建新链接") {
+        .alert("预览原分享范围？", isPresented: $copying) {
+            Button("继续预览") {
                 Task {
                     actionError = await onCopy(duration, generateCardCopy)
                 }
@@ -920,4 +924,98 @@ private struct NativeShareActivityView: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
+private struct NativeGuestPreview: View {
+    private struct Entry: Decodable {
+        struct ChildAge: Decodable { let name, age: String }
+        let id: Int
+        let kind, title: String
+        let day, content, media_type: String?
+        let thumbnail_file_id: Int?
+        let child_ages: [ChildAge]?
+        var key: String { "\(kind)-\(id)" }
+    }
+    private struct Preview: Decodable {
+        let media_count, event_count: Int
+        let dynamic: Bool
+        let revision: String
+        let next_offset: Int?
+        let items: [Entry]
+    }
+    let session: NativeSession
+    let endpoint: String
+    let bodyData: () throws -> [String: Any]
+    let hours: Int
+    let useAI: Bool
+    let proceed: (String) async -> String
+    @State private var page: Preview?
+    @State private var rows: [Entry] = []
+    @State private var busy = false
+    @State private var error = ""
+
+    var body: some View {
+        List {
+            if let page {
+                Section {
+                    Text("\(page.media_count) 项影像 · \(page.event_count) 篇日记").font(.headline)
+                    Text(page.dynamic ? "范围随内容变化。有效期内新加入且符合条件的内容也会展示。" : "仅限所选影像。撤销分享权限后，相关影像将不再展示。")
+                    Text("链接有效期 \(hours) 小时，持链接者无需登录。此时尚未生成链接。")
+                    if useAI { Text(NativeShareCardCopyField.disclosure) }
+                }.font(.subheadline)
+                ForEach(rows, id: \.key) { row in
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let file = row.thumbnail_file_id {
+                            NativeMediaImage(session: session, mediaID: row.id, fileID: file)
+                                .frame(maxWidth: .infinity).frame(height: 210).clipped()
+                        }
+                        if let day = row.day { Text(day).font(.caption).foregroundStyle(.secondary) }
+                        if !row.title.isEmpty { Text(row.title).font(.headline) }
+                        if let body = row.content { Text(body) }
+                        if let ages = row.child_ages {
+                            Text(ages.map { $0.name + " · " + $0.age }.joined(separator: "\n")).font(.caption)
+                        }
+                    }.padding(.vertical, 4)
+                }
+                if page.next_offset != nil { Button("查看更多") { Task { await load(more: true) } }.disabled(busy) }
+            }
+            if busy { ProgressView() }
+        }
+        .navigationTitle("访客预览").navigationBarTitleDisplayMode(.inline)
+        .safeAreaInset(edge: .bottom) {
+            VStack {
+                if !error.isEmpty {
+                    Text(error).font(.footnote).foregroundStyle(.red)
+                    Button("重新预览") { Task { await load() } }
+                } else if let page {
+                    Button(useAI ? "确认范围，生成卡片文案" : "确认范围，创建链接") {
+                        Task {
+                            busy = true
+                            error = await proceed(page.revision)
+                            busy = false
+                        }
+                    }.buttonStyle(NativeActionStyle(kind: .primary)).disabled(busy || rows.isEmpty)
+                }
+            }.padding().frame(maxWidth: .infinity).background(.bar)
+        }
+        .task { if page == nil { await load() } }
+    }
+
+    private func load(more: Bool = false) async {
+        guard !busy else { return }
+        busy = true; error = ""
+        defer { busy = false }
+        if !more { rows = []; page = nil }
+        do {
+            let path = endpoint + "?offset=\(page?.next_offset ?? 0)"
+            let result: Preview = try await session.post(path, json: bodyData(), invalidatesLists: false)
+            if let page, page.revision != result.revision {
+                error = "内容已有变化，请重新预览。"
+                return
+            }
+            page = result
+            rows += result.items
+            if rows.isEmpty { error = "没有允许展示的内容，请返回调整分享范围。" }
+        } catch { if !Task.isCancelled { self.error = friendly(error) } }
+    }
 }

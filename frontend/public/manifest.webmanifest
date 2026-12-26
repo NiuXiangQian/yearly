@@ -1,0 +1,13 @@
+{
+  "name": "Yearly 家庭相册",
+  "short_name": "Yearly",
+  "start_url": "./family",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f3f5f7",
+  "theme_color": "#f3f5f7",
+  "icons": [
+    { "src": "./yearly-icon.png", "sizes": "180x180", "type": "image/png" },
+    { "src": "./share-logo.png", "sizes": "1024x1024", "type": "image/png" }
+  ]
+}

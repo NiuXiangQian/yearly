@@ -2871,3 +2871,23 @@ html[lang="en"] .sidebar .nav-caption {
     clip-path: inset(var(--sheet-scroll, 0px) 0 max(0px, calc(100% - var(--sheet-scroll, 0px) - 100dvh)) round 24px);
   }
 }
+
+.family-status { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap }
+.family-bell.icon-button { position:relative; flex-shrink:0; min-width:44px; min-height:44px }
+.family-bell b { position:absolute; top:-3px; right:-4px; padding:1px 5px; min-width:16px; border-radius:12px; background:var(--danger); color:var(--on-danger); font-size:11px; }
+.family-nav,.family-heading,.family-actions { display:flex; align-items:center; gap:10px; flex-wrap:wrap }
+.family-nav { margin-bottom:18px; gap:6px; font-weight:500; }
+.family-nav a { min-height:44px; display:inline-flex; align-items:center; gap:5px; padding:7px 12px; color:var(--sage); background:var(--surface); border-radius:12px; text-decoration:none; }
+.family-nav a.current,.family-nav a:hover { background:var(--sage-light); }
+
+.family-push,.fold-shots,.family-push label,.shot-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.family-push label,.fold-shots,.shot-actions button,.family-page .button,.family-actions .text-button { min-height:44px; }
+.family-push label,.fold-shots { cursor:pointer }
+.family-push p { margin:4px 0; }
+.family-push { margin-bottom:16px; column-gap:16px; }
+.family-text-hits { margin-top:20px; padding-top:12px; border-top:1px solid var(--line); }
+.family-page :focus-visible,.family-bell:focus-visible,.family-text-hits :focus-visible { outline:2px solid var(--sage); outline-offset:3px; }
+.family-page button:active:not(:disabled), .family-nav a:active { opacity:.72; }
+@media (prefers-reduced-motion:no-preference) {
+  .family-page button,.family-nav a { transition:background-color 140ms ease-out,opacity 120ms ease-out; }
+}

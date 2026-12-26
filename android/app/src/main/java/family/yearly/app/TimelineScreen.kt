@@ -174,20 +174,41 @@ private fun TimelineContent(
     val located = model.memories.firstOrNull { it.kind == "media" && it.id == filter.anchorMedia }
     LaunchedEffect(listDragged) { if (listDragged) railDay = null }
     val expandForSelection = selecting || filter.anchorMedia != null
-    val visibleGroups = remember(groups, collapsedMonths, expandedDays, expandAllDays, expandForSelection) {
-        groups.filterKeys { expandForSelection || it.take(7) !in collapsedMonths }.mapValues { (day, rows) ->
+    val preference = LocalContext.current.getSharedPreferences("timeline-view", 0)
+    var folding by remember { mutableStateOf(preference.getBoolean("fold", false)) }
+    var details by remember { mutableStateOf(preference.getBoolean("details", false)) }
+    var unfolded by rememberSaveable { mutableStateOf<Set<String>>(emptySet()) }
+    val stacks = remember(groups, folding, expandForSelection, filter.byUpload) {
+        if (!folding || expandForSelection || filter.byUpload) emptyMap()
+        else groups.values.filter { it.size > 8 }.flatten().filter { it.raw.text("capture_stack").isNotBlank() }
+            .groupBy { it.raw.text("capture_stack") }.filterValues { it.size >= 3 }
+    }
+    val displayGroups = remember(groups, stacks, unfolded) {
+        groups.mapValues { (_, rows) ->
+            val seen = mutableSetOf<String>()
+            rows.mapNotNull { row ->
+                val key = row.raw.text("capture_stack")
+                val series = stacks[key]
+                if (series == null || key in unfolded) row
+                else if (!seen.add(key)) null
+                else series.firstOrNull { it.id == preference.getInt(model.api.scope + "|" + key, 0) } ?: row
+            }
+        }
+    }
+    val visibleGroups = remember(displayGroups, collapsedMonths, expandedDays, expandAllDays, expandForSelection) {
+        displayGroups.filterKeys { expandForSelection || it.take(7) !in collapsedMonths }.mapValues { (day, rows) ->
             if (expandForSelection || (expandedDays[day] ?: expandAllDays)) rows else rows.take(8)
         }
     }
     val rowsByKey = remember(visibleGroups, columns) {
         visibleGroups.values.flatMap { it.chunked(columns) }.associateBy { "row-${it.first().key}" }
     }
-    val rowIndices = remember(groups, visibleGroups, columns, model.hasNewer, expandForSelection) {
+    val rowIndices = remember(displayGroups, visibleGroups, columns, model.hasNewer, expandForSelection) {
         buildMap {
             put("timeline-summary", 0)
             var index = if (model.hasNewer) 2 else 1
             var previousMonth = ""
-            groups.forEach { (day, rows) ->
+            displayGroups.forEach { (day, rows) ->
                 val month = day.take(7)
                 if (month != previousMonth) put("month-$month", index++)
                 previousMonth = month
@@ -351,6 +372,7 @@ private fun TimelineContent(
         }
     }
     val filterLabels = listOf(
+        if (filter.people.size > 1) (if (filter.matchAll) "全部都有" else "任意一位") else "",
         filter.batch.takeIf(String::isNotEmpty)?.let { "批次 $it" }.orEmpty(),
         model.profiles.filter { it.id in filter.people }.joinToString("、") { it.label },
         model.uploaders.firstOrNull { it.optInt("id") == filter.uploader }?.text("username").orEmpty(),
@@ -414,6 +436,15 @@ private fun TimelineContent(
                     Box {
                         IconButton({ menu = true }) { Icon(Icons.Outlined.MoreHoriz, "更多时间线操作") }
                         DropdownMenu(menu, { menu = false }) {
+                            DropdownMenuItem({ Text(if (folding) "取消连续快拍叠放" else "叠放连续快拍") }, {
+                                folding = !folding; preference.edit().putBoolean("fold", folding).apply(); menu = false
+                            }, enabled = !selecting && !filter.byUpload && !filter.anchored)
+                            DropdownMenuItem({ Text(if (details) "隐藏上传人" else "显示上传人") }, {
+                                details = !details; preference.edit().putBoolean("details", details).apply(); menu = false
+                            })
+                            DropdownMenuItem({ Text("我的收藏") }, { menu = false; navigate(Destination("favorites")) })
+                            DropdownMenuItem({ Text("往年这周与家庭年册") }, { menu = false; navigate(Destination("recall")) })
+                            DropdownMenuItem({ Text("按年龄看 · 同龄对比") }, { menu = false; navigate(Destination("ages")) })
                             DropdownMenuItem({ Text("照片地图") }, { menu = false; navigate(Destination("map")) })
                             DropdownMenuItem({ Text("排序") }, { menu = false; sorting = true })
                             HorizontalDivider()
@@ -449,6 +480,16 @@ private fun TimelineContent(
                             model.applyFilter(it.copy(anchor = "", anchorMedia = null))
                         }
                     }
+                }
+            }
+        }
+        if (!selecting && !filter.anchored) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (filter.byUpload) "最近加入" else "回忆 · ${model.total}", Modifier.weight(1f))
+                if (!filter.byUpload) TextButton({ model.applyFilter(TimelineFilter(byUpload = true)) }) { Text("最近加入") }
+                TextButton({ navigate(Destination("inbox")) }) {
+                    Icon(Icons.Outlined.Notifications, "家人新上传")
+                    if (model.unread > 0) Text(if (model.unread > 99) "99+" else model.unread.toString())
                 }
             }
         }
@@ -620,8 +661,8 @@ private fun TimelineContent(
                                                         {
                                                             Text(
                                                                 if (model.sharing[day] == false)
-                                                                    "允许当天分享"
-                                                                else "关闭当天分享"
+                                                                    "设为家人可见并允许外链"
+                                                                else "将当天设为仅管理员可见"
                                                             )
                                                         },
                                                         {
@@ -685,16 +726,28 @@ private fun TimelineContent(
                                                     )
                                             ) {
                                                 TimelineCard(model.api, memory, memory.id in selected, filter.byUpload,
-                                                    editLocked = !account.canEdit(memory.raw),
+                                                    editLocked = account.canWrite && !account.canEdit(memory.raw), showUploader = details,
                                                     locateArchive = if (filter.byUpload && !selecting && memory.kind == "media")
                                                         ({ model.applyFilter(TimelineFilter(anchorMedia = memory.id)) }) else null)
+                                                val key = memory.raw.text("capture_stack")
+                                                stacks[key]?.let { stack ->
+                                                    val open = key in unfolded
+                                                    TextButton({
+                                                        unfolded = if (open) unfolded - key else unfolded + key
+                                                        expandedDays = expandedDays + (day to true)
+                                                    }) { Text((if (open) "收起" else "叠放") + " ${stack.size} 张") }
+                                                    if (open) TextButton({
+                                                        preference.edit().putInt(model.api.scope + "|" + key, memory.id).apply()
+                                                        unfolded = unfolded - key
+                                                    }) { Text("设为封面") }
+                                                }
                                             }
                                         }
                                         repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
                                     }
                                 }
                             }
-                            if (memories.size > 8 && !expandForSelection)
+                            if (displayGroups.getValue(day).size > 8 && !expandForSelection)
                                 item("expand-$day") {
                                     TextButton(
                                         {
@@ -706,7 +759,7 @@ private fun TimelineContent(
                                     ) {
                                         Text(
                                             if (expandedDays[day] ?: expandAllDays) "收起当天影像"
-                                            else "展开当天其余 ${memories.size - 8} 项"
+                                            else "展开当天其余 ${displayGroups.getValue(day).size - 8} 项"
                                         )
                                     }
                                 }
@@ -836,7 +889,7 @@ private fun TimelinePageStatus(loading: Boolean, error: String?, canRetry: Boole
 @Composable
 internal fun TimelineCard(
     api: YearlyApi, memory: Memory, selected: Boolean, byUpload: Boolean,
-    details: Boolean = true, editLocked: Boolean = false,
+    details: Boolean = true, editLocked: Boolean = false, showUploader: Boolean = false,
     locateArchive: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -892,7 +945,7 @@ internal fun TimelineCard(
                     horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     if (memory.sharingLocked) Icon(
                         if (memory.adminOnly) Icons.Outlined.AdminPanelSettings else Icons.Outlined.LinkOff,
-                        if (memory.adminOnly) "仅管理员可见" else "禁止分享",
+                        if (memory.adminOnly) "仅管理员可见" else "禁止外链分享",
                         Modifier.size(statusSize).background(statusBackground, CircleShape).padding(statusPadding),
                         tint = colors.onSurface)
                     if (selected) Icon(Icons.Outlined.CheckCircle, "已选择",
@@ -912,7 +965,7 @@ internal fun TimelineCard(
                 val age = child.raw.text("age")
                 if (age.isNotEmpty()) Text(age, style = typography.bodySmall, color = colors.onSurfaceVariant)
             }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (byUpload || showUploader) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Icon(Icons.Outlined.AccountCircle, null, Modifier.size(13.dp), tint = colors.onSurfaceVariant)
                 Text(memory.uploader,
                     style = typography.labelSmall, color = colors.onSurfaceVariant,
@@ -1021,6 +1074,14 @@ fun FilterSheet(
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Surface(shape = MaterialTheme.shapes.medium) {
                     Column(Modifier.padding(12.dp)) {
+                        account?.familyProfileId?.let { me ->
+                            TextButton({
+                                filter = if (me in filter.people) filter.copy(people = filter.people - me)
+                                         else filter.copy(people = filter.people + me, matchAll = true)
+                            }) { Text(if (me in filter.people) "移除我" else "有我一起") }
+                        }
+                        if (filter.people.size > 1) Choice("档案匹配方式", if (filter.matchAll) "all" else "any",
+                            listOf("any" to "任意一位", "all" to "全部都有")) { filter = filter.copy(matchAll = it == "all") }
                         PeoplePicker(model, filter.people, currentProfileId = account?.familyProfileId) {
                             filter = filter.copy(people = it)
                         }
@@ -1037,14 +1098,14 @@ fun FilterSheet(
                                     label = { Text(label, maxLines = 1) }, modifier = Modifier.weight(1f))
                             }
                         }
-                        if (!search) {
+                        run {
                             val restrictions = MediaRestriction.entries.filter { isAdmin || it != MediaRestriction.ADMIN_ONLY }
                             Choice("权限范围", filter.restriction?.parameter.orEmpty(),
                                 listOf("" to "不限") + restrictions.map { it.parameter to it.label }) { value ->
                                 filter = filter.copy(restriction = restrictions.find { it.parameter == value })
                             }
                         }
-                        if (!map && !search) {
+                        if (!map) {
                             SettingsAction("上传批次", filter.batch.ifBlank { "全部" }, Icons.Outlined.Layers) {
                                 pickingBatch = true
                             }
@@ -1077,7 +1138,7 @@ fun FilterSheet(
             if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
             Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton({
-                    filter = TimelineFilter(year = filter.year, byUpload = filter.byUpload, ascending = filter.ascending)
+                    filter = TimelineFilter(year = if (search) null else filter.year, byUpload = filter.byUpload, ascending = filter.ascending)
                     dateRange = false
                     error = ""
                 },

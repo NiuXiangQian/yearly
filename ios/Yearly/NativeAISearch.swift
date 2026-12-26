@@ -8,7 +8,11 @@ struct NativeAISearch: View {
 
     @ObservedObject var store: NativeTimelineStore
     let onUpdated: () -> Void
-    let onLocate: (NativeTimelineItem) -> Void
+    @State private var location: NativeTimelineItem?
+    @State private var words: NativeKeywordQuery?
+    @State private var wordsOnly = false
+    @State private var uploadDecision: Bool?
+    @State private var wordMedia: Set<Int> = []
     @NativeDismiss private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -30,11 +34,18 @@ struct NativeAISearch: View {
     @State private var pageTask: Task<Void, Never>?
     @State private var pageFailure: PageFailure?
 
-    init(store: NativeTimelineStore, onUpdated: @escaping () -> Void, onLocate: @escaping (NativeTimelineItem) -> Void) {
+    init(store: NativeTimelineStore, onUpdated: @escaping () -> Void) {
         self.store = store
         self.onUpdated = onUpdated
-        self.onLocate = onLocate
-        _filters = State(initialValue: NativeTimelineFilterSelection(store: store))
+        var initial = NativeTimelineFilterSelection(store: store, restriction: store.restriction, batchName: store.batchName)
+        if let year = store.year, let first = NativeDay.date("\(year)-01-01"),
+                  let last = NativeDay.date("\(year)-12-31") {
+            initial.start = initial.useDateRange ? max(first, initial.start) : first
+            initial.end = initial.useDateRange ? min(last, initial.end) : last
+            initial.useDateRange = true
+        }
+        _filters = State(initialValue: initial)
+        _uploadDecision = State(initialValue: store.usesUploadOrder && initial.useDateRange ? nil : true)
     }
 
     private static let mediaNames = ["photo": "照片", "video": "视频", "live_photo": "实况"]
@@ -88,7 +99,7 @@ struct NativeAISearch: View {
             searchPresented = true
         }
         .onChange(of: searchPresented) { presented in
-            if #available(iOS 26.0, *), !presented { dismiss() }
+            if #available(iOS 26.0, *), !presented, selected == nil, location == nil, !showingFilters, words == nil { dismiss() }
         }
         .onChange(of: query) { value in
             searchFailure = nil
@@ -97,6 +108,7 @@ struct NativeAISearch: View {
             cancelPageLoad()
             results = nil
             streamedItems = []
+            words = nil; wordMedia = []
             resultScope = nil
             pageFailure = nil
         }
@@ -107,9 +119,9 @@ struct NativeAISearch: View {
         }
         .onDisappear { stopSearch(); cancelPageLoad() }
         .nativeSheet(isPresented: $showingFilters) {
-            NativeTimelineFilters(store: store, filters: filters, dateTitle: "归档日期") { selection in
+            NativeTimelineFilters(store: store, filters: filters, dateTitle: "归档日期", showsRestriction: true, showsBatch: true) { selection in
                 guard filters != selection else { return }
-                filters = selection
+                filters = selection; uploadDecision = true
                 if canSearch { submit(recordHistory: false) }
             }
             .task { await store.loadProfiles() }
@@ -127,7 +139,11 @@ struct NativeAISearch: View {
                     results?.remove(deleted.id)
                     cancelPageLoad()
                     if let page = results?.page { loadPage(page) }
-                }, onLocate: { current in selected = nil; onLocate(current) })
+                }, onLocate: { current in selected = nil; location = current },
+                initialPlaybackSeconds: item.search_hit_seconds)
+        }
+        .fullScreenCover(item: $location) { item in
+            NativeSearchArchive(session: store.session, initial: item)
         }
     }
 
@@ -140,7 +156,7 @@ struct NativeAISearch: View {
     private var searchableContent: some View {
         if #available(iOS 26.0, *) {
             content
-                .searchable(text: $query, isPresented: $searchPresented, placement: .toolbar, prompt: "描述想找的画面")
+                .searchable(text: $query, isPresented: $searchPresented, placement: .toolbar, prompt: "搜画面、标题、地点或日记")
                 .searchFocused($queryFocused)
                 .searchPresentationToolbarBehavior(.avoidHidingContent)
                 .toolbar {
@@ -148,24 +164,29 @@ struct NativeAISearch: View {
                 }
         } else if #available(iOS 17.0, *) {
             content.searchable(text: $query, isPresented: $searchPresented,
-                               placement: .navigationBarDrawer(displayMode: .always), prompt: "描述想找的画面")
+                               placement: .navigationBarDrawer(displayMode: .always), prompt: "搜画面、标题、地点或日记")
         } else {
-            content.searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "描述想找的画面")
+            content.searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜画面、标题、地点或日记")
         }
     }
 
     private var content: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
+                controls
                 if tooLong {
                     Text("搜索描述最多 200 字。")
                         .font(.footnote).foregroundStyle(NativeTheme.inputError)
                 }
-                if !busy && searchFailure == nil && (queryFocused || results == nil && streamedItems.isEmpty) {
+                if !busy && searchFailure == nil && (queryFocused || words == nil && results == nil && streamedItems.isEmpty) {
                     NativeRecentSearches(key: historyKey, matching: query) { value in
                         query = value
                         submit()
                     }
+                }
+                if let words {
+                    NativeKeywordResults(store: store, request: words, sceneIDs: Set(((results?.items ?? []) + streamedItems).map(\.id)),
+                                         wordIDs: $wordMedia, locate: { location = $0 }, onUpdated: onUpdated).id(words.id)
                 }
                 if let searchFailure {
                     VStack(alignment: .leading, spacing: 6) {
@@ -177,7 +198,7 @@ struct NativeAISearch: View {
                 }
                 if busy || results != nil || !streamedItems.isEmpty {
                     resultsContent(results)
-                } else if searchFailure == nil {
+                } else if searchFailure == nil && words == nil {
                     suggestions
                 }
             }
@@ -195,7 +216,7 @@ struct NativeAISearch: View {
             if let status, !status.enabled || status.indexed == 0 {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(status.enabled ? "影像正在准备中" : "智能搜索尚未开启").font(.headline)
-                    Text(status.enabled ? "可以先搜完整批次名，画面搜索会随分析进度开放。" : "请联系家庭管理员开启智能搜索。")
+                    Text(status.enabled ? "可以先搜完整批次名，画面搜索会随分析进度开放。" : "可以搜索标题、地点、备注、批次和日记。")
                         .font(.subheadline).foregroundStyle(NativeTheme.secondaryText)
                     Button("重新检查") { statusRefresh += 1 }.buttonStyle(NativeActionStyle(compact: true))
                 }
@@ -209,9 +230,12 @@ struct NativeAISearch: View {
 
     private func scopeText(_ scope: NativeTimelineFilterSelection) -> String {
         var labels = store.profiles.filter { scope.selected.contains($0.id) }.map(\.label)
+        if scope.selected.count > 1 { labels.append(scope.matchAll ? "全部都有" : "任意一位") }
         if labels.isEmpty && !scope.selected.isEmpty { labels.append("已选人物与宠物") }
         if let id = scope.uploaderID { labels.append(store.uploaders.first { $0.id == id }?.displayName ?? "已选上传人") }
         if let label = Self.mediaNames[scope.mediaType] { labels.append(label) }
+        if let restriction = scope.restriction { labels.append(restriction.label) }
+        if !scope.batchName.isEmpty { labels.append(scope.batchName) }
         if scope.useDateRange { labels.append(NativeDay.string(scope.start) + " 至 " + NativeDay.string(scope.end)) }
         return labels.isEmpty ? "全部影像" : labels.joined(separator: " · ")
     }
@@ -235,7 +259,7 @@ struct NativeAISearch: View {
                 .buttonStyle(.bordered)
         } else {
             VStack(alignment: .leading, spacing: 5) {
-                Text(total > 0 ? "已找到 \(total) 项回忆" : "未找到相关影像")
+                Text(total > 0 ? "画面匹配 · \(total) 项" : "未找到画面匹配")
                     .font(.headline).accessibilityAddTraits(.isHeader)
                 if let results, results.query != term || resultScope != filters, let resultScope {
                     Text("“\(results.query)”  ·  \(scopeText(resultScope))")
@@ -309,8 +333,13 @@ struct NativeAISearch: View {
                     }
             }
             .buttonStyle(.borderless).accessibilityLabel("查看\(Self.mediaNames[item.media_type ?? ""] ?? "影像") \(item.label)")
-            .accessibilityValue(item.mediaAccessibilityValue)
-            .accessibilityHint(item.day)
+            .accessibilityValue(item.mediaAccessibilityValue).accessibilityHint(item.day)
+            if wordMedia.contains(item.id) { Text("也有文字命中").font(.caption).foregroundStyle(.secondary) }
+            if let seconds = item.search_hit_seconds {
+                Button("从约 " + Duration.seconds(seconds).formatted(.time(pattern: .minuteSecond)) + " 播放") {
+                    selected = item
+                }.font(.caption)
+            }
             HStack(spacing: 4) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(item.day).font(.footnote).monospacedDigit()
@@ -322,7 +351,7 @@ struct NativeAISearch: View {
                 }
                 .foregroundStyle(NativeTheme.secondaryText)
                 Spacer(minLength: 0)
-                Button { onLocate(item) } label: {
+                Button { location = item } label: {
                     ViewThatFits(in: .horizontal) {
                         Label("时间线", systemImage: "scope").fixedSize()
                         Image(systemName: "scope")
@@ -389,6 +418,11 @@ struct NativeAISearch: View {
 
     private func submit(recordHistory: Bool = true) {
         guard canSearch else { return }
+        if uploadDecision == nil { searchFailure = "请先选择如何使用上传日期范围。"; return }
+        if filters.useDateRange && filters.start > filters.end {
+            searchFailure = "年份和日期没有交集，请调整归档日期。"
+            return
+        }
         let submitted = term, scope = filters
         if recordHistory { NativeInputHistory.shared.record(submitted, for: historyKey) }
         queryFocused = false
@@ -396,7 +430,13 @@ struct NativeAISearch: View {
         searchFailure = nil; pageFailure = nil; stage = "waiting"
         results = nil; streamedItems = []; searchRevision += 1
         resultScope = scope
+        words = NativeKeywordQuery(term: submitted, scope: scope)
+        wordMedia = []
+        guard !wordsOnly && status?.enabled != false else { return }
         var body: [String: Any] = ["query": submitted, "child_ids": scope.selected.sorted()]
+        if let restriction = scope.restriction { body["restriction"] = restriction.rawValue }
+        if !scope.batchName.isEmpty { body["batch_name"] = scope.batchName }
+        if scope.selected.count > 1 && scope.matchAll { body["match"] = "all" }
         if let id = scope.uploaderID { body["owner_id"] = id }
         if !scope.mediaType.isEmpty { body["media_type"] = scope.mediaType }
         if scope.useDateRange {
@@ -448,5 +488,178 @@ private struct NativeSearchExamples: View {
             .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
             .contentShape(Rectangle())
         }
+    }
+}
+
+private extension NativeAISearch {
+    var controls: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if uploadDecision == nil {
+                Text("画面和文字搜索按归档日期。是否使用刚才的上传日期范围？").font(.subheadline)
+                HStack {
+                    Button("用作归档范围") { uploadDecision = true; searchFailure = nil }
+                    Button("不限日期") { uploadDecision = false; remove { $0.useDateRange = false } }
+                }.buttonStyle(.bordered)
+            } else if store.usesUploadOrder {
+                Text("画面与文字按归档日期搜索").font(.footnote).foregroundStyle(.secondary)
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    if filters.useDateRange {
+                        chip(NativeDay.string(filters.start) + " 至 " + NativeDay.string(filters.end)) { $0.useDateRange = false }
+                    }
+                    if let owner = filters.uploaderID {
+                        chip(store.uploaders.first { $0.id == owner }?.displayName ?? "已选上传人") { $0.uploaderID = nil }
+                    }
+                    ForEach(filters.selected.sorted(), id: \.self) { id in
+                        chip(store.profiles.first { $0.id == id }?.name ?? "已选档案") { $0.selected.remove(id) }
+                    }
+                    if let title = Self.mediaNames[filters.mediaType] { chip(title) { $0.mediaType = "" } }
+                    if let value = filters.restriction { chip(value.label) { $0.restriction = nil } }
+                    if !filters.batchName.isEmpty { chip(filters.batchName) { $0.batchName = "" } }
+                }
+            }.disabled(busy)
+            if status?.enabled != false {
+                Toggle("只搜文字", isOn: $wordsOnly).font(.subheadline).disabled(busy)
+                    .onChange(of: wordsOnly) { _ in if words != nil && canSearch { submit(recordHistory: false) } }
+            }
+        }
+    }
+
+    func chip(_ text: String, change: @escaping (inout NativeTimelineFilterSelection) -> Void) -> some View {
+        Button { remove(change) } label: {
+            HStack(spacing: 6) { Text(text); Image(systemName: "xmark.circle.fill") }
+                .font(.footnote).padding(.horizontal, 10).padding(.vertical, 8)
+                .background(NativeTheme.accent.opacity(0.09), in: Capsule())
+        }.accessibilityLabel("移除筛选 " + text)
+    }
+
+    func remove(_ change: (inout NativeTimelineFilterSelection) -> Void) {
+        change(&filters)
+        searchFailure = nil
+        if !filters.useDateRange { uploadDecision = true }
+        if canSearch && words != nil { submit(recordHistory: false) }
+    }
+}
+
+private struct NativeSearchArchive: View {
+    @StateObject private var timeline: NativeTimelineStore
+    @Environment(\.dismiss) private var dismiss
+
+    init(session: NativeSession, initial: NativeTimelineItem) {
+        _timeline = StateObject(wrappedValue: {
+            let result = NativeTimelineStore(session: session)
+            result.locate(initial)
+            return result
+        }())
+    }
+
+    var body: some View {
+        AnyView(NativeTimelineView(store: timeline, isActive: true, returnToSearch: { dismiss() }, appendToDay: { _ in }))
+    }
+}
+
+private struct NativeKeywordQuery {
+    let id = UUID()
+    let term: String
+    let scope: NativeTimelineFilterSelection
+
+    func path(cursor: String?) -> String {
+        var params = [URLQueryItem(name: "q", value: term), URLQueryItem(name: "page_size", value: "20")]
+        func add(_ key: String, _ value: String) { params.append(URLQueryItem(name: key, value: value)) }
+        if scope.useDateRange {
+            add("start", NativeDay.string(scope.start) + "T00:00:00")
+            add("end", NativeDay.following(scope.end) + "T00:00:00")
+        }
+        if let owner = scope.uploaderID { add("owner_id", String(owner)) }
+        if !scope.mediaType.isEmpty { add("media_type", scope.mediaType) }
+        if !scope.batchName.isEmpty { add("batch_name", scope.batchName) }
+        if let restriction = scope.restriction { add("restriction", restriction.rawValue) }
+        for id in scope.selected.sorted() { add("child_id", String(id)) }
+        if scope.matchAll { add("match", "all") }
+        if let cursor { add("cursor", cursor) }
+        return nativeQueryPath("/timeline", params)
+    }
+}
+
+private struct NativeKeywordResults: View {
+    let store: NativeTimelineStore
+    let request: NativeKeywordQuery
+    let sceneIDs: Set<Int>
+    @Binding var wordIDs: Set<Int>
+    let locate: (NativeTimelineItem) -> Void
+    let onUpdated: () -> Void
+    @State private var selected: NativeTimelineItem?
+    @State private var diary: NativeTimelineItem?
+    @State private var items: [NativeTimelineItem] = []
+    @State private var total = 0
+    @State private var cursor: String?
+    @State private var busy = false
+    @State private var error = ""
+    @State private var expanded = true
+    @State private var loaded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            DisclosureGroup("文字命中 · \(total) 项", isExpanded: $expanded) {
+                ForEach(items.filter { $0.kind == "event" || !sceneIDs.contains($0.id) }, id: \.stableID) { row in
+                    Button {
+                        if row.kind == "event" { diary = row } else { selected = row }
+                    } label: {
+                        HStack {
+                            if row.kind == "event" {
+                                Image(systemName: "book").font(.title).frame(width: 66)
+                            } else {
+                                NativeTimelineThumbnail(session: store.session, item: row, file: row.primary).frame(width: 66)
+                            }
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(row.label).font(.subheadline).lineLimit(2)
+                                Text((row.kind == "event" ? "日记 · " : "") + row.day).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                        }.contentShape(Rectangle()).padding(.vertical, 4)
+                    }.buttonStyle(.plain)
+                }
+                if !wordIDs.isDisjoint(with: sceneIDs) {
+                    Text("重复的影像合并在画面结果中。").font(.footnote).foregroundStyle(.secondary)
+                }
+                if busy { ProgressView() }
+                else if !error.isEmpty {
+                    Text(error).foregroundStyle(.red)
+                    Button("重试文字查找") { Task { await load(more: cursor != nil) } }
+                } else if cursor != nil {
+                    Button("更多文字命中") { Task { await load(more: true) } }
+                }
+            }
+            .font(.headline)
+        }
+        .task { if !loaded { await load() } }
+        .nativeSheet(item: $diary) { entry in
+            NativeDiaryPreview(session: store.session, initial: entry, profiles: store.profiles, onChanged: refresh)
+        }
+        .fullScreenCover(item: $selected) { row in
+            NativeMediaCollection(session: store.session, initial: row, items: items.filter { $0.kind == "media" },
+                                  profiles: store.profiles, onSaved: refresh, onDeleted: { _ in refresh() },
+                                  onLocate: { current in selected = nil; locate(current) })
+        }
+    }
+    private func refresh() {
+        onUpdated()
+        Task { await load() }
+    }
+
+    private func load(more: Bool = false) async {
+        guard !busy else { return }
+        busy = true; error = ""
+        defer { busy = false }
+        do {
+            let page: NativeTimelinePage = try await store.session.get(request.path(cursor: more ? cursor : nil), refresh: true)
+            guard !Task.isCancelled else { return }
+            total = page.total
+            items = (more ? items : []) + page.items
+            cursor = page.next_cursor
+            wordIDs = Set(items.filter { $0.kind == "media" }.map(\.id))
+            loaded = true
+        } catch { if !Task.isCancelled { self.error = friendly(error) } }
     }
 }

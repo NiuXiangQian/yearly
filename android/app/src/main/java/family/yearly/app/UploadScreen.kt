@@ -64,6 +64,7 @@ fun UploadScreen(
     requestedDay: String,
     consumeDay: () -> Unit,
     showRecent: () -> Unit,
+    showSelection: (Set<Int>) -> Unit,
     locateMedia: (Int) -> Unit,
 ) {
     val account by model.api.account.collectAsStateWithLifecycle()
@@ -466,6 +467,10 @@ fun UploadScreen(
                                     finished.count { it.phase == "cancelled" } to "取消",
                                 )
                                 Text(countsByPhase.filter { it.first > 0 }.joinToString(" · ") { (count, label) -> "$label $count" })
+                                val successes = finished.filter { it.phase == "complete" }.mapNotNull { it.mediaId }.toSet()
+                                if (successes.isNotEmpty()) Button({ showSelection(successes) }) {
+                                    Text("查看本次上传 · ${successes.size} 项")
+                                }
                                 Button(pickPhotos) { Text("继续上传") }
                                 TextButton({ stageChoice = UploadStage.History }) {
                                     Text("查看记录")
@@ -484,8 +489,7 @@ fun UploadScreen(
                     UploadRow(it, queue, { cancelling = it }, archiveAction(it), expandedTask == it.id, { toggleTask(it.id) },
                         { openPreview(it) })
                 }
-                if (history.any { it.phase == "complete" })
-                    item { TextButton(showRecent) { Text("查看最近上传") } }
+                if (history.any { it.phase == "complete" }) item { TextButton(showRecent) { Text("查看最近上传") } }
             }
         }
         if (stage == UploadStage.Selection && (selections.isNotEmpty() || archive.isNotBlank())) {
@@ -558,7 +562,7 @@ fun UploadScreen(
                         Text("留空时按原件日期归档。", style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                         ToggleRow("边准备边上传", uploadWhilePreparing) { uploadWhilePreparing = it }
-                        ToggleRow("允许分享", allowSharing) { allowSharing = it }
+                        ToggleRow("允许通过外链分享", allowSharing) { allowSharing = it }
                         ToggleRow("仅管理员可见", adminsOnly) { adminsOnly = it }
                         Text("仅管理员可见的影像无法通过链接分享。", style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)

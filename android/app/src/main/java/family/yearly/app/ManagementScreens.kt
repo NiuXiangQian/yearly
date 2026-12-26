@@ -35,7 +35,10 @@ import kotlinx.coroutines.CancellationException
 fun FamilyScreen(model: AppModel, navigate: (Destination) -> Unit) {
     val account by model.api.account.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) {
-        if (model.profiles.isEmpty()) model.run { model.profiles = model.api.getArray("/children").map(::Profile) }
+        model.run {
+            model.api.refreshAccount()
+            model.profiles = model.api.getArray("/children", true).map(::Profile)
+        }
     }
     val sections = listOf(
         "家人" to model.profiles.filter { it.type != "pet" && it.raw.text("status") != "archived" },
@@ -45,7 +48,7 @@ fun FamilyScreen(model: AppModel, navigate: (Destination) -> Unit) {
     Column(Modifier.fillMaxSize()) {
         PageBar("家人与宠物", actions = {
             IconButton({
-                model.run { model.profiles = model.api.getArray("/children", true).map(::Profile) }
+                model.run { model.api.refreshAccount(); model.profiles = model.api.getArray("/children", true).map(::Profile) }
             }) { Icon(Icons.Outlined.Refresh, "刷新家人资料") }
             if (account?.canWrite == true) IconButton({ navigate(Destination("profile")) }) {
                 Icon(Icons.Outlined.PersonAdd, "添加家人或宠物")
@@ -56,6 +59,16 @@ fun FamilyScreen(model: AppModel, navigate: (Destination) -> Unit) {
             contentPadding = PaddingValues(16.dp), horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            if (model.profiles.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+                val me = model.profiles.firstOrNull { it.id == account?.familyProfileId && it.type != "pet" }
+                if (me != null) {
+                    OutlinedButton({
+                        model.applyFilter(TimelineFilter(people = setOf(me.id)))
+                        model.tab = 0
+                    }, Modifier.fillMaxWidth()) { Text("有我的回忆 · " + me.label) }
+                } else if (account?.familyProfileId == null) Text("让管理员为账号关联家人档案，就能直接查看有你的回忆。",
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             if (model.profiles.isEmpty() && !model.busy && model.error.isBlank()) {
                 item(span = { GridItemSpan(maxLineSpan) }) { EmptyState("还没有家人或宠物资料") }
             }
@@ -151,6 +164,13 @@ fun FamilyDetailScreen(
                 Text(profile.description, Modifier.padding(8.dp))
             }
             SettingsGroup("记录") {
+                if ((profile.type == "child" || profile.raw.text("relationship") == "孩子") &&
+                    profile.birthday.isNotEmpty() && profile.raw.optBoolean("growth_enabled") && profile.raw.text("status") == "active") {
+                    SettingsAction("按年龄看 · 同龄对比", "", Icons.Outlined.Cake) {
+                        navigate(Destination("ages", raw = profile.raw))
+                    }
+                    HorizontalDivider()
+                }
                 if (profile.raw.optBoolean("growth_enabled", true)) {
                     SettingsAction("成长里程碑", "", Icons.Outlined.Flag) { milestones = true }
                     HorizontalDivider()
@@ -258,6 +278,8 @@ fun SettingsScreen(model: AppModel, theme: String, navigate: (Destination) -> Un
                 if (account.admin) {
                     HorizontalDivider()
                     SettingsAction("照片助手", "整理家人相册 · 自动整理记录", Icons.Outlined.AutoAwesome) { navigate(Destination("assistant")) }
+                    HorizontalDivider()
+                    SettingsAction("存储与备份", "", Icons.Outlined.Storage) { navigate(Destination("health")) }
                     HorizontalDivider()
                     SettingsAction("账号管理", "", Icons.Outlined.ManageAccounts) { navigate(Destination("accounts")) }
                 }
@@ -481,7 +503,7 @@ val fieldLabels =
         "active" to "启用账户",
         "password" to "密码",
         "status" to "状态",
-        "share_allowed" to "允许分享",
+        "share_allowed" to "家人可见",
         "link_share_allowed" to "允许链接分享",
         "hidden" to "仅管理员可见",
         "note" to "批次备注",

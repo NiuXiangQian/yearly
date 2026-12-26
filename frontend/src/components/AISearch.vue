@@ -6,9 +6,10 @@ import { t } from "../lib/i18n";
 import MotionDialog from "./MotionDialog.vue";
 import MediaCard from "./MediaCard.vue";
 import MediaDetail from "./MediaDetail.vue";
-const props = defineProps<{ filters: Record<string, unknown> }>();
+import EventEditor from "./EventEditor.vue";
+const props = withDefaults(defineProps<{ filters: Record<string, unknown>; open?: boolean; initialQuery?: string; readOnly?: boolean }>(), { open: true });
 const emit = defineEmits(["close", "locate"]);
-const query = ref("");
+const query = ref(props.initialQuery ?? "");
 const busy = ref(false), composing = ref(false);
 const error = ref("");
 const stage = ref("waiting"), elapsed = ref(0);
@@ -21,11 +22,22 @@ const visibleItems = computed(() => streamed.value.length ? streamed.value : res
 const pageCount = computed(() => results.value ? Math.ceil(results.value.total / results.value.page_size) : 0);
 const paging = ref(false);
 const detail = ref<number | null>(null);
+type TextHit = SearchItem & { kind: "media" | "event"; content?: string; remark?: string; batch_name?: string };
+const textRows = ref<TextHit[]>([]), cursor = ref<string | null>(null), textError = ref("");
+const textBusy = ref(false), submitted = ref(""), journal = ref<number>();
+const seconds = computed(() => visibleItems.value.find(m => m.id === detail.value)?.search_hit_seconds);
+const textOnly = computed(() => {
+  const visible = new Set(visibleItems.value.map(m => m.id));
+  return textRows.value.filter(m => m.kind === "event" || !visible.has(m.id));
+});
+const collection = computed(() => [...visibleItems.value, ...textOnly.value.filter(m => m.kind === "media")]);
 const status = ref<{ enabled: boolean; indexed: number; total: number; failed: number }>();
 const interpreted = computed(() => results.value?.filters);
 const scope = computed(() => {
   const f = props.filters;
   return [Array.isArray(f.child_ids) && f.child_ids.length ? t("已选人物") : "", f.owner_id ? t("已选上传人") : "",
+    f.restriction ? t(f.restriction === "admin_only" ? "仅管理员可见" : "禁止外链分享") : "",
+    f.batch_name ? String(f.batch_name) : "",
     f.media_type ? t(String(f.media_type === "video" ? "视频" : f.media_type === "photo" ? "照片" : "Live Photo")) : "",
     f.start || f.end ? `${String(f.start || "").slice(0, 10)} — ${String(f.end || "").slice(0, 10)} ${t('结束日不含')}` : ""].filter(Boolean).join(" · ");
 });
@@ -34,18 +46,40 @@ async function loadStatus() {
   try { status.value = await api("/ai-search/status"); }
   catch (e) { error.value = (e as Error).message; }
 }
+async function lookup(more = false) {
+  if (textBusy.value || !submitted.value) return;
+  textBusy.value = true;
+  textError.value = "";
+  const params = new URLSearchParams({ q: submitted.value, page_size: "20" });
+  for (const [field, value] of Object.entries(props.filters)) {
+    if (Array.isArray(value) && field === "child_ids") value.forEach(id => params.append("child_id", String(id)));
+    else if (value != null && value !== "") params.set(field, String(value));
+  }
+  if (more && cursor.value) params.set("cursor", cursor.value);
+  try {
+    const page = await api<{items: TextHit[]; next_cursor: string | null}>("/timeline?" + params,
+      { cache: "no-store", signal: activeSearch?.signal });
+    textRows.value = more ? [...textRows.value, ...page.items] : page.items;
+    cursor.value = page.next_cursor;
+  } catch (e) { textError.value = (e as Error).message; }
+  finally { textBusy.value = false; }
+}
 async function search() {
-  if (composing.value || busy.value || paging.value || !query.value.trim() || !status.value?.enabled || !status.value.total) return;
+  if (composing.value || busy.value || paging.value || textBusy.value || !query.value.trim()) return;
   busy.value = true; error.value = ""; results.value = undefined; streamed.value = [];
   const controller = new AbortController(); activeSearch = controller;
+  submitted.value = query.value.trim();
+  cursor.value = null; textRows.value = [];
+  const textSearch = lookup();
   stage.value = "waiting"; elapsed.value = 0;
   const timer = setInterval(() => elapsed.value++, 1000);
   try {
+    if (!status.value?.enabled || !status.value.total) return;
     results.value = await searchMemories({ ...props.filters, query: query.value.trim() }, controller.signal,
       item => streamed.value.push(item), value => { if (value in stageLabels) stage.value = value; });
     streamed.value = [];
   } catch (e) { if (!controller.signal.aborted) error.value = (e as Error).message; }
-  finally { clearInterval(timer); activeSearch = undefined; busy.value = false; }
+  finally { clearInterval(timer); await textSearch; activeSearch = undefined; busy.value = false; }
 }
 async function changePage(page: number) {
   if (!results.value || paging.value || busy.value || page < 1 || page > pageCount.value) return;
@@ -62,16 +96,16 @@ async function changePage(page: number) {
 onMounted(loadStatus);
 </script>
 <template>
-  <MotionDialog :model-value="true" :title="t('智能找回忆')" class="ai-search-dialog" width="960px" top="5vh" @close="emit('close')">
+  <MotionDialog :model-value="open" :title="t('智能找回忆')" class="ai-search-dialog" width="960px" top="5vh" @close="open && emit('close')">
     <div class="ai-search-intro"><Sparkles :size="20" /><p>{{ t("描述一个画面，找回照片和视频里的瞬间。") }}</p></div>
     <p v-if="scope" class="ai-search-note">{{ t("沿用当前筛选") }}：{{ scope }}</p>
     <form class="ai-search-form" @submit.prevent="search">
       <input v-model="query" :aria-label="t('描述想找的回忆')" :placeholder="t('例如：去年夏天在海边玩沙子')" maxlength="200" :disabled="busy"
         @compositionstart="composing = true" @compositionend="composing = false" @keydown.enter="($event.isComposing || composing) && $event.preventDefault()" />
-      <button class="button primary" type="submit" :disabled="busy || paging || !query.trim() || !status?.enabled || !status?.total"><Search :size="16" />{{ t(busy ? "正在寻找…" : "查找") }}</button>
+      <button class="button primary" type="submit" :disabled="busy || paging || textBusy || !query.trim()"><Search :size="16" />{{ t(busy ? "正在寻找…" : "查找") }}</button>
     </form>
     <div class="ai-search-note" aria-live="polite">
-      <template v-if="status && !status.enabled">{{ t("智能搜索尚未启用，请管理员配置 OpenAI API Key 并建立索引") }}</template>
+      <template v-if="status && !status.enabled">{{ t("画面搜索未开启，可直接查标题、批次、地点、备注和日记。") }}</template>
       <template v-else-if="status">{{ t("已分析") }} {{ status.indexed }} / {{ status.total }} {{ t("项影像") }}<span v-if="status.failed"> · {{ status.failed }} {{ t("项分析失败，等待重试") }}</span></template>
       <template v-else>{{ t("正在读取搜索状态…") }}</template>
       <button class="text-button" :disabled="busy" @click="loadStatus">{{ t("刷新状态") }}</button>
@@ -91,19 +125,39 @@ onMounted(loadStatus);
       </nav>
       <div v-if="visibleItems.length" class="ai-search-grid">
         <div v-for="item in visibleItems" :key="item.id" class="ai-search-result">
-          <MediaCard :media="item" thumbnail @open="detail = item.id" />
+          <MediaCard :media="item" :hide-lock="readOnly" thumbnail @open="detail = item.id" />
           <button class="text-button ai-search-open" @click="detail = item.id">{{ item.title || localDate(item.timeline_day) }} · {{ t("查看") }}</button>
           <button class="text-button ai-search-locate" @click="emit('locate', item)">{{ t("在时间线查看") }}</button>
+          <p v-if="item.search_hit_seconds != null">{{ t("从第 {seconds} 秒播放", { seconds: item.search_hit_seconds }) }}</p>
           <p>{{ item.search_description }}</p>
         </div>
       </div>
-      <div v-else-if="results" class="ai-search-empty">{{ t("没有找到相关影像，试试描述场景、物体或动作，或放宽时间线筛选。") }}</div>
+      <div v-else-if="results && !textOnly.length && !textBusy" class="ai-search-empty">{{ t("没有找到相关影像，试试描述场景、物体或动作，或放宽时间线筛选。") }}</div>
     </template>
-    <div v-else-if="!busy" class="ai-search-examples">
+    <div v-else-if="!busy && !submitted" class="ai-search-examples">
       <span>{{ t("试着找找") }}</span>
       <button v-for="example in ['在草地上奔跑的小狗', '吹生日蜡烛的视频', '穿黄色雨衣踩水坑']" :key="example" class="chip" @click="query = t(example)">{{ t(example) }}</button>
     </div>
-    <MediaDetail :id="detail" @close="detail = null" @saved="detail = null; search()" />
+    <section v-if="submitted && (textOnly.length || cursor || textBusy || textError || !results)" class="family-text-hits">
+      <h3>{{ t("文字匹配") }}</h3>
+      <p v-if="textError" role="alert">{{ textError }} <button class="text-button" @click="lookup(!!cursor)">{{ t("重试") }}</button></p>
+      <p v-else-if="!textBusy && !textOnly.length && !cursor && !visibleItems.length" class="muted">{{ t("标题、批次、地点、备注和日记中没有找到匹配。") }}</p>
+      <div v-if="textOnly.length" class="ai-search-grid">
+        <div v-for="item in textOnly" :key="item.kind + item.id" class="ai-search-result">
+          <button v-if="item.kind === 'event'" class="button" @click="journal = item.id">{{ t("日记") }} · {{ item.title || localDate(item.timeline_day) }}</button>
+          <template v-else>
+            <MediaCard :media="item" :hide-lock="readOnly" thumbnail @open="detail = item.id" />
+            <button class="text-button" @click="detail = item.id">{{ item.title || item.batch_name || localDate(item.timeline_day) }}</button>
+            <button class="text-button" @click="emit('locate', item)">{{ t("在时间线查看") }}</button>
+          </template>
+          <p>{{ item.content?.slice(0, 100) || item.remark?.slice(0, 100) }}</p>
+        </div>
+      </div>
+      <span v-if="textBusy" role="status">{{ t("正在加载…") }}</span>
+      <button v-else-if="cursor" class="button" @click="lookup(true)">{{ t("更多文字结果") }}</button>
+    </section>
+    <EventEditor v-if="journal" :open="true" :event-id="journal" @close="journal = undefined" @saved="journal = undefined; lookup()" />
+    <MediaDetail :id="detail" :collection="collection" :initial-seconds="seconds" @move="detail = $event.id" @close="detail = null" @saved="detail = null; lookup()" />
   </MotionDialog>
 </template>
 <style>

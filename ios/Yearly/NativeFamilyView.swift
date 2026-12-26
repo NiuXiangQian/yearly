@@ -7,6 +7,7 @@ struct NativeFamilyView: View {
     let onProfileUpdated: () -> Void
     @Environment(\.dynamicTypeSize) private var textSize
     @State private var auditing: UploadProfile?
+    @State private var ageProfile: UploadProfile?
 
     private var columns: [GridItem] {
         textSize.isAccessibilitySize ? [GridItem(.flexible())] : [GridItem(.adaptive(minimum: 144), spacing: 16)]
@@ -33,6 +34,15 @@ struct NativeFamilyView: View {
                                 .buttonStyle(NativeActionStyle(compact: true))
                         }
                     }
+                    if let me = store.profiles.first(where: { $0.id == store.familyProfileID && !$0.isPet }) {
+                        Button { showTimeline(me) } label: {
+                            Label("有我的回忆 · " + me.displayName, systemImage: "person.crop.circle.badge.checkmark")
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }.buttonStyle(NativeActionStyle())
+                    } else if store.familyProfileID == nil && !store.profiles.isEmpty {
+                        Text("让管理员为账号关联家人档案，就能直接查看有你的回忆。")
+                            .font(.subheadline).foregroundStyle(NativeTheme.secondaryText)
+                    }
                     profileSection("人物", profiles: store.profiles.filter { !$0.isPet })
                     profileSection("宠物", profiles: store.profiles.filter(\.isPet))
                 }
@@ -46,7 +56,7 @@ struct NativeFamilyView: View {
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: Int.self) { profileID in
                 if let profile = store.profiles.first(where: { $0.id == profileID }) {
-                    NativeFamilyDetail(profile: profile, session: store.session) {
+                    NativeFamilyDetail(profile: profile, session: store.session, showAge: { ageProfile = profile }) {
                         showTimeline(profile)
                     } audit: {
                         auditing = profile
@@ -63,8 +73,17 @@ struct NativeFamilyView: View {
                         .navigationBarTitleDisplayMode(.inline)
                 }
             }
-            .refreshable { await store.loadProfiles(refresh: true) }
-            .task { await store.loadProfiles(refresh: true) }
+            .refreshable {
+                try? await store.session.refreshAccount()
+                await store.loadProfiles(refresh: true)
+            }
+            .task {
+                try? await store.session.refreshAccount()
+                await store.loadProfiles(refresh: true)
+            }
+            .nativeSheet(item: $ageProfile) { profile in
+                NativeFamilyAge(store: store, primaryID: profile.id)
+            }
             .nativeSheet(item: $auditing) { profile in
                 NavigationStack {
                     NativeAuditView(session: store.session, resourceType: "child", resourceID: String(profile.id))
@@ -112,6 +131,7 @@ struct NativeFamilyView: View {
 private struct NativeFamilyDetail: View {
     let profile: UploadProfile
     @ObservedObject var session: NativeSession
+    let showAge: () -> Void
     let showTimeline: () -> Void
     let audit: () -> Void
     let onSaved: (UploadProfile) -> Void
@@ -214,6 +234,12 @@ private struct NativeFamilyDetail: View {
                 } label: {
                     Label("编辑资料", systemImage: "square.and.pencil")
                         .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(NativeActionStyle())
+            }
+            if profile.isChild && profile.birthday != nil && profile.growth_enabled == true && profile.status == "active" {
+                Button(action: showAge) {
+                    Label("按年龄看 · 同龄对比", systemImage: "birthday.cake").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(NativeActionStyle())
             }

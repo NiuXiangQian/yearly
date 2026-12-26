@@ -98,6 +98,7 @@ struct NativeMediaPosition: Decodable {
         }
     }
 }
+struct NativeSelectedMedia: Decodable { let items: [NativeTimelineItem] }
 struct NativeTimelineItem: Decodable, Identifiable {
     let id: Int
     var can_edit: Bool?
@@ -116,6 +117,14 @@ struct NativeTimelineItem: Decodable, Identifiable {
     var timeline_day: String?
     var timeline_date: String?
     var uploaded_at: String?
+    var notice_id: Int?
+    var unread: Bool?
+    var diary_id: Int?
+    var diary_title: String?
+    var diary_excerpt: String?
+    var search_hit_seconds: Double?
+    var capture_stack: String?
+    var thumbnail_file_id: Int?
     var taken_at_local: String?
     var taken_offset_minutes: Int?
     var time_source: String?
@@ -282,7 +291,7 @@ enum NativeMediaRestriction: String, CaseIterable {
 
     var label: String {
         switch self {
-        case .sharingBlocked: "禁止分享"
+        case .sharingBlocked: "禁止外链分享"
         case .adminOnly: "仅管理员可见"
         }
     }
@@ -318,6 +327,7 @@ enum NativeMediaRestriction: String, CaseIterable {
     @Published private(set) var uploadersError = ""
     @Published private(set) var uploadersLoading = false
     @Published var selected: Set<Int> = []
+    @Published var matchAll = false
     @Published private(set) var familyProfileID: Int?
     @Published var mediaType = ""
     @Published var restriction: NativeMediaRestriction?
@@ -372,7 +382,7 @@ enum NativeMediaRestriction: String, CaseIterable {
     }
     private var filterKey: String {
         if showingUploads { return "uploads|\(uploadedMediaIDs)" }
-        return "\(uploaderID ?? 0)|\(selected.sorted())|\(mediaType)|\(restriction?.rawValue ?? "")|\(ascending)|\(byUpload)|\(anchorMediaID ?? 0)|\(year ?? 0)|\(useDateRange)|\(NativeDay.string(startDate))|\(NativeDay.string(endDate))|\(batchName)"
+        return "\(uploaderID ?? 0)|\(selected.sorted())|\(matchAll)|\(mediaType)|\(restriction?.rawValue ?? "")|\(ascending)|\(byUpload)|\(anchorMediaID ?? 0)|\(year ?? 0)|\(useDateRange)|\(NativeDay.string(startDate))|\(NativeDay.string(endDate))|\(batchName)"
     }
     var queryKey: String { filterKey + "|" + (anchorDay ?? "") }
     var hasFilters: Bool {
@@ -382,6 +392,7 @@ enum NativeMediaRestriction: String, CaseIterable {
         uploaderID = nil
         batchName = ""
         selected = []
+        matchAll = false
         mediaType = ""
         restriction = nil
         year = nil
@@ -432,7 +443,8 @@ enum NativeMediaRestriction: String, CaseIterable {
         return recordedMediaVisits[item.id].map { max($0, item.visit_count ?? 0) } ?? item.visit_count
     }
     func focusOnUploads(_ ids: [Int]) {
-        let ids = Set(ids.filter { $0 > 0 }).sorted()
+        var seen = Set<Int>()
+        let ids = ids.filter { $0 > 0 && seen.insert($0).inserted }
         guard uploadedMediaIDs != ids || anchorMediaID != nil || anchorDay != nil else { return }
         anchorMediaID = nil
         dateAnchor = nil
@@ -499,15 +511,13 @@ enum NativeMediaRestriction: String, CaseIterable {
         guard !isFocused, let scope = session.cacheScope,
               refresh || availableYears == nil || yearIndexRevision != revision else { return }
         let uploadOrder = usesUploadOrder
-        let params = dateBasisFilters + [
-            URLQueryItem(name: "group_folders", value: "false"),
-            URLQueryItem(name: "include_dates", value: "true"),
-            URLQueryItem(name: "page_size", value: "1"),
-        ]
-        guard let index: NativeTimelinePage = try? await session.get(nativeQueryPath("/timeline", params), refresh: refresh),
+        struct YearIndex: Decodable { var years: [Int] }
+        let params = dateBasisFilters + [URLQueryItem(name: "years_only", value: "true")]
+        guard let index: YearIndex = try? await session.get(nativeQueryPath("/timeline", params), refresh: refresh),
               !Task.isCancelled, scope == session.cacheScope, revision == session.cacheRevision,
-              uploadOrder == usesUploadOrder, !isFocused, let dates = index.dates else { return }
-        updateYearIndex(dates, revision: revision)
+              uploadOrder == usesUploadOrder, !isFocused else { return }
+        availableYears = index.years
+        yearIndexRevision = revision
     }
 
     private func updateYearIndex(_ dates: [String], revision: Int) {
@@ -565,6 +575,11 @@ enum NativeMediaRestriction: String, CaseIterable {
         if let uploaderID { params.append(URLQueryItem(name: "owner_id", value: String(uploaderID))) }
         if !batchName.isEmpty { params.append(URLQueryItem(name: "batch_name", value: batchName)) }
         if let restriction { params.append(URLQueryItem(name: "restriction", value: restriction.rawValue)) }
+        if selected.count > 1 && matchAll { params.append(URLQueryItem(name: "match", value: "all")) }
+        if let me = familyProfileID, selected.contains(me), selected.count == 1 || matchAll {
+            params.append(URLQueryItem(name: "contains_me", value: "true"))
+            params.append(URLQueryItem(name: "expected_family_profile_id", value: String(me)))
+        }
         params += selected.sorted().map { URLQueryItem(name: "child_id", value: String($0)) }
         return params
     }
@@ -620,15 +635,13 @@ enum NativeMediaRestriction: String, CaseIterable {
         if showingUploads {
             do {
                 var uploads: [NativeTimelineItem] = []
-                for id in uploadedMediaIDs {
+                let ids = uploadedMediaIDs
+                for start in stride(from: 0, to: ids.count, by: 100) {
                     try Task.checkCancellation()
-                    do {
-                        var item: NativeTimelineItem = try await session.get("/media/\(id)?include_media_visits=true", refresh: refresh)
-                        item.kind = "media"
-                        uploads.append(item)
-                    } catch let error as NativeAPIError where error.status == 404 {
-                        continue
-                    }
+                    guard ticket == generation else { return }
+                    let chunk = Array(ids[start..<min(start + 100, ids.count)])
+                    let response: NativeSelectedMedia = try await session.personal("/family/selection", json: ["ids": chunk])
+                    uploads += response.items
                 }
                 guard ticket == generation, requestedQuery == queryKey, !Task.isCancelled else { return }
                 items = uploads; total = uploads.count; loadedQuery = requestedQuery
@@ -830,5 +843,24 @@ struct NativeSearchResults {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return }
         items.remove(at: index)
         total = max(0, total - 1)
+    }
+}
+
+/// A ten-second shooting window is only a display hint. The collection and selection always retain all originals.
+struct NativeCaptureStacks {
+    let groups: [String: [NativeTimelineItem]]
+    let visible: [NativeTimelineItem]
+
+    init(_ items: [NativeTimelineItem], enabled: Bool, expanded: Set<String>, covers: [String: Int]) {
+        guard enabled && items.count > 8 else { groups = [:]; visible = items; return }
+        let mapped = Dictionary(grouping: items.filter { $0.capture_stack != nil }, by: { $0.capture_stack! })
+            .filter { $0.value.count >= 3 }
+        groups = mapped
+        var seen = Set<String>()
+        visible = items.compactMap { row in
+            guard let key = row.capture_stack, let members = mapped[key], !expanded.contains(key) else { return row }
+            guard seen.insert(key).inserted else { return nil }
+            return members.first { $0.id == covers[key] } ?? row
+        }
     }
 }

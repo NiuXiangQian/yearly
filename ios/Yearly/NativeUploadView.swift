@@ -61,7 +61,7 @@ struct NativeUploadView: View {
             details.insert("归档到 \(draft.archiveDate.formatted(.dateTime.year().month().day()))", at: 0)
         }
         let title = batchName.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !draft.permissions.linkSharingAllowed { details.insert("禁止分享", at: 0) }
+        if !draft.permissions.linkSharingAllowed { details.insert("禁止外链分享", at: 0) }
         if draft.permissions.adminsOnly { details.insert("仅管理员可见", at: 0) }
         if !title.isEmpty { details.insert(title, at: 0) }
         if draft.uploadWhilePreparing { details.insert("边准备边上传", at: 0) }
@@ -271,9 +271,9 @@ struct NativeUploadView: View {
                 Text(result.detail).font(.subheadline)
                 if !result.ids.isEmpty {
                     Button {
-                        onTimeline(result.ids.count <= 5 ? .batch(result.ids) : .recentUploads)
+                        onTimeline(.batch(result.ids))
                     } label: {
-                        Label(result.ids.count <= 5 ? "查看刚上传的影像" : "按上传时间查看", systemImage: "photo.on.rectangle")
+                        Label("查看本次上传 · \(result.ids.count) 项", systemImage: "photo.on.rectangle")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(NativeActionStyle(kind: .secondary))
@@ -715,7 +715,7 @@ struct NativeUploadView: View {
                 Label("仅管理员可见", systemImage: "lock").font(.caption).foregroundStyle(.secondary)
             }
             if item.permissions?.linkSharingAllowed == false {
-                Text("禁止分享").font(.caption).foregroundStyle(.secondary)
+                Text("禁止外链分享").font(.caption).foregroundStyle(.secondary)
             }
             if !item.warning.isEmpty { Text(item.warning).font(.caption).foregroundStyle(.orange) }
             if let progress {

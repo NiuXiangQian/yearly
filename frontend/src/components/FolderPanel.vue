@@ -461,7 +461,7 @@ async function changed() {
         /></label>
         <label class="checkbox-label"
           ><input v-model="shareAllowed" type="checkbox" />{{
-            t("允许分享")
+            t("家人可见并可通过外链分享")
           }}</label
         >
         <p class="muted">

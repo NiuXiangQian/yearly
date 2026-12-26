@@ -25,6 +25,7 @@ from .models import (
     TimelineDay,
     DisplayPreview,
     VideoPreview,
+    FamilyNote,
 )
 
 # Share links, upload authorizations, sessions, captcha and password hashes never enter portable exports.
@@ -42,6 +43,7 @@ TABLES = [
     Event,
     EventMedia,
     EventChild,
+    FamilyNote,
 ]
 
 
@@ -239,6 +241,8 @@ def restore_manifest(path, owner_id, storage=None, object_directory=None):
                     row["owner_id"] = owner_id
                 if "updated_by" in row:
                     row["updated_by"] = None
+                if model is FamilyNote:
+                    row["user_id"] = owner_id
                 if model is Event:
                     row["created_by"] = owner_id
                 if model is Child and row.get("avatar_media_id"):

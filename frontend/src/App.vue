@@ -4,8 +4,10 @@ import MotionNav from "./components/MotionNav.vue";
 import LanguageSwitch from "./components/LanguageSwitch.vue";
 import { ElConfigProvider } from "element-plus";
 import { computed, ref, watch } from "vue";
+import { useFamily } from "./stores/family";
 import { useRoute, useRouter } from "vue-router";
 import {
+  Bell,
   Images,
   BookHeart,
   Users,
@@ -25,6 +27,19 @@ const brandIcon = import.meta.env.BASE_URL + "yearly-icon.png";
 const route = useRoute(),
   router = useRouter(),
   yearly = useYearly();
+const family = useFamily();
+watch(() => route.meta.public ? "" : family.scope, (account, _, cleanup) => {
+  family.reset();
+  if (!account) return;
+  const poll = () => family.refresh().catch(() => {});
+  const timer = window.setInterval(poll, 30000);
+  window.addEventListener("focus", poll);
+  cleanup(() => {
+    window.clearInterval(timer);
+    window.removeEventListener("focus", poll);
+  });
+  void poll();
+}, { immediate: true });
 const nav = computed(() => [
   { path: "/", label: t("成长时间线"), icon: Images },
   { path: "/events", label: t("成长日记"), icon: BookHeart },
@@ -33,6 +48,7 @@ const nav = computed(() => [
 ]);
 const titles = computed<Record<string, string>>(() => ({
   "/": t("成长时间线"),
+  "/family": t("家庭回忆"),
   "/events": t("成长日记"),
   "/children": t("人物与宠物"),
   "/upload": t("珍藏新回忆"),
@@ -139,6 +155,10 @@ async function logout() {
             <span>{{ title }}</span>
           </div>
           <div class="header-actions">
+            <RouterLink class="icon-button family-bell" to="/family" :aria-label="t('家人新上传') + ' ' + family.unread">
+              <Bell :size="18" aria-hidden="true" /><b v-if="family.unread" aria-hidden="true">{{ family.unread > 99 ? "99+" : family.unread }}</b>
+            </RouterLink>
+            <span class="family-status" role="status" aria-atomic="true">{{ t("家人新上传") }} · {{ t("未读") }} {{ family.unread }}</span>
             <LanguageSwitch />
             <span
               v-if="yearly.user?.environment"

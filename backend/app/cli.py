@@ -12,6 +12,13 @@ from .storage import get_storage, verify_object
 from .backup import backup_objects, restore_manifest
 
 
+def record_check(kind, count):
+    from .models import ArchiveCheck
+    with SessionLocal() as db:
+        db.merge(ArchiveCheck(kind=kind, checked_at=now(), file_count=count))
+        db.commit()
+
+
 def main():
     parser = argparse.ArgumentParser(description="yearly管理工具")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -89,6 +96,7 @@ def main():
         print("管理员已创建")
     elif args.command == "backup":
         count = backup_objects(args.directory, get_storage())
+        record_check("backup", count)
         print(f"已核验并备份 {count} 份原件")
     elif args.command == "restore":
         restore_manifest(
@@ -109,6 +117,7 @@ def main():
             ):
                 verify_object(file, storage.head(file))
                 count += 1
+        record_check("verify", count)
         print(
             f"已验证 {count} 个对象的大小、CRC64 和 SHA-256 元数据。字节 SHA-256 审计请运行 backup。"
         )

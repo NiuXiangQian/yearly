@@ -44,6 +44,12 @@ const yearly = useYearly(),
   saveError = ref(""),
   previewId = ref<number | null>(null);
 const editable = computed(() => yearly.canEdit && (!props.eventId || form.value.can_edit !== false));
+const draftKey = computed(() => ["diary", import.meta.env.BASE_URL, yearly.user?.id, props.initialDate,
+  [...(props.mediaIds || [])].sort().join(",")].join("|"));
+function saveDraft() {
+  localStorage.setItem(draftKey.value, JSON.stringify({ title: form.value.title, content: form.value.content }));
+  emit("close");
+}
 let generation = 0;
 async function load() {
   const ticket = ++generation;
@@ -63,14 +69,19 @@ async function load() {
         title: "",
         share_allowed: true,
         content: "",
-        child_ids: [...yearly.selected],
+        child_ids: [...new Set([...yearly.selected, ...attachments.flatMap(item => item.child_ids || [])])],
         media_ids: [...(props.mediaIds || [])],
         cover_media_id: props.mediaIds?.[0] || null,
         start_at: props.initialDate || dates[0] || null,
-        end_at: dates.at(-1) || props.initialDate || null,
+        end_at: props.initialDate ? null : dates.at(-1) || null,
       };
     }
     if (ticket !== generation) return;
+    if (!props.eventId && yearly.canEdit) {
+      const saved = JSON.parse(localStorage.getItem(draftKey.value) || "{}");
+      draft.title = saved.title || "";
+      draft.content = saved.content || "";
+    }
     form.value = {
       ...draft,
       start_at: draft.start_at?.slice(0, 16) || null,
@@ -86,7 +97,7 @@ async function load() {
 watch(() => props.open, (open) => {
   if (open) void load();
   else generation++;
-});
+}, { immediate: true });
 async function save() {
   if (busy.value || !editable.value) return;
   busy.value = true;
@@ -105,6 +116,7 @@ async function save() {
     props.eventId
       ? await put(`/events/${props.eventId}`, data)
       : await post("/events", data);
+    if (!props.eventId) localStorage.removeItem(draftKey.value);
     emit("saved");
     emit("close");
     await yearly.load().catch(notify);
@@ -193,7 +205,7 @@ async function trash() {
           v-model="form.share_allowed"
           type="checkbox"
           :disabled="!editable"
-        />{{ t("允许分享") }}</label
+        />{{ t("家人可见并可通过外链分享") }}</label
       >
       <p class="muted">{{ t("关闭后，此日记仅管理员可见，也不会出现在任何分享链接中。") }}</p>
       <div class="field-group">
@@ -270,6 +282,7 @@ async function trash() {
       >
       <p v-if="saveError" class="notice" role="alert">{{ saveError }}</p>
       <div class="dialog-actions">
+        <button v-if="!eventId && editable" type="button" :disabled="busy || !(form.title || form.content)" class="button" @click="saveDraft">{{ t("保存标题和正文到本机草稿") }}</button>
         <ElPopconfirm
           v-if="eventId && editable"
           :title="t('删除这篇日记？关联原件会继续保留。')"

@@ -6,6 +6,8 @@ import { t } from "../lib/i18n";
 import DateField from "../components/DateField.vue";
 import { ref, computed, onMounted, onBeforeUnmount } from "vue";
 import { useRoute } from "vue-router";
+import { useFamily } from "../stores/family";
+const family = useFamily();
 import {
   UploadCloud,
   FileImage,
@@ -378,6 +380,7 @@ async function uploadAll(targets = pendingSelected.value, moveDates?: boolean) {
     return;
   }
   busy.value = true;
+  family.selection = [];
   duplicateNames.value = [];
   localStorage.setItem("yearly-upload-children", JSON.stringify(kids.value));
   try {
@@ -468,6 +471,7 @@ async function uploadAll(targets = pendingSelected.value, moveDates?: boolean) {
           );
         }
         item.status = "complete";
+        if (!item.duplicate && item.media_id && !family.selection.includes(item.media_id)) family.selection.push(item.media_id);
         item.progress = 100;
       } catch (e) {
         item.status = "failed";
@@ -793,6 +797,9 @@ onBeforeUnmount(() => {
             </div>
           </article>
         </div>
+        <RouterLink v-if="family.selection.length" to="/family?tab=selection" class="button primary">
+          {{ t("查看本次上传") }} · {{ family.selection.length }}
+        </RouterLink>
         <p v-if="completeCount === queue.length" class="queue-done">
           <CheckCircle2 :size="16" /> {{ t("这一批回忆已珍藏。") }}
           <RouterLink to="/"> {{ t("去时间线查看 →") }} </RouterLink>

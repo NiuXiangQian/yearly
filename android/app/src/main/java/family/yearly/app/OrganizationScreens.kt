@@ -259,7 +259,7 @@ fun FolderScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Field("文件夹名称", name) { name = it }
-                    ToggleRow("允许分享", share) { share = it }
+                    ToggleRow("家人可见并可通过外链分享", share) { share = it }
                     if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
                 }
             },

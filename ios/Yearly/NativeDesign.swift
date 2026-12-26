@@ -55,7 +55,7 @@ struct UploadPermissionControls: View {
     @Binding var permissions: UploadPermissions
 
     var body: some View {
-        Toggle("允许分享", isOn: $permissions.linkSharingAllowed)
+        Toggle("允许通过外链分享", isOn: $permissions.linkSharingAllowed)
             .accessibilityIdentifier("upload-allow-sharing")
         Toggle("仅管理员可见", isOn: $permissions.adminsOnly)
             .accessibilityIdentifier("upload-admins-only")
@@ -65,6 +65,7 @@ struct UploadPermissionControls: View {
 }
 
 enum NativeTheme {
+    static let unreadBadge = Color(red: 0.73, green: 0.13, blue: 0.18)
     static let accent = Color(UIColor { $0.userInterfaceStyle == .dark
         ? UIColor(red: 0.65, green: 0.80, blue: 0.94, alpha: 1)
         : UIColor(red: 0.18, green: 0.34, blue: 0.49, alpha: 1) })

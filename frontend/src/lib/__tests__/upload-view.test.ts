@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
+import { createPinia } from "pinia";
 import { createApp, nextTick } from "vue";
 import Upload from "../../views/Upload.vue";
 import { api, post, notify } from "../api";
@@ -77,7 +78,7 @@ it("defaults to the only child on first use and applies later child choices imme
   });
   const host = document.createElement("div");
   document.body.append(host);
-  app = createApp(Upload);
+  app = createApp(Upload).use(createPinia());
   app.component("RouterLink", { template: "<a><slot /></a>" });
   app.mount(host);
   await nextTick();
@@ -132,7 +133,7 @@ it("honors an explicit family-only choice instead of silently associating a chil
   localStorage.setItem("yearly-upload-children", "[]");
   const host = document.createElement("div");
   document.body.append(host);
-  app = createApp(Upload);
+  app = createApp(Upload).use(createPinia());
   app.component("RouterLink", { template: "<a><slot /></a>" });
   app.mount(host);
   await nextTick();
@@ -155,7 +156,7 @@ it("keeps details collapsed and uploads only selected files in the chosen order 
   );
   const host = document.createElement("div");
   document.body.append(host);
-  app = createApp(Upload);
+  app = createApp(Upload).use(createPinia());
   app.component("RouterLink", { template: "<a><slot /></a>" });
   app.mount(host);
   await nextTick();
@@ -243,7 +244,7 @@ async function queueFiles(names: string[]) {
   );
   const host = document.createElement("div");
   document.body.append(host);
-  app = createApp(Upload);
+  app = createApp(Upload).use(createPinia());
   app.component("RouterLink", { template: "<a><slot /></a>" });
   app.mount(host);
   await nextTick();
@@ -514,7 +515,7 @@ it("resumes the chosen task through its native file input", async () => {
   vi.mocked(api).mockResolvedValue([task]);
   const host = document.createElement("div");
   document.body.append(host);
-  app = createApp(Upload);
+  app = createApp(Upload).use(createPinia());
   app.component("RouterLink", { template: "<a><slot /></a>" });
   app.mount(host);
   await vi.waitFor(() => expect(host.querySelector(".resume-row")).not.toBeNull());

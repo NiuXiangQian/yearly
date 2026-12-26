@@ -29,6 +29,16 @@ final class YearlyAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificati
         _ = BackgroundUploadTransport.shared // Reconnect the stable daemon session on every launch.
         UNUserNotificationCenter.current().delegate = self
         IOSUploadNotifications.removeOldNotices()
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: FamilyAlerts.refreshID, using: .main) { [weak self] task in
+            MainActor.assumeIsolated {
+                guard let self else { task.setTaskCompleted(success: false); return }
+                let job = Task { @MainActor in
+                    let success = await self.checkFamilyUploads()
+                    task.setTaskCompleted(success: success && !Task.isCancelled)
+                }
+                task.expirationHandler = { job.cancel() }
+            }
+        }
         if BGTaskScheduler.shared.register(forTaskWithIdentifier: retryIdentifier, using: .main, launchHandler: { [weak self] task in
             MainActor.assumeIsolated {
                 guard let self, let processing = task as? BGProcessingTask else { task.setTaskCompleted(success: false); return }
@@ -43,6 +53,26 @@ final class YearlyAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificati
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                               willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
         notification.request.identifier == IOSUploadNotifications.identifier ? [.list] : []
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        if response.notification.request.identifier == FamilyAlerts.identifier,
+           response.actionIdentifier == UNNotificationDefaultActionIdentifier {
+            await MainActor.run { FamilyAlerts.shared.presentInbox = true }
+        }
+    }
+
+    private func checkFamilyUploads() async -> Bool {
+        let address = UserDefaults.standard.string(forKey: "yearlySite") ?? AppConfiguration.defaultSite
+        guard let site = SiteOrigin(address) else { return false }
+        let session = session(for: site)
+        if session.account == nil { await session.restore() }
+        guard !Task.isCancelled, currentSession === session, let scope = session.cacheScope else { return false }
+        let alerts = FamilyAlerts.shared
+        alerts.bind(scope)
+        guard alerts.enabled else { return true }
+        alerts.schedule()
+        return await alerts.refresh(session, background: true)
     }
 
     private func scheduleUploadRetry(_ date: Date?) {
@@ -229,7 +259,7 @@ struct YearlyRootView: View {
         } message: { Text(shareSetupError) }
         .onChange(of: scenePhase) { phase in
             if phase == .inactive { uploads.prepareForBackground() }
-            if phase == .background { uploads.enteredBackground() }
+            if phase == .background { uploads.enteredBackground(); FamilyAlerts.shared.schedule() }
             if phase == .active {
                 uploads.enteredForeground()
                 Task { await appDelegate.recoverUploads(whileBackgrounded: false) }
@@ -323,13 +353,14 @@ struct NativeAppShell: View {
                                     tab = 0
                                 }
                             } else {
-                                Text("此账号为只读账号，可以浏览家庭回忆。上传需要家庭编辑权限。")
-                                    .padding()
+                                NativeFavoritesView(session: session, embedded: true)
                             }
-                        }.tabItem { Label("上传", systemImage: "square.and.arrow.up") }.tag(1)
+                        }.tabItem { Label(session.canEdit ? "上传" : "收藏", systemImage: session.canEdit ? "square.and.arrow.up" : "heart") }.tag(1)
                             .toolbar(.hidden, for: .tabBar)
                         NativeFamilyView(store: timeline, showTimeline: { profile in
                             timeline.focusOnUploads([])
+                            timeline.setUploadOrder(false)
+                            timeline.resetFilters()
                             timeline.selected = [profile.id]
                             tab = 0
                         }, onProfileUpdated: { profileRevision += 1 })
@@ -383,6 +414,9 @@ struct NativeAppShell: View {
                                     if session.isAdmin {
                                         NavigationLink { NativeOrganizationHomeView(session: session, onUpdated: { Task { await timeline.load(refresh: true) } }) } label: {
                                             NativeSettingsLabel(title: "照片助手", symbol: "sparkles", detail: "整理家人相册 · 自动整理记录")
+                                        }
+                                        NavigationLink { NativeFamilyHealth(session: session) } label: {
+                                            NativeSettingsLabel(title: "存储与备份", symbol: "externaldrive.badge.checkmark")
                                         }
                                         NavigationLink { NativeAccountsView(session: session) } label: {
                                             NativeSettingsLabel(title: "账号管理", symbol: "person.2.badge.gearshape")
@@ -442,11 +476,12 @@ struct NativeAppShell: View {
                         }
                     }
                     .clipped()
-                    NativeLiquidNavigation(selection: $tab, showsMemoryReview: session.isAdmin) { timelineTopRequest += 1 }
+                    NativeLiquidNavigation(selection: $tab, showsMemoryReview: session.isAdmin, readOnly: !session.canEdit) { timelineTopRequest += 1 }
                 }
                 .background(NativeTheme.background)
             }
         }
+        .modifier(FamilyAlertHost(session: session, timeline: timeline, tab: $tab))
         .nativeSheet(isPresented: $showingShares) { NativeSharingView(session: session) }
         .nativeSheet(item: $editingFamilyAvatar) { profile in
             NativeFamilyEditor(session: session, profile: profile, avatarOnly: true) { updated in

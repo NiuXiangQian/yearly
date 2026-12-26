@@ -35,6 +35,10 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import org.json.JSONObject
 
 class MainActivity : ComponentActivity() {
@@ -53,6 +57,7 @@ class MainActivity : ComponentActivity() {
 
     @Suppress("DEPRECATION")
     private fun receiveSharedMedia(intent: Intent) {
+        if (intent.action == FamilyAlerts.OPEN) { model.openInbox = true; return }
         val type = intent.type.orEmpty()
         if (!type.startsWith("image/") && !type.startsWith("video/") && type != "*/*") return
         val streams = when (intent.action) {
@@ -151,6 +156,7 @@ fun YearlyApp(model: AppModel) {
     val timelineState = rememberLazyListState()
     val timelineSavedState = rememberSaveableStateHolder()
     val accountScope = model.api.scope
+    val owner = LocalLifecycleOwner.current
     val routes = remember(accountScope) { mutableStateListOf<Destination>() }
     var uploadDay by rememberSaveable(accountScope) { mutableStateOf("") }
     val scope = rememberCoroutineScope()
@@ -191,6 +197,25 @@ fun YearlyApp(model: AppModel) {
                             model.tab = 0
                             model.applyFilter(TimelineFilter(anchorMedia = memory.id))
                         }
+                        LaunchedEffect(owner, accountScope) {
+                            val context = model.getApplication<YearlyApplication>()
+                            FamilyAlerts.configure(context, accountScope, FamilyAlerts.enabled(context, accountScope))
+                            owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                                while (true) {
+                                    val version = model.inboxVersion
+                                    runCatching { model.api.getObject("/family/updates/summary", true) }.onSuccess {
+                                        if (model.inboxVersion == version) model.receivedSummary(accountScope, it)
+                                    }
+                                    delay(30_000L)
+                                }
+                            }
+                        }
+                        LaunchedEffect(model.openInbox, accountScope) {
+                            if (model.openInbox) {
+                                model.openInbox = false
+                                if (routes.lastOrNull()?.page != "inbox") navigate(Destination("inbox"))
+                            }
+                        }
                         LaunchedEffect(model.sharedMedia, activeAccount.id) {
                             val shared = model.sharedMedia
                             if (shared.isNotEmpty()) {
@@ -214,7 +239,7 @@ fun YearlyApp(model: AppModel) {
                             containerColor = MaterialTheme.colorScheme.background,
                             bottomBar = {
                                 if (destination == null) {
-                                    LiquidNavigation(model.tab, activeAccount.admin) { tab ->
+                                    LiquidNavigation(model.tab, activeAccount.admin, !activeAccount.canWrite) { tab ->
                                         if (tab == 0 && model.tab == 0) {
                                             if (model.filter.anchored)
                                                 model.applyFilter(
@@ -241,11 +266,13 @@ fun YearlyApp(model: AppModel) {
                                         when (model.tab) {
                                             0 ->
                                                 TimelineScreen(model, navigate, timelineState)
-                                            1 ->
-                                                UploadScreen(
+                                            1 -> if (!activeAccount.canWrite) {
+                                                FamilyList(model, Destination("favorites"), null, navigate)
+                                            } else UploadScreen(
                                                     model,
                                                     uploadDay,
                                                     consumeDay = { uploadDay = "" },
+                                                    showSelection = { ids -> navigate(Destination("selection", ids = ids)) },
                                                     showRecent = {
                                                         model.tab = 0
                                                         model.applyFilter(
@@ -275,6 +302,11 @@ fun YearlyApp(model: AppModel) {
                                         "route:$accountScope:${routes.size}"
                                     ) {
                                         when (destination.page) {
+                                            "inbox", "favorites", "selection" -> FamilyList(model, destination, close, navigate)
+                                            "recall" -> RecallScreen(model, close, navigate)
+                                            "ages" -> AgeScreen(model, close, navigate, destination.raw?.optionalInt("id"))
+                                            "family-notes" -> FamilyNotes(model, requireNotNull(destination.item), close)
+                                            "health" -> ArchiveHealth(model, close)
                                             "media" ->
                                                 MediaScreen(
                                                     model,
@@ -348,7 +380,7 @@ fun YearlyApp(model: AppModel) {
                                                     navigate,
                                                 )
                                             "map" -> PhotoMapScreen(model, close, navigate)
-                                            "search" -> AISearchScreen(model, close, navigate, locate)
+                                            "search" -> AISearchScreen(model, close, navigate)
                                             "assistant" ->
                                                 PhotoAssistantScreen(model, navigate, close)
                                             "duplicate-review" -> DuplicateReviewScreen(model, close, navigate)

@@ -49,6 +49,7 @@ watch(
 );
 const category = ref(""),
   search = ref("");
+const linked = computed(() => yearly.children.find(p => p.id === yearly.user?.family_profile_id && p.profile_type !== "pet"));
 const categories = computed(() => profileCategories(yearly.children));
 const visibleProfiles = computed(() =>
   yearly.children.filter((p) =>
@@ -249,6 +250,10 @@ function browse(id: number) {
       </button>
     </div>
   </PageHeading>
+  <button v-if="linked" class="button" @click="browse(linked.id)">
+    {{ t("有我的回忆") }} · {{ linked.nickname || linked.name }}
+  </button>
+  <p v-else-if="yearly.children.length && !yearly.user?.family_profile_id" class="muted">{{ t("让管理员为账号关联家人档案，就能直接查看有你的回忆。") }}</p>
   <div v-if="yearly.children.length" class="profile-list-filters">
     <input
       v-model="search"
@@ -294,6 +299,8 @@ function browse(id: number) {
                 {{ t(hasGrowthTimeline(c) ? "翻开成长时间线" : "查看相关影像") }}
                 <ArrowUpRight :size="15" aria-hidden="true" />
               </button>
+              <RouterLink v-if="c.status === 'active' && c.growth_enabled && c.birthday && (c.profile_type === 'child' || (c.profile_type === 'person' && c.relationship === '孩子'))"
+                class="text-button" :to="{ path:'/family', query:{tab:'age',child:c.id} }">{{ t("同龄对比") }}</RouterLink>
               <button
                 v-if="yearly.canEdit && c.can_edit !== false"
                 type="button"

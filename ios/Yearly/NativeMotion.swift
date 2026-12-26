@@ -10,13 +10,14 @@ struct NativeLiquidNavigation: View {
     private static let height: CGFloat = 60
     @Binding var selection: Int
     var showsMemoryReview = false
+    var readOnly = false
     let repeatTimeline: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var firstEdge: CGFloat = 0
     @State private var lastEdge: CGFloat = 0
     @State private var previous = 0
-    private var titles: [String] { ["时间线", "上传", "家人", "账号"] + (showsMemoryReview ? ["照片助手"] : []) }
-    private var symbols: [String] { ["photo.on.rectangle", "square.and.arrow.up", "person.2", "person.crop.circle"] + (showsMemoryReview ? ["sparkles"] : []) }
+    private var titles: [String] { ["时间线", readOnly ? "收藏" : "上传", "家人", "账号"] + (showsMemoryReview ? ["照片助手"] : []) }
+    private var symbols: [String] { ["photo.on.rectangle", readOnly ? "heart" : "square.and.arrow.up", "person.2", "person.crop.circle"] + (showsMemoryReview ? ["sparkles"] : []) }
     var body: some View {
         GeometryReader { geometry in
             let width = geometry.size.width / CGFloat(titles.count)

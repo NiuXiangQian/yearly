@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     app_env: Literal["test", "production"] = "test"
     database_url: str
     session_secret: str = ""
+    web_push_private_key_path: str = ""
     cookie_secure: bool = True
     allowed_origin: str = "https://yearly.example.com"
     app_base_path: str = ""

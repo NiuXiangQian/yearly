@@ -41,7 +41,7 @@ from .db import get_db
 from .search_vectors import DIMENSIONS, search_vector_index
 from .services import filter_children, media_data, timeline_time
 from .storage import STORAGE_ERRORS
-from .visibility import media_visibility_option, visible_query
+from .visibility import MediaRestriction, media_visibility_option, visible_media_query, visible_query
 
 router = APIRouter(prefix="/api/ai-search", tags=["智能找回忆"])
 log = logging.getLogger(__name__)
@@ -65,6 +65,8 @@ class SearchIn(BaseModel):
     child_ids: list[int] = Field(default_factory=list, max_length=100)
     match: Literal["any", "all"] = "any"
     owner_id: int | None = Field(default=None, ge=1)
+    batch_name: str | None = Field(default=None, min_length=1, max_length=255)
+    restriction: MediaRestriction | None = None
     media_type: Literal["photo", "video", "live_photo"] | None = None
     start: datetime | None = None
     end: datetime | None = None
@@ -316,7 +318,10 @@ def search_status(db=Depends(get_db), user=Depends(current_user)):
 
 
 def search_scope(user, data):
-    query = filter_children(indexed_query(user), MediaChild, Media, data.child_ids, data.match)
+    base = visible_media_query(select(Media).where(Media.status == "active", Media.purpose == "memory"), user, data.restriction)
+    query = filter_children(base, MediaChild, Media, data.child_ids, data.match)
+    if data.batch_name:
+        query = query.where(Media.batch_name == data.batch_name)
     if data.owner_id is not None:
         query = query.where(Media.owner_id == data.owner_id)
     if data.media_type:
@@ -715,6 +720,10 @@ def result_page(db, user, search_id, results, page):
             item = media_data(media)
             item["search_description"] = search_context(media, index)[0] if index else "批次：" + media.batch_name
             item["search_frame_seconds"] = index.frame_seconds if index else []
+            if plan is not None and index and media.media_type == "video":
+                hit = video_hit_seconds(results.scope.query, index.description, index.frame_seconds, media.duration_ms)
+                if hit is not None:
+                    item["search_hit_seconds"] = hit
             by_id[media.id] = item
         items = [by_id[mid] for mid in page_ids if mid in by_id]
     return dict(items=items, total=len(ids), page=page if ids else 1, page_size=PAGE_SIZE, search_id=search_id)
@@ -956,6 +965,24 @@ def image_input(raw):
     return {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(output.getvalue()).decode(), "detail": "low"}}
 
 
+def video_hit_seconds(query, description, samples, duration_ms):
+    """A sampled timestamp alone is never a match. Only seek on caption evidence."""
+    if not duration_ms or duration_ms <= 0 or not description or not samples:
+        return None
+    term = re.sub(r"(?:的)?(?:视频|录像|片段)$", "", query.strip().casefold()).strip()
+    if len(term) < 2 or term in {"画面", "镜头", "场景", "视频", "片段", "录像"}:
+        return None
+    frames = {float(t) for t in samples if isinstance(t, (int, float)) and math.isfinite(t)}
+    for line in description.splitlines():
+        match = re.fullmatch(r"\[([0-9]{1,7}(?:\.[0-9])?)s\]\s*(.+)", line.strip())
+        if not match or term not in match[2].casefold():
+            continue
+        seconds = float(match[1])
+        if seconds in frames and 0 <= seconds * 1000 < duration_ms:
+            return seconds if seconds > 0 else None
+    return None
+
+
 def video_description_frames(storage, preview, interval, frame_count):
     frames, seconds = [], []
     with tempfile.TemporaryDirectory(prefix="yearly-search-") as directory:
@@ -983,6 +1010,8 @@ def analyze_media(db, storage, media, file):
         duration = (media.duration_ms or 60000) / 1000
         frame_count = min(60, max(6, math.ceil(duration / 5)))
         frames, seconds = video_description_frames(storage, preview, max(0.2, duration / frame_count), frame_count)
+        content[0]["text"] += ("按场景换行，每行以对应抽样位置的 [秒数s] 开头，例如 [12.5s] 孩子在吹蜡烛。"
+                               "仅使用给定的抽样秒数，合并重复场景并采用首次出现的抽样时间。")
         content.extend(frames)
     else:
         preview = db.get(DisplayPreview, file.sha256)

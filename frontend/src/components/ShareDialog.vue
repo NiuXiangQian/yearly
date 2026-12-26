@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import MotionDialog from "./MotionDialog.vue";
-import { computed, ref, watch } from "vue";
+import { computed, ref, watch, nextTick } from "vue";
 import { ElMessage } from "element-plus";
 import { Link, X } from "lucide-vue-next";
 import { api, post, del, notify, sitePath } from "../lib/api";
-import { t, locale } from "../lib/i18n";
+import MediaCard from "./MediaCard.vue";
+import { t, locale, ageLabel } from "../lib/i18n";
 import DateField from "./DateField.vue";
 const props = defineProps<{ open: boolean; initialDate?: string }>();
 const emit = defineEmits(["close"]);
@@ -53,6 +54,7 @@ function scopeLabel(item: { scope: string; batch_name?: string; selected_count?:
   if (item.scope === "selection") return `${t("指定影像分享")} · ${item.selected_count}`;
   return `${item.start_date} — ${item.end_date}`;
 }
+const preview = ref<GuestPage>(), copyID = ref<number>();
 const valid = computed(
   () =>
     profilesLoaded.value &&
@@ -69,6 +71,7 @@ watch(
   (open) => {
     if (!open) {
       loadGeneration++;
+      preview.value = undefined;
       link.value = "";
       activeLinkID.value = undefined;
       return;
@@ -107,26 +110,66 @@ async function load() {
     if (generation === loadGeneration) loadError.value = e instanceof Error ? e.message : t("操作失败");
   }
 }
-async function create() {
-  if (!valid.value || busy.value) return;
-  busy.value = true;
+interface GuestPage {
+  media_count: number; event_count: number; dynamic: boolean; revision: string;
+  items: Array<{ kind: string; id: number; title: string; day: string; content?: string;
+    thumbnail_file_id?: number; media_type?: string; child_ages?: { name: string; age: string }[] }>;
+  next_offset: number | null;
+}
+const previewHeading = ref<HTMLElement>(), startPreview = ref<HTMLButtonElement>();
+let opener: HTMLElement | null = null;
+function back() {
+  preview.value = undefined;
   creatingError.value = "";
-  const selected = [...profileIDs.value];
+  void nextTick(() => (opener || startPreview.value)?.focus());
+}
+function shareScope() {
+  return { start_date: start.value, end_date: end.value, profile_ids: [...profileIDs.value] };
+}
+async function review(id?: number, more = false) {
+  if (busy.value || (!id && !valid.value) || !Number.isInteger(hours.value) || hours.value < 1 || hours.value > 168) return;
+  if (!preview.value) opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  busy.value = true;
+  copyID.value = id;
+  creatingError.value = "";
+  const offset = more ? preview.value?.next_offset : 0;
+  const ticket = loadGeneration;
   try {
-    const data = await post("/shares", {
-      start_date: start.value,
-      end_date: end.value,
-      hours: hours.value,
-      profile_ids: selected,
-    });
-    if (!Array.isArray(data.profile_ids) || data.profile_ids.length !== selected.length ||
-        !selected.every(id => data.profile_ids.includes(id))) {
-      await del(`/shares/${data.id}`);
+    const path = id ? "/shares/" + id + "/copy/preview" : "/shares/preview";
+    const page = await post<GuestPage>(path + "?offset=" + offset, id ? {} : shareScope(), { invalidateLists: false });
+    if (ticket !== loadGeneration) return;
+    if (more && preview.value) {
+      if (preview.value.revision !== page.revision) throw new Error(t("分享内容发生了变化，请重新预览并确认"));
+      page.items = [...preview.value.items, ...page.items];
+    }
+    preview.value = page;
+    link.value = "";
+    if (!more) await nextTick(() => previewHeading.value?.focus());
+  } catch (e) {
+    creatingError.value = e instanceof Error ? e.message : t("操作失败");
+  } finally {
+    busy.value = false;
+  }
+}
+async function create() {
+  if (!preview.value || busy.value || creatingError.value) return;
+  busy.value = true;
+  const selected = [...profileIDs.value];
+  const common = { hours: hours.value, preview_revision: preview.value.revision };
+  try {
+    const data = copyID.value
+      ? await post("/shares/" + copyID.value + "/copy", common)
+      : await post("/shares", { ...shareScope(), ...common });
+    if (!copyID.value && (!Array.isArray(data.profile_ids) || data.profile_ids.length !== selected.length ||
+        !selected.every(id => data.profile_ids.includes(id)))) {
+      await del("/shares/" + data.id);
       throw new Error(t("服务端返回的分享范围有误，分享已撤销。"));
     }
     showLink(data.id, data.token);
+    preview.value = undefined;
     history.value.unshift(data);
     ElMessage.success(t("分享链接已创建"));
+    void nextTick(() => document.querySelector<HTMLInputElement>(".created-share input")?.focus());
   } catch (e) {
     creatingError.value = e instanceof Error ? e.message : t("操作失败");
   } finally {
@@ -161,19 +204,6 @@ async function viewRecord(item: any) {
     busy.value = false;
   }
 }
-async function copyRecord(item: any) {
-  busy.value = true;
-  try {
-    const data = await post(`/shares/${item.id}/copy`, { hours: hours.value });
-    history.value.unshift(data);
-    showLink(data.id, data.token);
-    ElMessage.success(t("分享链接已创建"));
-  } catch (e) {
-    notify(e);
-  } finally {
-    busy.value = false;
-  }
-}
 </script>
 <template>
   <MotionDialog
@@ -186,8 +216,9 @@ async function copyRecord(item: any) {
     :show-close="!busy"
     @close="emit('close')"
   >
-    <p class="muted">{{ t("选择时间线范围，自动分享其中允许分享的内容。") }}</p>
-    <form @submit.prevent="create" @keydown.enter="$event.isComposing && $event.preventDefault()">
+    <div v-show="!preview">
+    <p class="muted">{{ t("选择日期和人物，再预览访客可见的内容。") }}</p>
+    <form @submit.prevent="review()" @keydown.enter="$event.isComposing && $event.preventDefault()">
       <fieldset class="share-form-section" :disabled="busy">
         <legend>{{ t("分享范围") }}</legend>
       <fieldset v-if="profilesLoaded" class="share-profiles">
@@ -271,8 +302,8 @@ async function copyRecord(item: any) {
       </div>
       <p v-if="creatingError" role="alert" class="notice">{{ creatingError }}</p>
       <div class="dialog-actions">
-        <button type="submit" class="button primary" :disabled="busy || !valid">
-          <Link :size="16" />{{ busy ? t("正在创建…") : t("创建分享链接") }}
+        <button ref="startPreview" type="submit" class="button primary" :disabled="busy || !valid">
+          {{ busy ? t("正在加载…") : t("预览访客可见内容") }}
         </button>
       </div>
     </form>
@@ -315,7 +346,7 @@ async function copyRecord(item: any) {
           </template>
           <button v-if="item.can_copy && (!item.link_available || item.revoked || item.expired)" class="text-button"
             :disabled="busy || !Number.isInteger(hours) || hours < 1 || hours > 168"
-            @click="copyRecord(item)">{{ t("按原范围创建新链接") }}</button>
+            @click="review(item.id)">{{ t("按原范围创建新链接") }}</button>
         </div>
       </div>
       <p class="muted share-footnote">{{ t("访客按浏览器客户端去重，清除 Cookie 或更换浏览器会计为新访客。统计从功能启用后开始，预览也计入访问。") }}</p>
@@ -327,9 +358,44 @@ async function copyRecord(item: any) {
         )
       }}
     </p>
+    </div>
+    <section v-if="preview" class="guest-review" :aria-busy="busy">
+      <h3 ref="previewHeading" tabindex="-1">{{ t("访客将看到") }}</h3>
+      <p>{{ t("{photos} 份影像 · {events} 篇日记 · 有效 {hours} 小时", { photos: preview.media_count, events: preview.event_count, hours }) }}</p>
+      <p v-if="preview.dynamic" class="muted">{{ t("有效期内，新加入且符合范围的内容也会展示。") }}</p>
+      <p class="muted">{{ t("预览不会创建链接，也不会计入访问。") }}</p>
+      <ol>
+        <li v-for="item in preview.items" :key="item.kind + item.id">
+          <MediaCard v-if="item.thumbnail_file_id" inert thumbnail hide-lock
+            :media="{ ...item, files: [{ id: item.thumbnail_file_id, file_role: 'original' }] }" />
+          <div>
+            <small>{{ item.day }} · {{ t(item.kind === "event" ? "日记" : item.media_type === "video" ? "视频" : item.media_type === "live_photo" ? "实况" : "照片") }}</small>
+            <strong v-if="item.title">{{ item.title }}</strong>
+            <p v-if="item.content">{{ item.content }}</p>
+            <small v-for="(child, i) in item.child_ages" :key="i">{{ child.name }} · {{ ageLabel(child.age) }}</small>
+          </div>
+        </li>
+      </ol>
+      <button v-if="preview.next_offset != null" class="button" :disabled="busy" @click="review(copyID, true)">{{ t("查看更多") }}</button>
+      <p v-if="creatingError" role="alert">{{ creatingError }}</p>
+      <div class="dialog-actions">
+        <button class="button" :disabled="busy" @click="back">{{ t("返回调整") }}</button>
+        <button v-if="creatingError" class="button primary" :disabled="busy" @click="review(copyID)">{{ t("重新预览") }}</button>
+        <button v-else class="button primary confirm-share" :disabled="busy || !preview.items.length" @click="create">
+          <Link :size="16" aria-hidden="true" />{{ busy ? t("处理中…") : t("确认创建链接") }}
+        </button>
+      </div>
+    </section>
   </MotionDialog>
 </template>
 <style scoped>
+.guest-review ol { list-style:none; margin:12px 0; padding:0; }
+.guest-review li { display:flex; align-items:center; gap:12px; padding:12px 0; border-bottom:1px solid var(--line); overflow-wrap:anywhere; }
+.guest-review small, .guest-review strong { display:block; }
+.guest-review p { white-space:pre-wrap; margin-block:6px; }
+.guest-review .media-card { width:76px; flex:none; cursor:default; }
+.guest-review button { min-height:44px; }
+.guest-review h3:focus-visible { outline:2px solid currentColor; outline-offset:3px; }
 .share-form-section {
   margin-top: 16px;
   padding: 0 12px 2px;

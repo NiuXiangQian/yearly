@@ -21,6 +21,15 @@ vi.mock("../../components/DateField.vue", () => ({
 vi.mock("element-plus/es/components/base/style/css", () => ({}));
 vi.mock("element-plus/es/components/dialog/style/css", () => ({}));
 let app: ReturnType<typeof createApp>;
+const review = {
+  revision: "reviewed", media_count: 0, event_count: 1, dynamic: true, next_offset: null,
+  items: [{ kind: "event", id: 7, title: "周末的公园", content: "看见小鸟", day: "2024-03-31" }],
+};
+async function confirmPreview() {
+  await vi.waitFor(() => expect(document.querySelector(".guest-review")?.textContent).toContain("看见小鸟"));
+  document.querySelector<HTMLButtonElement>(".confirm-share")!.click();
+  await vi.waitFor(() => expect(document.querySelector(".guest-review")).toBeNull());
+}
 afterEach(() => {
   vi.useRealTimers();
   app?.unmount();
@@ -37,7 +46,7 @@ it("defaults to children and lets the user adjust the profile scope without load
         { id: 44, name: "妈妈", nickname: "", profile_type: "person", relationship: "妈妈" },
       ] : [],
   );
-  vi.mocked(post).mockImplementation(async (_path, body) => ({
+  vi.mocked(post).mockImplementation(async (_path, body) => _path.includes("/preview") ? review : ({
     id: 1,
     token: "demo",
     start_date: "2024-03-31",
@@ -59,18 +68,24 @@ it("defaults to children and lets the user adjust the profile scope without load
   const getChoices = () => [...document.querySelectorAll<HTMLInputElement>('.share-profiles input[type="checkbox"]')];
   await vi.waitFor(() => expect(getChoices().map(choice => choice.checked)).toEqual([true, true, false]));
   const create = [...document.querySelectorAll("button")].find((b) =>
-    b.textContent?.includes("创建分享链接"),
+    b.textContent?.includes("预览访客可见内容"),
   )!;
   const choices = getChoices();
   expect(create.disabled).toBe(false);
   expect(document.body.textContent).not.toContain("查看范围内的内容");
   create.click();
+  await vi.waitFor(() => expect(post).toHaveBeenCalledWith("/shares/preview?offset=0", {
+    profile_ids: [42, 43], start_date: "2024-03-31", end_date: "2024-03-31",
+  }, { invalidateLists: false }));
+  expect(post).toHaveBeenCalledTimes(1);
+  expect(document.querySelector(".created-share")).toBeNull();
+  await confirmPreview();
   await vi.waitFor(() =>
     expect(post).toHaveBeenCalledWith("/shares", {
       profile_ids: [42, 43],
       start_date: "2024-03-31",
       end_date: "2024-03-31",
-      hours: 24,
+      hours: 24, preview_revision: "reviewed",
     }),
   );
   expect(api).toHaveBeenCalledTimes(3);
@@ -85,15 +100,17 @@ it("defaults to children and lets the user adjust the profile scope without load
   choices[2]!.click();
   await nextTick();
   create.click();
+  await confirmPreview();
   await vi.waitFor(() => expect(post).toHaveBeenLastCalledWith("/shares", {
-    profile_ids: [44], start_date: "2024-03-31", end_date: "2024-03-31", hours: 24,
+    profile_ids: [44], start_date: "2024-03-31", end_date: "2024-03-31", hours: 24, preview_revision: "reviewed",
   }));
   document.querySelector<HTMLInputElement>('.share-profiles input[type="radio"]')!.click();
   await nextTick();
   expect(choices.every(choice => !choice.checked)).toBe(true);
   create.click();
+  await confirmPreview();
   await vi.waitFor(() => expect(post).toHaveBeenLastCalledWith("/shares", {
-    profile_ids: [], start_date: "2024-03-31", end_date: "2024-03-31", hours: 24,
+    profile_ids: [], start_date: "2024-03-31", end_date: "2024-03-31", hours: 24, preview_revision: "reviewed",
   }));
 });
 
@@ -156,7 +173,7 @@ it("reveals an active record and creates a new link with the scope of an old rec
     if (path === "/shares/3/link") return { token: "current" };
     return [{ ...record, link_available: true }, { ...record, id: 2, link_available: false }];
   });
-  vi.mocked(post).mockResolvedValue({ ...record, id: 4, token: "replacement", link_available: true });
+  vi.mocked(post).mockResolvedValueOnce(review).mockResolvedValue({ ...record, id: 4, token: "replacement", link_available: true });
   const open = ref(false);
   app = createApp({
     components: { ShareDialog },
@@ -176,7 +193,9 @@ it("reveals an active record and creates a new link with the scope of an old rec
     .toContain("/yearly/share/current"));
   expect(api).toHaveBeenCalledWith("/shares/3/link");
   actions("按原范围创建新链接")!.click();
+  await confirmPreview();
+  expect(post).toHaveBeenCalledWith("/shares/2/copy/preview?offset=0", {}, { invalidateLists: false });
   await vi.waitFor(() => expect(document.querySelector(".history-row a")?.getAttribute("href"))
     .toContain("/yearly/share/replacement"));
-  expect(post).toHaveBeenCalledWith("/shares/2/copy", { hours: 24 });
+  expect(post).toHaveBeenCalledWith("/shares/2/copy", { hours: 24, preview_revision: "reviewed" });
 });
