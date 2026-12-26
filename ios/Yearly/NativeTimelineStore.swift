@@ -275,13 +275,43 @@ struct NativeTimelineScale {
         return days[lower]
     }
 
-    func markers(height: Double) -> [String] {
-        let step = max(1, Int(ceil(44 * Double(max(0, days.count - 1)) / max(1, height))))
+    func markers(height: Double, spacing: Double = 44) -> [String] {
+        let step = max(1, Int(ceil(spacing * Double(max(0, days.count - 1)) / max(1, height))))
         let count = min(days.count, max(2, (days.count - 1) / step + 1))
         guard count > 1 else { return days }
         return (0..<count).map { index in
             days[Int((Double(index) * Double(days.count - 1) / Double(count - 1)).rounded())]
         }
+    }
+
+    struct Label: Identifiable {
+        let id: String
+        let title: String
+        let position: Double
+        let prefix: String
+    }
+
+    /// A label points to the first matching day in the selected sort order.
+    /// The track itself still reaches every day, even in a densely packed year.
+    func labels(height: Double) -> [Label] {
+        guard let first = days.first, let last = days.last, height > 0 else { return [] }
+        let length = first.prefix(4) != last.prefix(4) ? 4 : first.prefix(7) != last.prefix(7) ? 7 : 10
+        var result: [Label] = []
+        var start = 0
+        for end in 1...days.count {
+            let day = days[start]
+            let prefix = String(day.prefix(length))
+            guard end == days.count || !days[end].hasPrefix(prefix) else { continue }
+            let title = length == 4 ? prefix : String(prefix.suffix(2)) + (length == 7 ? "月" : "日")
+            let position = (positions[start] + positions[end - 1]) / 2
+            if let previous = result.last, (position - previous.position) * height < 40 {
+                if end != days.count || result.count == 1 { start = end; continue }
+                result.removeLast()
+            }
+            result.append(Label(id: day, title: title, position: position, prefix: prefix))
+            start = end
+        }
+        return result
     }
 }
 
@@ -331,7 +361,7 @@ enum NativeMediaRestriction: String, CaseIterable {
     @Published private(set) var familyProfileID: Int?
     @Published var mediaType = ""
     @Published var restriction: NativeMediaRestriction?
-    @Published var ascending = false
+    @Published var ascending = false { didSet { railScaleCache = nil } }
     @Published private(set) var byUpload = false {
         didSet {
             groupedCache = nil
@@ -346,7 +376,8 @@ enum NativeMediaRestriction: String, CaseIterable {
     @Published private(set) var uploadedMediaIDs: [Int] = [] { didSet { groupedCache = nil } }
     @Published private(set) var anchorMediaID: Int? { didSet { groupedCache = nil } }
     @Published private var dateAnchor: (day: String, filters: String)?
-    @Published private(set) var dates: [String] = []
+    private var loadedDateAnchor: (day: String, filters: String)?
+    @Published private(set) var dates: [String] = [] { didSet { railScaleCache = nil } }
     @Published private(set) var archiveExpanded = false
     @Published private(set) var hasNewer = false
     @Published private(set) var daySharing: [String: Bool] = [:]
@@ -355,15 +386,27 @@ enum NativeMediaRestriction: String, CaseIterable {
     var usesUploadOrder: Bool { byUpload && !showingUploads && anchorMediaID == nil }
     var isFocused: Bool { showingUploads || anchorMediaID != nil }
     var anchorDay: String? { dateAnchor?.filters == filterKey ? dateAnchor?.day : nil }
-    private var groupedCache: [String: [NativeTimelineItem]]?
+    var displayedAnchorDay: String? { loadedDateAnchor?.filters == filterKey ? loadedDateAnchor?.day : nil }
+    var pendingAnchorDay: String? {
+        guard !hasLoadedQuery, let anchorDay, loadedQuery == filterKey + "|" + (displayedAnchorDay ?? "") else { return nil }
+        return anchorDay
+    }
+    private var groupedCache: [String: [NativeTimelineItem]]? {
+        didSet { if groupedCache == nil { railScaleCache = nil } }
+    }
+    private var railScaleCache: NativeTimelineScale?
     var groupedItems: [String: [NativeTimelineItem]] {
         if let groupedCache { return groupedCache }
         let groups = Dictionary(grouping: items, by: groupDay)
         groupedCache = groups
         return groups
     }
-    var railDays: [String] {
-        orderedDays(Set(dates).union(groupedItems.keys.filter { $0 != "日期未知" }))
+    var railDays: [String] { railScale.days }
+    var railScale: NativeTimelineScale {
+        if let railScaleCache { return railScaleCache }
+        let result = NativeTimelineScale(days: orderedDays(Set(dates).union(groupedItems.keys)))
+        railScaleCache = result
+        return result
     }
     func groupDay(_ item: NativeTimelineItem) -> String {
         guard usesUploadOrder else { return item.day }
@@ -380,7 +423,7 @@ enum NativeMediaRestriction: String, CaseIterable {
         let groups = Dictionary(grouping: items.filter { $0.kind == "media" }, by: groupDay)
         return orderedDays(groups.keys).flatMap { groups[$0] ?? [] }
     }
-    private var filterKey: String {
+    var filterKey: String {
         if showingUploads { return "uploads|\(uploadedMediaIDs)" }
         return "\(uploaderID ?? 0)|\(selected.sorted())|\(matchAll)|\(mediaType)|\(restriction?.rawValue ?? "")|\(ascending)|\(byUpload)|\(anchorMediaID ?? 0)|\(year ?? 0)|\(useDateRange)|\(NativeDay.string(startDate))|\(NativeDay.string(endDate))|\(batchName)"
     }
@@ -455,6 +498,7 @@ enum NativeMediaRestriction: String, CaseIterable {
     private func resetResults() {
         generation += 1
         items = []; total = 0; cursor = nil; loadedQuery = ""; loading = false; error = ""
+        loadedDateAnchor = nil
         archiveExpanded = false; hasNewer = false; previousCursor = nil
         daySharing = [:]
         dates = []
@@ -550,8 +594,13 @@ enum NativeMediaRestriction: String, CaseIterable {
         guard railDays.contains(day) else { return }
         // Keep filters and the date index; only replace the loaded cursor window.
         dateAnchor = (day, filterKey)
-        archiveExpanded = true
-        previousCursor = nil
+    }
+    func cancelDateJump() {
+        guard pendingAnchorDay != nil else { return }
+        generation += 1
+        dateAnchor = loadedDateAnchor
+        loading = false
+        error = ""
     }
     func loadNewer(onPrepend: (([NativeTimelineItem]) -> Void)? = nil) async {
         guard archiveExpanded, hasNewer else { return }
@@ -683,6 +732,7 @@ enum NativeMediaRestriction: String, CaseIterable {
                 newerPages = before.count
                 if anchorMediaID == nil { archiveExpanded = anchorDay != nil }
                 hasNewer = before.isEmpty ? archiveExpanded && anchorDay == nil : previousCursor != nil
+                loadedDateAnchor = dateAnchor
                 loadedQuery = requestedQuery
                 loadedCacheRevision = requestedRevision
             } else {

@@ -111,12 +111,16 @@ internal fun albumGroups(rows: List<Memory>, inbox: Boolean, recent: Boolean): L
 }
 
 @Composable
-internal fun AlbumShortcut(title: String, active: Boolean = false, onClick: () -> Unit) {
+internal fun AlbumShortcut(title: String, active: Boolean = false, railOpen: Boolean? = null, onClick: () -> Unit) {
     val color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
     Box(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clickable(role = Role.Button, onClick = onClick)
         .semantics { selected = active }.padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
-        Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-            color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (railOpen != null) Icon(Icons.Outlined.DateRange, if (railOpen) "收起日期轴" else "显示日期轴",
+                Modifier.size(15.dp), tint = color)
+        }
         if (active) Spacer(Modifier.align(Alignment.BottomCenter).padding(bottom = 4.dp)
             .size(24.dp, 3.dp).background(color, CircleShape))
     }

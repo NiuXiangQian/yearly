@@ -12,6 +12,9 @@ struct InboxTestHost: View {
 
     init() {
         precondition(Bundle.main.bundleIdentifier == "family.yearly.inbox-check")
+        if InboxHTTP.rail && !CommandLine.arguments.contains("--keep-rail-side") {
+            UserDefaults.standard.removeObject(forKey: "timeline.railOnRight")
+        }
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [InboxHTTP.self]
         let site = SiteOrigin("https://inbox.invalid/yearly/")!
@@ -62,11 +65,13 @@ private struct InboxCredentials: SessionCredentialStore {
 private final class InboxHTTP: URLProtocol {
     static let background = CommandLine.arguments.contains("--background-inbox")
     static let review = CommandLine.arguments.contains("--share-review")
+    static let rail = CommandLine.arguments.contains("--date-rail")
     static let total = CommandLine.arguments.contains("--large-share") ? 405 : 123
     private static let lock = NSLock()
     private static let start = Date()
     nonisolated(unsafe) private static var arrived = false
     nonisolated(unsafe) private static var failNext = CommandLine.arguments.contains("--fail-page")
+    nonisolated(unsafe) private static var failJump = CommandLine.arguments.contains("--fail-jump")
     nonisolated(unsafe) private static var unread = Set([101, 102, 103])
 
     static func arrive() { lock.withLock { arrived = true } }
@@ -77,6 +82,16 @@ private final class InboxHTTP: URLProtocol {
 
     override func startLoading() {
         let url = request.url!
+        if url.path == "/yearly/api/timeline", url.query?.contains("anchor_day=") == true,
+           url.query?.contains("before=true") != true, CommandLine.arguments.contains("--slow-jump") {
+            Thread.sleep(forTimeInterval: 2.5)
+        }
+        if url.path == "/yearly/api/timeline", url.query?.contains("anchor_day=") == true,
+           url.query?.contains("before=true") != true,
+           Self.lock.withLock({ let fail = Self.failJump; Self.failJump = false; return fail }) {
+            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+            return
+        }
         if url.path == "/yearly/api/shares/preview", url.query == "offset=40",
            Self.lock.withLock({ let fail = Self.failNext; Self.failNext = false; return fail }) {
             client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
@@ -95,7 +110,7 @@ private final class InboxHTTP: URLProtocol {
         let visible = Self.background ? Self.arrived : Date().timeIntervalSince(Self.start) > 4
         switch url.path {
         case "/yearly/api/auth/me":
-            return ["id": 1, "username": "viewer", "role": Self.review ? "admin" : "viewer", "csrf_token": "test"] as [String: Any]
+            return ["id": 1, "username": "viewer", "role": Self.review || Self.rail ? "admin" : "viewer", "csrf_token": "test"] as [String: Any]
         case "/yearly/api/shares" where Self.review:
             return [["id": 61, "title": "周末看海", "start_date": "2026-04-03", "end_date": "2026-04-04",
                      "expires_at": "2026-04-04T12:00:00Z", "expired": true, "revoked": false,
@@ -127,6 +142,7 @@ private final class InboxHTTP: URLProtocol {
         case "/yearly/api/children", "/yearly/api/uploaders":
             return []
         case "/yearly/api/timeline":
+            if Self.rail { return timeline(url) }
             return ["items": [], "years": [], "dates": [], "total": 0] as [String: Any]
         case "/yearly/api/family/updates/read":
             if request.httpMethod == "POST" { Self.unread.subtract(readIDs()) }
@@ -138,13 +154,37 @@ private final class InboxHTTP: URLProtocol {
         default:
             return [:] as [String: Any]
         }
-        let unread = visible ? Self.unread : []
+        let unread = visible && !Self.rail ? Self.unread : []
         var payload: [String: Any] = ["unread": unread.count, "latest_id": unread.max() ?? 0]
         if url.path.hasSuffix("/updates") {
             let onlyUnread = url.query?.contains("unread_only=true") == true
             payload["items"] = (1...3).filter { visible && (!onlyUnread || unread.contains(104 - $0)) }.map(photo)
         }
         return payload
+    }
+
+    private func timeline(_ url: URL) -> [String: Any] {
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let dates = (2022...2026).reversed().flatMap { year in
+            ["12-24", "10-06", "08-18", "06-02", "04-14", "02-03"].map { "\(year)-\($0)" }
+        }
+        let anchor = query.first { $0.name == "anchor_day" }?.value
+        let index = dates.firstIndex(of: anchor ?? "") ?? 0
+        let before = query.contains { $0.name == "before" }
+        let window = before ? max(0, index - 2)..<index : index..<min(dates.count, index + 5)
+        var items: [[String: Any]] = []
+        let removed = CommandLine.arguments.contains("--removed-day") && anchor != nil ? "2024-12-24" : nil
+        for day in window where dates[day] != removed {
+            for offset in 1...6 {
+                let id = day * 6 + offset
+                let file: [String: Any] = ["id": id, "file_role": "original", "file_size": 1200,
+                    "original_filename": "photo.jpg", "mime_type": "image/jpeg"]
+                items.append(["id": id, "kind": "media", "title": "看海 \(id)", "owner_id": 1,
+                              "media_type": "photo", "files": [file], "timeline_day": dates[day],
+                              "uploaded_at": dates[day] + "T04:00:00"])
+            }
+        }
+        return ["items": items, "dates": dates.filter { $0 != removed }, "total": removed == nil ? 180 : 174]
     }
 
     private func photo(_ id: Int) -> [String: Any] {

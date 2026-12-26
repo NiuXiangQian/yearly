@@ -65,6 +65,10 @@ data class TimelineFilter(
 ) : java.io.Serializable {
     val anchored get() = anchor.isNotEmpty() || anchorMedia != null
 
+    internal fun isDateJumpFrom(loaded: TimelineFilter?): Boolean =
+        loaded != null && anchorMedia == null && anchor.isNotEmpty() && loaded.anchor != anchor &&
+            copy(anchor = loaded.anchor) == loaded
+
     private val firstDay get() = listOfNotNull(start.ifBlank { null }, year?.let { "$it-01-01" }).maxOrNull()
     private val lastDay get() = listOfNotNull(end.ifBlank { null }, year?.let { "$it-12-31" }).minOrNull()
     val emptyRange get() = firstDay?.let { first -> lastDay?.let { first > it } } == true
@@ -161,7 +165,11 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     var revision by mutableStateOf(0)
     private var loadJob: Job? = null
     private var loadGeneration = 0
-    private var loadedFilter: TimelineFilter? = null
+    private var loadedFilter by mutableStateOf<TimelineFilter?>(null)
+    internal val hasLoadedTimeline get() = loadedFilter == filter
+    internal val dateJumpOrigin get() = loadedFilter?.takeIf { filter.isDateJumpFrom(it) }
+    internal var dateJumpError by mutableStateOf<String?>(null)
+        private set
     private var olderPages = 0
     private var newerPages = 0
 
@@ -237,6 +245,16 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         load(preserveWindow = true)
     }
 
+    internal fun cancelDateJump() {
+        val original = dateJumpOrigin ?: return
+        loadGeneration++
+        loadJob?.cancel()
+        filter = original
+        loading = false
+        loadingPage = null
+        dateJumpError = null
+    }
+
     fun applyFilter(value: TimelineFilter) {
         if (filter.byUpload != value.byUpload) {
             availableYears = null
@@ -303,6 +321,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         loadJob = viewModelScope.launch {
             loading = true
             loadingPage = edge
+            if (edge == null) dateJumpError = null
             pageErrors = if (edge == null) emptyMap() else pageErrors - edge
             if (edge == null || showPageErrorInBanner) error = ""
             try {
@@ -385,7 +404,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 if (ticket == loadGeneration && accountScope == api.scope) {
                     val message = failure.message ?: "时间线加载失败"
                     if (edge != null) pageErrors = pageErrors + (edge to message)
-                    if (edge == null || showPageErrorInBanner) error = message
+                    if (dateJumpOrigin != null) dateJumpError = message
+                    else if (edge == null || showPageErrorInBanner) error = message
                 }
             } finally {
                 if (ticket == loadGeneration) {

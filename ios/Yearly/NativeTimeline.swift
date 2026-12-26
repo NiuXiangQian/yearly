@@ -277,8 +277,13 @@ struct NativeTimelineView: View {
     @State private var scrollRevision = 0
     private var timelineScroll: UIScrollView? { viewport.scroll }
     private var dayFrames: [String: CGRect] { viewport.layout.days }
+    @StateObject private var dateRail = NativeDateRailState()
+    @AppStorage("timeline.railOnRight") private var railOnRight = false
+    @Environment(\.accessibilityReduceMotion) private var reduceRailMotion
+    @State private var scrubOffset: CGFloat = 0
     @State private var railHeld = false
     @State private var scrubDay: String?
+    @State private var waitingForDay: String?
     private var dayToReveal: String? {
         guard store.hasLoadedQuery, let day = scrubDay, store.groupedItems[day] != nil else { return nil }
         return day
@@ -292,7 +297,14 @@ struct NativeTimelineView: View {
                     if scrubDay != nil { scrollToDay() }
                     loadMoreIfNeeded()
                 }, didScroll: { value in
+                    if (value.isDragging || value.isDecelerating) && !railHeld && !selecting && !store.isFocused && !refreshing {
+                        let speed = value.panGestureRecognizer.velocity(in: value).y
+                        if dateRail.mode != .hidden || abs(speed) > 780 && railAvailable {
+                            dateRail.scrolled(quickly: abs(speed) > 780)
+                        }
+                    }
                     if value.isDragging && scrubDay != nil {
+                        if store.pendingAnchorDay != nil { cancelDateJump() }
                         railHeld = false
                         scrubDay = nil
                     }
@@ -308,7 +320,7 @@ struct NativeTimelineView: View {
                                            value: NativeTimelineLayout(height: geometry.size.height, firstItem: store.items.first?.stableID))
                 })
             }
-                .id("\(scrollRevision)|\(store.anchorDay ?? "")")
+                .id("\(scrollRevision)|\(store.displayedAnchorDay ?? "")")
                 .onPreferenceChange(NativeTimelineSelectionFrames.self) { viewport.selectionFrames = $0 }
                 .onPreferenceChange(NativeTimelineDayPositions.self) { layout in
                     let replacedWindow = viewport.layout.firstItem != layout.firstItem
@@ -321,22 +333,38 @@ struct NativeTimelineView: View {
                     if let scroll = timelineScroll { updateReadingDay(scroll) }
                     loadMoreIfNeeded()
                 }
-                .safeAreaInset(edge: .leading, spacing: 0) {
-                    if showDateRail && !store.isFocused && store.railDays.count > 1 {
-                        NativeTimelineRail(days: store.railDays, current: currentDay, hold: { held in
-                            railHeld = held
-                            guard !held else { return }
-                            if let day = scrubDay { seekRailDay(day) }
-                            loadMoreIfNeeded()
-                        }, scrub: { day in
-                            guard scrubDay != day && currentDay != day else { return }
-                            seekRailDay(day)
-                        }, select: seekRailDay)
-                        .frame(width: 44).zIndex(1)
+                .overlay(alignment: .bottom) { pagingStatus }
+                .task(id: store.pendingAnchorDay) {
+                    waitingForDay = nil
+                    guard let day = store.pendingAnchorDay else { return }
+                    // Keep quick cached jumps free of flashing progress controls.
+                    try? await Task.sleep(nanoseconds: 220_000_000)
+                    if !Task.isCancelled && store.pendingAnchorDay == day { waitingForDay = day }
+                }
+                .overlay { railOverlay }
+                .onChange(of: store.filterKey) { _ in
+                    dateRail.hide(reset: true)
+                    railHeld = false
+                    scrubDay = nil
+                }
+                .onChange(of: railOnRight) { _ in
+                    if railAvailable && !dateRail.expanded { dateRail.toggle() }
+                }
+                .onChange(of: selecting) { active in
+                    if active {
+                        cancelDateJump()
+                        dateRail.hide(reset: true)
+                        railHeld = false
                     }
                 }
-                .overlay(alignment: .bottom) { pagingStatus }
+                .onChange(of: isActive) { active in
+                    if !active { dateRail.hide(reset: true); railHeld = false }
+                }
+                .onChange(of: timelineScenePhase) { phase in
+                    if phase != .active { dateRail.hide(reset: true); railHeld = false }
+                }
                 .onChange(of: topRequest) { _ in
+                    dateRail.hide(reset: true)
                     if destination != nil || showingPhotoMap || showingAISearch {
                         destination = nil
                         showingPhotoMap = false
@@ -415,7 +443,7 @@ struct NativeTimelineView: View {
                 }.padding(.horizontal, 14).frame(minHeight: 44)
             } else {
                 if !store.loading || !store.items.isEmpty {
-                    if showRecaps && source == nil && !selecting && !store.hasFilters && !store.usesUploadOrder && store.anchorDay == nil {
+                    if showRecaps && source == nil && !selecting && !store.hasFilters && !store.usesUploadOrder && store.displayedAnchorDay == nil {
                         NativeRecallLink(store: store, showing: $showingMemories).padding(.horizontal, 14)
                     }
                 }
@@ -427,11 +455,12 @@ struct NativeTimelineView: View {
                             .buttonStyle(NativeActionStyle(kind: .quiet, compact: true))
                     }
                 }
-                if let anchorDay = store.anchorDay {
+                if let anchorDay = store.displayedAnchorDay {
                     HStack {
-                        Text("已定位到 \(anchorDay)").font(.caption).foregroundStyle(.secondary)
+                        Text(groups[anchorDay] == nil ? "\(anchorDay) 当天暂无影像" : "已定位到 \(anchorDay)")
+                            .font(.caption).foregroundStyle(.secondary)
                         Spacer()
-                        Button("回到起点") { returningToStart = true; store.focusOnUploads([]) }.font(.caption)
+                        Button("回到起点", action: returnToTimelineStart).font(.caption).frame(minHeight: 44)
                     }
                 }
             }
@@ -470,8 +499,20 @@ struct NativeTimelineView: View {
         }.padding(.horizontal, 6).padding(.top, 4).padding(.bottom, 20).id("timeline-start")
     }
 
+    private func cancelDateJump() {
+        guard store.pendingAnchorDay != nil else { return }
+        scrubDay = nil
+        scrubOffset = 0
+        if let back = dateRail.previous { currentDay = back.day }
+        dateRail.previous = nil
+        store.cancelDateJump()
+        if let scroll = timelineScroll { updateReadingDay(scroll) }
+    }
+
     @ViewBuilder private var pagingStatus: some View {
-        if !store.items.isEmpty && !store.error.isEmpty {
+        if let day = store.pendingAnchorDay {
+            if waitingForDay == day || !store.error.isEmpty { dateJumpStatus(day) }
+        } else if !store.items.isEmpty && !store.error.isEmpty {
             VStack(spacing: 8) {
                 Label(store.error, systemImage: "exclamationmark.circle").font(.subheadline).foregroundStyle(.red)
                 Button("重新加载") { Task { await refreshTimeline() } }
@@ -483,6 +524,31 @@ struct NativeTimelineView: View {
             ProgressView().padding(8).background(.regularMaterial, in: Circle())
                 .padding(.bottom, 8).allowsHitTesting(false)
         }
+    }
+
+    private func dateJumpStatus(_ day: String) -> some View {
+        VStack(spacing: 4) {
+            if !store.error.isEmpty {
+                Text("未能定位到 \(day)").font(.subheadline.bold())
+                Text(store.error).font(.footnote).foregroundStyle(.secondary)
+            }
+            HStack(spacing: 12) {
+                if store.error.isEmpty {
+                    ProgressView().controlSize(.small)
+                    Text("正在定位 \(day)").font(.subheadline)
+                } else {
+                    Button("重新加载") { loadRequest += 1 }
+                        .buttonStyle(NativeActionStyle(kind: .quiet, compact: true))
+                }
+                Button("取消", action: cancelDateJump)
+                    .buttonStyle(NativeActionStyle(kind: .quiet, compact: true))
+                    .accessibilityIdentifier("timeline-rail-cancel")
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, store.error.isEmpty ? 2 : 10)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+        .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+        .padding(.horizontal, 10).padding(.bottom, 8)
     }
 
     private func monthIsCollapsed(_ month: String) -> Bool {
@@ -523,15 +589,87 @@ struct NativeTimelineView: View {
         }
     }
 
-    private func seekRailDay(_ day: String) {
+    private var railAvailable: Bool {
+        !selecting && !store.isFocused && store.railDays.count > 1
+    }
+
+    private var railOverlay: some View {
+        ZStack(alignment: .bottom) {
+            if dateRail.mode != .hidden && railAvailable {
+                NativeTimelineRail(state: dateRail, store: store, days: store.railDays, current: currentDay,
+                                   right: railOnRight, hold: { held in
+                    railHeld = held
+                    if held {
+                        // Stop any remaining momentum, leaving the photo grid still until release.
+                        if let scroll = timelineScroll, scroll.isDecelerating {
+                            scroll.setContentOffset(scroll.contentOffset, animated: false)
+                        }
+                    }
+                }, select: jumpFromRail)
+                .transition(.opacity)
+            }
+            if let back = dateRail.previous, !railHeld, !selecting, !store.isFocused,
+               !store.loading, store.error.isEmpty, scrubDay == nil {
+                Button {
+                    dateRail.previous = nil
+                    seekRailDay(back.day, offset: back.offset)
+                } label: {
+                    Label("回到刚才", systemImage: "arrow.uturn.backward")
+                        .font(.subheadline.weight(.semibold)).padding(.horizontal, 16).frame(minHeight: 44)
+                        .foregroundStyle(NativeTheme.onAccent).background(NativeTheme.accent, in: Capsule())
+                }
+                .buttonStyle(.plain).shadow(color: .black.opacity(0.15), radius: 5, y: 2)
+                .accessibilityIdentifier("timeline-rail-undo")
+                .padding(.bottom, 10)
+                .task(id: back.id) {
+                    guard !UIAccessibility.isVoiceOverRunning else { return }
+                    try? await Task.sleep(nanoseconds: 6_000_000_000)
+                    if !Task.isCancelled, back.id == dateRail.previous?.id { dateRail.previous = nil }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .animation(reduceRailMotion ? nil : .easeOut(duration: 0.16), value: dateRail.mode == .hidden)
+    }
+
+    private func jumpFromRail(_ day: String) {
+        if let scroll = timelineScroll, let frame = dayFrames[currentDay],
+           store.railDays.contains(currentDay) {
+            let offset = scroll.contentOffset.y + scroll.adjustedContentInset.top - frame.minY
+            if currentDay != day || abs(offset) > 2 {
+                dateRail.previous = .init(day: currentDay, offset: offset)
+            }
+        }
+        seekRailDay(day)
+    }
+
+    private func seekRailDay(_ day: String, offset: CGFloat = 0) {
+        guard store.railDays.contains(day) else { return }
+        railHeld = false
+        scrubOffset = offset
         readingPosition = nil
         currentDay = day
         scrubDay = day
         collapsedMonths[String(day.prefix(7))] = false
         if store.hasLoadedQuery && store.groupedItems[day] != nil {
             scrollToDay()
-        } else if !railHeld && store.anchorDay != day {
+        } else if store.anchorDay != day {
             store.jump(to: day)
+        } else if !store.loading && !store.hasLoadedQuery {
+            loadRequest += 1
+        }
+    }
+
+    private func returnToTimelineStart() {
+        dateRail.hide(reset: true)
+        railHeld = false
+        scrubDay = nil
+        readingPosition = nil
+        if store.anchorDay != nil {
+            returningToStart = true
+            store.focusOnUploads([])
+        } else if let scroll = timelineScroll {
+            scroll.setContentOffset(CGPoint(x: 0, y: -scroll.adjustedContentInset.top), animated: !reduceRailMotion)
         }
     }
 
@@ -546,6 +684,8 @@ struct NativeTimelineView: View {
         return VStack(alignment: .leading, spacing: 3) {
             HStack {
                 NativeAlbumDate(day: day, count: dayItems.count, includeYear: store.year == nil)
+                    .lineLimit(1)
+                    .padding(.leading, dateRail.expanded && !railOnRight ? 68 : 0)
                 Spacer(minLength: 0)
                 if store.showingUploads && NativeDay.date(day) != nil {
                     Button("查看当天全部") { destination = .day(day) }.font(.caption)
@@ -717,6 +857,7 @@ struct NativeTimelineView: View {
     private func refreshTimeline() async {
         guard !refreshing else { return }
         refreshing = true
+        dateRail.hide(reset: true)
         defer {
             refreshing = false
             if !Task.isCancelled { finishLoading() }
@@ -823,7 +964,7 @@ struct NativeTimelineView: View {
         }
         guard scrollLayoutReady, store.hasLoadedQuery, let day = scrubDay, let frame = dayFrames[day] else { return }
         if !railHeld { scrubDay = nil }
-        setReadingOffset(frame.minY - scroll.adjustedContentInset.top, on: scroll)
+        setReadingOffset(frame.minY + scrubOffset - scroll.adjustedContentInset.top, on: scroll)
     }
 
     private func setReadingOffset(_ offset: CGFloat, on scroll: UIScrollView) {
@@ -838,11 +979,18 @@ struct NativeTimelineView: View {
     private func finishLoading() {
         guard !refreshing, !store.loading, store.error.isEmpty else { return }
         if let day = scrubDay {
-            if !store.items.contains(where: { store.groupDay($0) == day }) {
-                if !railHeld && store.anchorDay != day { store.jump(to: day) }
-                return
+            if store.groupedItems[day] == nil {
+                if store.anchorDay != day {
+                    if !railHeld { store.jump(to: day) }
+                    return
+                }
+                // An upload can disappear after the date index was fetched. Allow paging and undo.
+                scrubDay = nil
+                scrubOffset = 0
+                currentDay = store.items.first.map(store.groupDay) ?? ""
+            } else {
+                collapsedMonths[String(day.prefix(7))] = false
             }
-            collapsedMonths[String(day.prefix(7))] = false
         } else if returningToStart {
             returningToStart = false
             DispatchQueue.main.async {
@@ -930,7 +1078,6 @@ struct NativeTimelineView: View {
 
     @AppStorage("timeline.showDetails") private var showDetails = false
     @AppStorage("timeline.showAge") private var showAge = false
-    @AppStorage("timeline.dateRail") private var showDateRail = false
     @AppStorage("timeline.showMonths") private var showMonths = false
     @AppStorage("timeline.recaps") private var showRecaps = false
     @AppStorage("timeline.foldShots") private var foldShots = false
@@ -964,7 +1111,20 @@ struct NativeTimelineView: View {
             Button("按年龄看 · 同龄对比", systemImage: "birthday.cake") { showingAge = true }
             Section("浏览") {
                 if !store.isFocused { sortMenu }
-                Toggle("日期轴", isOn: $showDateRail)
+                if railAvailable {
+                    Button(dateRail.expanded ? "收起日期轴" : "显示日期轴", systemImage: "calendar") {
+                        dateRail.toggle()
+                    }
+                    Menu("日期轴位置", systemImage: "sidebar.left") {
+                        Picker("日期轴位置", selection: $railOnRight) {
+                            Text("左侧").tag(false)
+                            Text("右侧").tag(true)
+                        }
+                    }
+                    Button(store.ascending ? "回到最早" : "回到最新", systemImage: "arrow.up.to.line") {
+                        returnToTimelineStart()
+                    }
+                }
                 Toggle("按月分组", isOn: $showMonths)
                 Toggle("在相册顶部显示往年这周", isOn: $showRecaps)
                 Toggle("显示孩子年龄", isOn: $showAge)
@@ -1072,13 +1232,22 @@ struct NativeTimelineView: View {
 
     private var albumShortcuts: some View {
         HStack(spacing: 18) {
-            Button(store.isFocused ? "回到相册" : store.usesUploadOrder ? "上传顺序" : "时间线") {
+            Button {
                 if store.isFocused { store.focusOnUploads([]) }
                 else if store.usesUploadOrder { store.setUploadOrder(false) }
-                else if let scroll = timelineScroll {
-                    scroll.setContentOffset(CGPoint(x: 0, y: -scroll.adjustedContentInset.top), animated: !UIAccessibility.isReduceMotionEnabled)
+                else if railAvailable { dateRail.toggle() }
+                else { returnToTimelineStart() }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(store.isFocused ? "回到相册" : store.usesUploadOrder ? "上传顺序" : "时间线")
+                    if railAvailable && !store.usesUploadOrder {
+                        Image(systemName: dateRail.expanded ? "calendar.circle.fill" : "calendar")
+                            .font(.system(size: 13, weight: .semibold)).accessibilityHidden(true)
+                    }
                 }
             }
+            .accessibilityIdentifier("timeline-rail-toggle")
+            .accessibilityHint(railAvailable && !store.usesUploadOrder ? (dateRail.expanded ? "收起日期轴" : "显示日期轴") : "")
             .font(.body.bold()).foregroundStyle(NativeTheme.accent)
             .accessibilityAddTraits(.isSelected)
             .overlay(alignment: .bottom) { Capsule().fill(NativeTheme.accent).frame(width: 22, height: 3) }
@@ -1248,6 +1417,7 @@ struct NativeTimelineView: View {
     private func revealEditedArchive() {
         guard let item = pendingArchiveLocation else { return }
         pendingArchiveLocation = nil
+        dateRail.hide(reset: true)
         scrubDay = nil
         readingPosition = nil
         returningToStart = false

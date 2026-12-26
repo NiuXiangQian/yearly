@@ -416,6 +416,16 @@ private final class SessionHTTP: URLProtocol {
         }
         let dailyDates = (1...30).map { String(format: "2026-10-%02d", $0) }
         let dailyScale = NativeTimelineScale(days: dailyDates)
+        precondition(calendarScale.labels(height: 292).map(\.title) == ["11月", "10月"])
+        precondition(ascendingScale.labels(height: 292).map(\.id) == ["2026-10-10", "2026-11-08"])
+        precondition(crossYearScale.labels(height: 292).map(\.title) == ["2026", "2025", "2020"])
+        let dayLabels = dailyScale.labels(height: 292)
+        precondition(dayLabels.first?.title == "01日" && dayLabels.last?.title == "30日")
+        for (a, b) in zip(dayLabels, dayLabels.dropFirst()) {
+            precondition((b.position - a.position) * 292 >= 40)
+        }
+        precondition(dailyScale.markers(height: 292, spacing: 10).count == 30)
+        precondition(NativeTimelineScale(days: []).labels(height: 292).isEmpty)
         precondition(dailyScale.markers(height: 440).count <= 11)
         precondition(dailyScale.markers(height: 176).count < dailyScale.markers(height: 440).count)
         precondition(dailyScale.markers(height: 440).first == dailyDates.first && dailyScale.markers(height: 440).last == dailyDates.last)
@@ -572,11 +582,19 @@ private final class SessionHTTP: URLProtocol {
         timeline.jump(to: "2020-01-03")
         precondition(timeline.anchorDay == "2020-01-03", "dragging during loading keeps the latest requested date")
         timeline.loading = false
+        precondition(timeline.pendingAnchorDay == "2020-01-03" && timeline.displayedAnchorDay == nil)
+        timeline.cancelDateJump()
+        precondition(timeline.anchorDay == nil && timeline.hasLoadedQuery && timeline.pendingAnchorDay == nil)
+        timeline.jump(to: "2020-01-03")
         let beforeDateJump = SessionHTTP.requests.count
         await timeline.loadIfNeeded()
         precondition(timeline.anchorDay == "2020-01-03" && timeline.items.map(\.id) == [6, 5],
                      "the initial date window shows the surrounding days in the selected order")
         precondition(timeline.cursor == "day+cursor/==" && timeline.hasNewer)
+        timeline.jump(to: "2020-01-02")
+        precondition(timeline.pendingAnchorDay == "2020-01-02" && timeline.displayedAnchorDay == "2020-01-03")
+        timeline.cancelDateJump()
+        precondition(timeline.anchorDay == "2020-01-03" && timeline.hasLoadedQuery && timeline.hasNewer)
         let jumpRequests = SessionHTTP.requests.dropFirst(beforeDateJump).map {
             URLComponents(url: $0.url!, resolvingAgainstBaseURL: false)!.queryItems!
         }

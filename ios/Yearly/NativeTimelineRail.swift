@@ -1,127 +1,288 @@
 import SwiftUI
 
+/// Visibility belongs to this visit to the album. Pinning never changes the next launch.
+@MainActor final class NativeDateRailState: ObservableObject {
+    enum Mode { case hidden, handle, open, pinned }
+    struct ReturnPoint: Identifiable {
+        let id = UUID()
+        let day: String
+        let offset: CGFloat
+    }
+
+    @Published private(set) var mode = Mode.hidden
+    @Published private(set) var showingDate = false
+    @Published var previous: ReturnPoint?
+    private var foldTask: Task<Void, Never>?
+    private var hintTask: Task<Void, Never>?
+    private var deadline = 0.0
+    var expanded: Bool { mode == .open || mode == .pinned }
+
+    func toggle() {
+        if expanded { hide(); return }
+        mode = .open
+        showingDate = true
+        hintTask?.cancel()
+        hintTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_600_000_000)
+            if !Task.isCancelled { self?.showingDate = false }
+        }
+        scheduleFold()
+    }
+
+    func hide(reset: Bool = false) {
+        pause()
+        mode = .hidden
+        if reset { previous = nil }
+    }
+
+    func pin() {
+        pause()
+        mode = mode == .pinned ? .open : .pinned
+        scheduleFold()
+    }
+
+    func pause() {
+        foldTask?.cancel()
+        foldTask = nil
+        hintTask?.cancel()
+        showingDate = false
+    }
+
+    func scrolled(quickly: Bool) {
+        guard mode != .pinned else { return }
+        if mode == .hidden {
+            guard quickly, !UIAccessibility.isVoiceOverRunning else { return }
+            mode = .handle
+        }
+        if showingDate { showingDate = false }
+        scheduleFold()
+    }
+
+    func scheduleFold() {
+        guard mode == .open || mode == .handle, !UIAccessibility.isVoiceOverRunning else { return }
+        deadline = ProcessInfo.processInfo.systemUptime + (mode == .handle ? 1.85 : 2.5)
+        // Reuse the pending timer during momentum scrolling.
+        guard foldTask == nil else { return }
+        foldTask = Task { [weak self] in
+            while let deadline = self?.deadline, !Task.isCancelled {
+                let remaining = deadline - ProcessInfo.processInfo.systemUptime
+                if remaining <= 0 {
+                    self?.hide()
+                    return
+                }
+                try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000))
+            }
+        }
+    }
+}
+
 struct NativeTimelineRail: View {
+    @ObservedObject var state: NativeDateRailState
+    let store: NativeTimelineStore
     let days: [String]
     let current: String
-    var disabled = false
+    let right: Bool
     let hold: (Bool) -> Void
-    let scrub: (String) -> Void
     let select: (String) -> Void
-    @State private var dragRatio: CGFloat?
+    private var scale: NativeTimelineScale { store.railScale }
+    @State private var labels: [NativeTimelineScale.Label] = []
+    @State private var ticks: [String] = []
+    @State private var dragRatio: Double?
     @GestureState private var dragging = false
-    @State private var scale = NativeTimelineScale(days: [])
-    @State private var markers: [String] = []
+    @State private var feedback = UISelectionFeedbackGenerator()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var currentIndex: Int { days.firstIndex(of: current) ?? 0 }
+    private var expanded: Bool { state.expanded || dragRatio != nil }
+    private var pinned: Bool { state.mode == .pinned }
 
     var body: some View {
-        if let first = days.first {
+        GeometryReader { geometry in
+            let height = min(404, max(100, geometry.size.height - 24))
+            let track = max(1, height - 110)
             let ratio = dragRatio ?? scale.ratio(for: current)
-            let day = scale.nearest(to: ratio) ?? first
-            VStack(spacing: 12) {
-                Text(day.prefix(4))
-                    .font(.system(size: 11, weight: .semibold)).monospacedDigit()
-                    .foregroundStyle(NativeTheme.accent)
-                    .frame(width: 44, height: 24)
-                    .background(NativeTheme.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
-                    .accessibilityIdentifier("timeline-rail-year")
-                GeometryReader { geometry in
-                    let trackHeight = max(0, geometry.size.height - 32)
-                    let currentY = 16 + ratio * trackHeight
-                    ZStack(alignment: .topLeading) {
-                        Rectangle().fill(Color.secondary.opacity(0.20))
-                            .frame(width: 1.5, height: trackHeight)
-                            .position(x: 39, y: geometry.size.height / 2)
-                        ForEach(Array(markers.enumerated()), id: \.element) { index, marker in
-                            let markerY = 16 + scale.ratio(for: marker) * trackHeight
-                            Circle().fill(NativeTheme.accent.opacity(0.55)).frame(width: 5, height: 5)
-                                .position(x: 39, y: markerY)
-                            if abs(markerY - currentY) > 26 {
-                                VStack(spacing: 2) {
-                                    if index == 0 || marker.prefix(4) != markers[index - 1].prefix(4) {
-                                        Text(marker.prefix(4)).font(.system(size: 9, weight: .semibold))
-                                            .foregroundStyle(Color.primary)
-                                    }
-                                    Text(marker.dropFirst(5).replacingOccurrences(of: "-", with: "."))
-                                        .font(.system(size: 9)).foregroundStyle(NativeTheme.secondaryText)
-                                }
-                                .monospacedDigit().frame(width: 32, alignment: .trailing)
-                                .position(x: 16, y: markerY)
-                            }
+            let day = scale.nearest(to: ratio) ?? current
+            ZStack {
+                Capsule().fill(Color(uiColor: .secondarySystemGroupedBackground))
+                    .overlay { Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5) }
+                    .frame(width: expanded ? 56 : 22, height: expanded ? height : 48)
+                    .shadow(color: .black.opacity(0.18), radius: 7, y: 2)
+                    .allowsHitTesting(false)
+                if expanded {
+                    VStack(spacing: 0) {
+                        Button { state.hide() } label: {
+                            Image(systemName: "xmark").frame(width: 56, height: 44).contentShape(Rectangle())
                         }
-                        Circle().fill(NativeTheme.accent.opacity(0.14)).frame(width: 18, height: 18)
-                            .position(x: 39, y: currentY)
-                        Circle().fill(NativeTheme.accent).frame(width: 9, height: 9)
-                            .position(x: 39, y: currentY)
-                        Text(day.dropFirst(5).replacingOccurrences(of: "-", with: "."))
-                            .font(.system(size: 9, weight: .semibold)).monospacedDigit()
-                            .foregroundStyle(NativeTheme.accent).frame(width: 34, height: 22)
-                            .background(NativeTheme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
-                            .position(x: 17, y: currentY)
-                    }
-                    .frame(width: 44, height: geometry.size.height)
-                    .overlay(alignment: .topLeading) {
-                        if dragRatio != nil {
-                            let badgeHeight: CGFloat = 32
-                            let top = min(max(0, currentY - badgeHeight - 12),
-                                          max(0, geometry.size.height - badgeHeight))
-                            Text(day.replacingOccurrences(of: "-", with: "."))
-                                .font(.system(size: 15, weight: .semibold)).monospacedDigit()
-                                .foregroundStyle(Color.primary)
-                                .padding(.horizontal, 12).frame(height: badgeHeight)
-                                .background(.regularMaterial, in: Capsule())
-                                .shadow(color: .black.opacity(0.16), radius: 3, y: 1)
-                                .fixedSize()
-                                .padding(.leading, geometry.size.width + 16)
-                                .offset(y: top)
-                                .allowsHitTesting(false)
+                        .foregroundStyle(NativeTheme.secondaryText)
+                        .accessibilityLabel("收起日期轴").accessibilityIdentifier("timeline-rail-close")
+                        Spacer(minLength: 0)
+                        Button { state.pin() } label: {
+                            Image(systemName: pinned ? "pin.fill" : "pin")
+                                .rotationEffect(.degrees(pinned ? 0 : 25))
+                                .frame(width: 56, height: 44).contentShape(Rectangle())
                         }
+                        .foregroundStyle(pinned ? NativeTheme.accent : NativeTheme.secondaryText)
+                        .accessibilityLabel(pinned ? "取消固定日期轴" : "保持日期轴展开")
+                        .accessibilityIdentifier("timeline-rail-pin")
                     }
-                    .contentShape(Rectangle())
-                    .gesture(DragGesture(minimumDistance: 6)
-                        .updating($dragging) { _, dragging, _ in dragging = true }
-                        .onChanged { value in
-                            if dragRatio == nil { hold(true) }
-                            let valueRatio = min(1, max(0, (value.location.y - 16) / max(1, trackHeight)))
-                            dragRatio = valueRatio
-                            if let day = scale.nearest(to: valueRatio) { scrub(day) }
-                        }
-                        .exclusively(before: SpatialTapGesture()
-                            .onEnded { value in
-                                let ratio = min(1, max(0, (value.location.y - 16) / max(1, trackHeight)))
-                                if let nearest = markers.min(by: { abs(scale.ratio(for: $0) - ratio) < abs(scale.ratio(for: $1) - ratio) }) {
-                                    select(nearest)
-                                }
-                            }))
-                    .onChange(of: dragging) { active in
-                        if !active {
-                            dragRatio = nil
-                            hold(false)
-                        }
-                    }
-                    .allowsHitTesting(!disabled)
-                    .onAppear {
-                        scale = NativeTimelineScale(days: days)
-                        markers = scale.markers(height: trackHeight)
-                    }
-                    .onChange(of: days) { days in
-                        scale = NativeTimelineScale(days: days)
-                        markers = scale.markers(height: trackHeight)
-                    }
-                    .onChange(of: trackHeight) { height in markers = scale.markers(height: height) }
+                    .font(.system(size: 16, weight: .medium)).buttonStyle(.plain)
                 }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("拖动时间轴定位日期")
-                .accessibilityValue(day)
-                .accessibilityHint("拖动连续浏览，点击跳到日期节点")
-                .accessibilityAdjustableAction { direction in
-                    guard !disabled else { return }
-                    let next = direction == .increment ? currentIndex + 1 : currentIndex - 1
-                    select(days[min(days.count - 1, max(0, next))])
-                }
+                control(day: day, ratio: ratio, track: track, height: height)
             }
-            .frame(width: 44).padding(.vertical, 8)
-            .transaction { $0.animation = nil }
+            .frame(width: 56, height: height)
+            .coordinateSpace(name: "date-rail")
+            .padding(.leading, right ? 0 : 20).padding(.trailing, right ? 9 : 0)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: right ? .trailing : .leading)
+            .onAppear { rebuild(track) }
+            .onChange(of: days) { _ in rebuild(track) }
+            .onChange(of: track) { length in rebuild(length) }
+        }
+        .onDisappear { if dragRatio != nil { hold(false) } }
+    }
+
+    private func rebuild(_ track: CGFloat) {
+        ticks = scale.markers(height: track, spacing: 10)
+        labels = scale.labels(height: track)
+    }
+
+    private func control(day: String, ratio: Double, track: CGFloat, height: CGFloat) -> some View {
+        let y = 11 + ratio * track
+        let x: CGFloat = right ? 44 : 12
+        return ZStack {
+            if expanded {
+                ZStack(alignment: .topLeading) {
+                    Rectangle().fill(Color.secondary.opacity(0.25))
+                        .frame(width: 1.5, height: track).position(x: x, y: 11 + track / 2)
+                    ForEach(ticks, id: \.self) { tick in
+                        Rectangle().fill(Color.secondary.opacity(0.5)).frame(width: 5, height: 1)
+                            .position(x: x + (right ? -2 : 2), y: 11 + track * scale.ratio(for: tick))
+                    }
+                    ForEach(labels) { marker in
+                        let active = day.hasPrefix(marker.prefix)
+                        Text(marker.title)
+                            .font(.system(size: 12, weight: active ? .bold : .medium)).monospacedDigit()
+                            .foregroundStyle(active ? NativeTheme.accent : NativeTheme.secondaryText)
+                            .position(x: right ? 20 : 36, y: 11 + marker.position * track)
+                    }
+                    Capsule().fill(NativeTheme.accent)
+                        .frame(width: dragging ? 18 : 15, height: dragging ? 30 : 25)
+                        .overlay {
+                            Image(systemName: "line.3.horizontal").font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(NativeTheme.onAccent)
+                        }
+                        .position(x: x, y: y)
+                }
+                .allowsHitTesting(false)
+            } else {
+                Image(systemName: "line.3.horizontal").font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(NativeTheme.accent)
+            }
+        }
+        .frame(width: 56, height: expanded ? height - 88 : 56)
+        .contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 4, coordinateSpace: .named("date-rail"))
+            .updating($dragging) { _, active, _ in active = true }
+            .onChanged { value in
+                if dragRatio == nil {
+                    state.pause()
+                    hold(true)
+                    feedback.prepare()
+                }
+                let next = min(1, max(0, (value.location.y - 55) / track))
+                if !reduceMotion, let before = dragRatio,
+                   scale.nearest(to: before)?.prefix(7) != scale.nearest(to: next)?.prefix(7) {
+                    feedback.selectionChanged()
+                }
+                dragRatio = next
+            }
+            .onEnded { value in
+                let target = scale.nearest(to: min(1, max(0, (value.location.y - 55) / track)))
+                dragRatio = nil
+                hold(false)
+                if !state.expanded { state.toggle() }
+                if let target { commit(target) }
+            }
+            .exclusively(before: SpatialTapGesture(coordinateSpace: .named("date-rail")).onEnded { tap in
+                guard state.expanded else { state.toggle(); return }
+                let point = tap.location.y - 55
+                let nearLabel = right ? tap.location.x < 34 : tap.location.x > 22
+                if nearLabel, let label = labels.min(by: { abs($0.position * track - point) < abs($1.position * track - point) }),
+                   abs(label.position * track - point) <= 22 {
+                    commit(label.id)
+                } else if let target = scale.nearest(to: point / track) {
+                    commit(target)
+                }
+            }))
+        .onChange(of: dragging) { active in
+            if !active && dragRatio != nil {
+                dragRatio = nil
+                hold(false)
+                state.scheduleFold()
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(expanded ? "拖动时间轴定位日期" : "展开悬浮日期轴")
+        .accessibilityIdentifier(expanded ? "timeline-rail" : "timeline-rail-handle")
+        .accessibilityValue(day)
+        .accessibilityHint("上下调整日期，松手后跳转")
+        .accessibilityAction { if !state.expanded { state.toggle() } }
+        .accessibilityAdjustableAction { direction in
+            guard let index = scale.days.firstIndex(of: day) else { return }
+            let next = index + (direction == .increment ? 1 : -1)
+            if scale.days.indices.contains(next) { commit(scale.days[next]) }
+        }
+        .overlay(alignment: right ? .topTrailing : .topLeading) {
+            if expanded && (dragRatio != nil || state.showingDate) {
+                NativeRailDateBubble(store: store, day: day)
+                    .fixedSize()
+                    .offset(x: right ? -66 : 66, y: y - 29)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+    }
+
+    private func commit(_ day: String) {
+        state.pause()
+        select(day)
+        state.scheduleFold()
+    }
+}
+
+private struct NativeRailDateBubble: View {
+    let store: NativeTimelineStore
+    let day: String
+    @State private var settledDay = ""
+
+    var body: some View {
+        let items = store.groupedItems[day] ?? []
+        let date = NativeDay.date(day)
+        let locale = Locale(identifier: "zh_CN")
+        HStack(spacing: 9) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8).fill(NativeTheme.accent.opacity(0.10))
+                if settledDay == day, let item = items.first(where: { $0.kind == "media" }),
+                   let fileID = item.thumbnail_file_id ?? item.primary?.id {
+                    NativeMediaImage(session: store.session, mediaID: item.id, fileID: fileID,
+                                     contentMode: .fill, showsStatus: false)
+                } else {
+                    Image(systemName: "calendar").foregroundStyle(NativeTheme.accent)
+                }
+            }.frame(width: 42, height: 42).clipShape(RoundedRectangle(cornerRadius: 8))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(date?.formatted(.dateTime.year().month().day().locale(locale)) ?? day)
+                    .font(.subheadline.bold()).monospacedDigit()
+                Text((date?.formatted(.dateTime.weekday(.abbreviated).locale(locale)) ?? "") +
+                     (items.isEmpty ? "" : " · 已加载 \(items.count) 项"))
+                    .font(.caption).foregroundStyle(NativeTheme.secondaryText)
+            }
+        }
+        .dynamicTypeSize(...DynamicTypeSize.large)
+        .padding(.leading, 8).padding(.trailing, 12).frame(height: 58)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+        .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+        .task(id: day) {
+            // Do not start a thumbnail request for every date crossed by a fast drag.
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            if !Task.isCancelled { settledDay = day }
         }
     }
 }
@@ -323,9 +484,9 @@ struct NativeTimelineScrollReader: UIViewRepresentable {
         coordinator.resolve = resolve
         coordinator.didScroll = didScroll
         coordinator.updateSwipeSelection(swipeSelection, content: view)
-        let attach: (UIView) -> Void = { view in
-            DispatchQueue.main.async { [weak view] in
-                guard let view = view as? Probe, view.attach != nil else { return }
+        let attach: (UIView) -> Void = { [weak coordinator] view in
+            DispatchQueue.main.async { [weak view, weak coordinator] in
+                guard let coordinator, let view = view as? Probe, view.attach != nil else { return }
                 var ancestor = view.superview
                 while let parent = ancestor {
                     if let scroll = parent as? UIScrollView {

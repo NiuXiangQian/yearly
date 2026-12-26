@@ -230,6 +230,15 @@ fun byteLabel(bytes: Long): String =
 
 /** Space the days with memories evenly, including when their calendar dates are far apart. */
 class TimelineScale(val days: List<String>) {
+    companion object {
+        fun orderedDays(dates: List<String>, loaded: Set<String>, ascending: Boolean): List<String> {
+            val sorted = (dates.toSet() + loaded).filter {
+                it.length == 10 && runCatching { LocalDate.parse(it) }.isSuccess
+            }.sorted()
+            return if (ascending) sorted else sorted.asReversed()
+        }
+    }
+
     private val indices = days.withIndex().associate { (index, day) -> day to index }
     private val span = days.lastIndex.coerceAtLeast(1).toDouble()
 
@@ -237,10 +246,42 @@ class TimelineScale(val days: List<String>) {
 
     fun nearest(ratio: Double): String = days[ceil(ratio.coerceIn(0.0, 1.0) * span - .5).toInt().coerceIn(days.indices)]
 
-    fun markers(heightDp: Float): List<String> {
+    fun markers(heightDp: Float, spacing: Float = 44f): List<String> {
         if (days.size <= 2) return days
-        val step = ceil(44 * span / heightDp.coerceAtLeast(1f)).toInt().coerceAtLeast(1)
+        val step = ceil(spacing * span / heightDp.coerceAtLeast(1f)).toInt().coerceAtLeast(1)
         val count = (days.lastIndex / step + 1).coerceIn(2, days.size)
         return List(count) { days[(it * span / (count - 1)).roundToInt()] }
+    }
+
+    data class Label(val day: String, val title: String, val position: Float, val prefix: String)
+
+    fun labels(heightDp: Float): List<Label> {
+        if (days.isEmpty() || heightDp <= 0) return emptyList()
+        val length = when {
+            days.first().take(4) != days.last().take(4) -> 4
+            days.first().take(7) != days.last().take(7) -> 7
+            else -> 10
+        }
+        val result = mutableListOf<Label>()
+        var start = 0
+        while (start < days.size) {
+            val day = days[start]
+            val prefix = day.take(length)
+            var end = start + 1
+            while (end < days.size && days[end].startsWith(prefix)) end++
+            val title = when (length) {
+                4 -> prefix
+                7 -> prefix.takeLast(2) + "月"
+                else -> prefix.takeLast(2) + "日"
+            }
+            val position = ((start + end - 1) / (2 * span)).toFloat()
+            start = end
+            if (result.isNotEmpty() && (position - result.last().position) * heightDp < 40f) {
+                if (end != days.size || result.size == 1) continue
+                result.removeAt(result.lastIndex)
+            }
+            result.add(Label(day, title, position, prefix))
+        }
+        return result
     }
 }

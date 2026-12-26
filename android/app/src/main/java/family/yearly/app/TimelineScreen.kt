@@ -34,6 +34,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
@@ -154,31 +155,57 @@ private fun TimelineContent(
     var deleteSelection by remember { mutableStateOf(false) }
     val listDragged by listState.interactionSource.collectIsDraggedAsState()
     val filter = model.filter
+    val scope = rememberCoroutineScope()
+    val accessibility = LocalAccessibilityManager.current
+    val rail = remember(model.api.scope, filter.copy(anchor = ""), accessibility) {
+        TimelineRailState(scope, timeout = { duration ->
+            accessibility?.calculateRecommendedTimeoutMillis(
+                duration, containsIcons = true, containsText = true, containsControls = true,
+            ) ?: duration
+        })
+    }
+    DisposableEffect(rail) { onDispose { rail.hide(reset = true) } }
     val groups = remember(model.memories, filter.byUpload) {
         model.memories.groupBy { if (filter.byUpload) it.uploadedDay else it.day }
     }
-    val railDays =
-        remember(model.dates, model.filter.ascending) {
-            model.dates.filter { it.length == 10 }.distinct().sorted().let {
-                if (model.filter.ascending) it else it.reversed()
-            }
-        }
+    val railDays = remember(model.dates, groups.keys, filter.ascending) {
+        TimelineScale.orderedDays(model.dates, groups.keys, filter.ascending)
+    }
     val density = LocalDensity.current
     val columns = if (density.fontScale >= 1.65f) 2 else 3
     val gridPadding = 5.dp
     val gridGap = 3.dp
     val dayLimit = columns * 3
     val monthCounts = remember(groups) { groups.keys.groupingBy { it.take(7) }.eachCount() }
-    var railDay by remember { mutableStateOf<String?>(null) }
-    var railHeld by remember { mutableStateOf(false) }
+    var railDay by remember(rail) { mutableStateOf<String?>(null) }
+    val railHeld = rail.held
+    val canScrub = !selecting && filter.anchorMedia == null && railDays.size > 1
+    val railScroll = remember(rail, density) { rail.observeScroll(density.density) }
+    LaunchedEffect(selecting, canScrub) {
+        if (selecting || filter.anchorMedia != null) rail.hide(reset = true)
+    }
     var handledAnchor by rememberSaveable { mutableStateOf("") }
     val located = model.memories.firstOrNull { it.kind == "media" && it.id == filter.anchorMedia }
-    LaunchedEffect(listDragged) { if (listDragged) railDay = null }
+    val jumpOrigin = model.dateJumpOrigin
+    fun cancelDateJump() {
+        val original = jumpOrigin ?: return
+        handledAnchor = original.anchor
+        railDay = null
+        rail.previous = null
+        rail.restoring = null
+        model.cancelDateJump()
+    }
+    LaunchedEffect(listDragged, selecting) {
+        if (listDragged || selecting) {
+            cancelDateJump()
+            railDay = null
+        }
+    }
     val expandForSelection = selecting || filter.anchorMedia != null
     val preference = LocalContext.current.getSharedPreferences("timeline-view", 0)
     var folding by remember { mutableStateOf(preference.getBoolean("fold", false)) }
     var details by remember { mutableStateOf(preference.getBoolean("details", false)) }
-    var showRail by remember { mutableStateOf(preference.getBoolean("rail", false)) }
+    var railRight by remember { mutableStateOf(preference.getBoolean("railRight", false)) }
     var showMonths by remember { mutableStateOf(preference.getBoolean("months", false)) }
     var showAges by remember { mutableStateOf(preference.getBoolean("ages", false)) }
     var unfolded by rememberSaveable { mutableStateOf<Set<String>>(emptySet()) }
@@ -344,24 +371,42 @@ private fun TimelineContent(
             loadPage(newer = false)
         }
     }
-    fun seek(day: String) {
+    fun seek(day: String, restore: RailLocation? = null) {
+        rail.restoring = restore
         collapsedMonths = collapsedMonths - day.take(7)
         railDay = day
     }
-    LaunchedEffect(railDay, railHeld, rowIndices, model.loading, listDragged) {
-        val day = railDay ?: return@LaunchedEffect
-        if (listDragged || model.loading) return@LaunchedEffect
-        if (railHeld) delay(80)
-        val index = located?.takeIf { it.day == day && !railHeld }?.let { rowIndices["row-${it.key}"] }
-            ?: dayIndices[day]
-        if (index != null) {
-            listState.scrollToItem(index)
-            if (!railHeld) railDay = null
-        } else if (!railHeld) {
-            if (model.filter.anchor != day) {
-                model.applyFilter(model.filter.copy(anchor = day, anchorMedia = null))
-            } else railDay = null
+    fun jumpFromRail(day: String) {
+        val position = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == listState.firstVisibleItemIndex }
+        if (position != null && readingDay in railDays && (day != readingDay || position.key != "day-$day" || position.offset != 0)) {
+            rail.previous = RailLocation(readingDay, position.key.toString(), -position.offset)
         }
+        seek(day)
+    }
+    fun returnToStart() {
+        rail.hide(reset = true)
+        railDay = null
+        if (filter.anchored) model.applyFilter(filter.copy(anchor = "", anchorMedia = null))
+        else scope.launch { listState.scrollToItem(0) }
+    }
+    LaunchedEffect(railDay, railHeld, rowIndices, model.loading, model.hasLoadedTimeline, listDragged) {
+        val day = railDay ?: return@LaunchedEffect
+        if (listDragged || model.loading || railHeld) return@LaunchedEffect
+        if (!model.hasLoadedTimeline && filter.anchor == day) return@LaunchedEffect
+        val restore = rail.restoring?.takeIf { it.day == day }
+        val restoredRow = restore?.let { rowIndices[it.row] }
+        val index = restoredRow ?: located?.takeIf { it.day == day }?.let { rowIndices["row-${it.key}"] }
+            ?: dayIndices[day]
+        if (model.hasLoadedTimeline && index != null) {
+            listState.scrollToItem(index, if (restoredRow != null) restore.offset else 0)
+        } else if (filter.anchor != day) {
+            handledAnchor = day
+            model.applyFilter(filter.copy(anchor = day, anchorMedia = null))
+            return@LaunchedEffect
+        }
+        // On success, including an empty day, resume paging and allow returning to the previous photo.
+        rail.restoring = null
+        railDay = null
     }
     LaunchedEffect(filter) {
         if (selectionQuery != filter.hashCode()) {
@@ -400,7 +445,6 @@ private fun TimelineContent(
         filter.type.isNotBlank(), filter.restriction != null, filter.start.isNotBlank() || filter.end.isNotBlank(),
     ).count { it }
     val inlineTools = width >= 330.dp && density.fontScale <= 1.25f
-    val scope = rememberCoroutineScope()
     val changeSelection = { selecting = !selecting; selected = emptySet<Int>() }
     Column(Modifier.fillMaxSize()) {
         val tools: @Composable RowScope.() -> Unit = {
@@ -424,9 +468,20 @@ private fun TimelineContent(
                     DropdownMenuItem({ Text(if (showAges) "隐藏拍摄时年龄" else "显示拍摄时年龄") }, {
                         showAges = !showAges; preference.edit().putBoolean("ages", showAges).apply(); menu = false
                     })
-                    DropdownMenuItem({ Text(if (showRail) "隐藏日期轴" else "显示日期轴") }, {
-                        showRail = !showRail; preference.edit().putBoolean("rail", showRail).apply(); menu = false
-                    })
+                    if (canScrub) {
+                        DropdownMenuItem({ Text(if (rail.expanded) "收起日期轴" else "显示日期轴") }, {
+                            rail.toggle(); menu = false
+                        })
+                        DropdownMenuItem({ Text(if (railRight) "日期轴移到左侧" else "日期轴移到右侧") }, {
+                            railRight = !railRight
+                            preference.edit().putBoolean("railRight", railRight).apply()
+                            if (!rail.expanded) rail.toggle()
+                            menu = false
+                        })
+                        DropdownMenuItem({ Text(if (filter.ascending) "回到最早" else "回到最新") }, {
+                            returnToStart(); menu = false
+                        })
+                    }
                     DropdownMenuItem({ Text(if (showMonths) "隐藏月份分组" else "按月分组") }, {
                         showMonths = !showMonths; preference.edit().putBoolean("months", showMonths).apply(); menu = false
                     })
@@ -508,9 +563,11 @@ private fun TimelineContent(
             if (!inlineTools) Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), content = tools)
             Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-                    AlbumShortcut(if (filter.byUpload) "上传顺序" else "时间线", active = true) {
-                        if (filter.byUpload || filter.anchored) model.applyFilter(filter.copy(byUpload = false, anchor = "", anchorMedia = null))
-                        else scope.launch { listState.scrollToItem(0) }
+                    AlbumShortcut(if (filter.byUpload) "上传顺序" else "时间线", active = true,
+                        railOpen = if (canScrub && !filter.byUpload) rail.expanded else null) {
+                        if (filter.byUpload) model.applyFilter(filter.copy(byUpload = false, anchor = "", anchorMedia = null))
+                        else if (canScrub) rail.toggle()
+                        else returnToStart()
                     }
                     AlbumShortcut("最近加入") { navigate(Destination("recent")) }
                     AlbumShortcut("收藏") { navigate(Destination("favorites")) }
@@ -528,19 +585,31 @@ private fun TimelineContent(
                 )) }) { Text("清除") }
             }
         }
-        if (filter.anchored) {
+        val displayed = jumpOrigin ?: filter
+        if (displayed.anchored) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("已定位到 ${located?.day ?: filter.anchor}", Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                TextButton({ model.applyFilter(filter.copy(anchor = "", anchorMedia = null)) }) { Text("回到起点") }
+                val target = located?.day ?: displayed.anchor
+                val failed = jumpOrigin == null && !model.hasLoadedTimeline && !model.loading
+                val status = when {
+                    failed -> "未能定位到 $target"
+                    jumpOrigin == null && !model.hasLoadedTimeline -> "正在定位 $target"
+                    filter.anchor.isNotEmpty() && target !in groups -> "$target 当天暂无影像"
+                    else -> "已定位到 $target"
+                }
+                Text(status, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (failed) TextButton({
+                    if (filter.anchor.isNotEmpty()) seek(filter.anchor, rail.restoring)
+                    model.load()
+                }) { Text("重新加载") }
+                TextButton(::returnToStart) { Text("回到起点") }
             }
         }
         if (model.loading && model.memories.isEmpty())
             LinearProgressIndicator(Modifier.fillMaxWidth())
-        Row(Modifier.weight(1f).fillMaxWidth()) {
-            if (showRail && railDays.size > 1)
-                TimelineRail(railDays, railDay ?: readingDay, { railHeld = it }, ::seek)
-            Box(Modifier.weight(1f).fillMaxHeight().clipToBounds().nestedScroll(refreshState.nestedScrollConnection)) {
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            Box(Modifier.fillMaxSize().clipToBounds().nestedScroll(refreshState.nestedScrollConnection)
+                .then(if (canScrub) Modifier.nestedScroll(railScroll) else Modifier)) {
                 val selectableIds = remember(visibleGroups, account) {
                     visibleGroups.values.flatten().filter { it.kind == "media" && account.canEdit(it.raw) }.map { it.id }
                 }
@@ -617,7 +686,8 @@ private fun TimelineContent(
                         val visible = visibleGroups[day]
                         if (visible != null) {
                             item("day-$day") {
-                                Row(Modifier.fillMaxWidth().padding(start = 13.dp, top = 5.dp).heightIn(min = 44.dp),
+                                Row(Modifier.fillMaxWidth().padding(start = if (rail.expanded && !railRight) 84.dp else 13.dp,
+                                    top = 5.dp).heightIn(min = 44.dp),
                                     verticalAlignment = Alignment.CenterVertically) {
                                     AlbumDate(day, memories.size, includeYear = filter.year == null, modifier = Modifier.weight(1f))
                                     if (account.canWrite && !model.filter.byUpload && day != "日期未知") {
@@ -782,6 +852,54 @@ private fun TimelineContent(
                         }
                 }
                 PullToRefreshContainer(refreshState, Modifier.align(Alignment.TopCenter))
+            }
+            if (canScrub && rail.visible) {
+                TimelineRail(rail, railDays, railDay ?: readingDay, railRight, model.api, groups, ::jumpFromRail)
+            }
+            var waitingForJump by remember(jumpOrigin, filter.anchor) { mutableStateOf(false) }
+            LaunchedEffect(jumpOrigin, filter.anchor) {
+                if (jumpOrigin != null) {
+                    delay(220)
+                    waitingForJump = true
+                }
+            }
+            if (jumpOrigin != null && (waitingForJump || model.dateJumpError != null)) {
+                Surface(
+                    Modifier.align(Alignment.BottomCenter).padding(10.dp),
+                    shape = RoundedCornerShape(16.dp), shadowElevation = 6.dp,
+                ) {
+                    Column(Modifier.padding(horizontal = 14.dp, vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        val failure = model.dateJumpError
+                        if (failure != null) {
+                            Text("未能定位到 ${filter.anchor}", style = MaterialTheme.typography.titleSmall)
+                            Text(failure, style = MaterialTheme.typography.bodySmall)
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (failure == null) {
+                                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                Text("正在定位 ${filter.anchor}", Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyMedium)
+                            } else TextButton({
+                                seek(filter.anchor, rail.restoring)
+                                model.load()
+                            }) { Text("重新加载") }
+                            TextButton(::cancelDateJump) { Text("取消") }
+                        }
+                    }
+                }
+            }
+            rail.previous?.takeIf {
+                canScrub && !rail.held && railDay == null && !model.loading && model.hasLoadedTimeline
+            }?.let { previous ->
+                LaunchedEffect(previous) {
+                    delay(rail.timeout(6000))
+                    if (rail.previous === previous) rail.previous = null
+                }
+                Button({
+                    rail.previous = null
+                    seek(previous.day, previous)
+                }, Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp).heightIn(min = 48.dp)) {
+                    Text("回到刚才")
+                }
             }
         }
         if (selecting) {

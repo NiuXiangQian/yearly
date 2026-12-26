@@ -10,7 +10,7 @@ usage() {
 Usage: ./scripts/ios.sh verify | test-large | test-inbox | build | device | archive | export
        ./scripts/ios.sh signing-check | signing-publish [identity.p12] | signing-fetch-key <path>
   verify   Check Swift sources, upload mocks, origin policy and project metadata (macOS CLI tools).
-  test-inbox  Test notification routing, photo read state and guest previews on the iPhone 15 simulator.
+  test-inbox  Test notifications, photo read state, guest previews and the date rail on the iPhone 15 simulator.
   test-large  Run synthetic 1 GiB streaming and multipart tests without network access.
   build    Build unsigned Debug and Release for an iPhone 15 simulator (full Xcode required).
   device   Build for your iPhone using shared server profiles and save its signing record.
