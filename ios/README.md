@@ -8,7 +8,7 @@
 
 ## 家人新上传
 
-点底部「动态」，按上传顺序看其他账号刚传的照片与视频。点「看未读」从该组第一张未读影像开始浏览，点「动态」右上角的铃铛打开通知设置。系统通知由 iOS 调度后台检查，可能延迟。需要网页推送时，可按「网页推送」一节在 Safari 中添加家庭站点到主屏幕，每台设备分别授权。详见[通知与回顾](../docs/family-updates.md)。
+家人刚上传时，App 会在底部导航上方短暂提示，点提示就能查看。收起提示不会标为已读。随时可点底部「动态」，按上传顺序看其他账号刚传的照片与视频。点「看未读」从该组第一张未读影像开始浏览，点「动态」右上角的铃铛打开通知设置。系统通知由 iOS 调度后台检查，可能延迟。需要网页推送时，可按「网页推送」一节在 Safari 中添加家庭站点到主屏幕，每台设备分别授权。详见[通知与回顾](../docs/family-updates.md)。
 
 ## 我的收藏
 
@@ -54,6 +54,10 @@ Apple 官方依据：[Personal Team 与 7 天有效期](https://developer.apple.
 
 # 完整 Xcode：iPhone 15 模拟器 Debug / Release 编译，不签名
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ./scripts/ios.sh build
+
+# 复用同一台 iPhone 15 模拟器及独立测试 App，检查通知跳转与逐张已读
+# 使用虚构相册，在测试 App 内授权系统通知，模拟后台刷新并点按系统横幅
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ./scripts/ios.sh test-inbox
 
 # 配好共用服务器签名后，拉取最新代码并构建
 git pull --ff-only

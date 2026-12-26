@@ -8,6 +8,13 @@ import java.time.ZoneOffset
 import java.time.LocalDateTime
 
 class AlbumNavigationTest {
+    @Test fun alertOnlyForNewUnreadUploads() {
+        assertTrue(FamilyAlerts.isNewArrival(unread = 3, latest = 103, previous = 100))
+        assertFalse(FamilyAlerts.isNewArrival(unread = 3, latest = 103, previous = 103))
+        assertFalse(FamilyAlerts.isNewArrival(unread = 1, latest = 101, previous = 103))
+        assertFalse(FamilyAlerts.isNewArrival(unread = 0, latest = 0, previous = 103))
+    }
+
     private fun photo(id: Int, minutes: Long, owner: Int? = 7, batch: String = "海边", day: String = "2026-10-01"): Memory {
         val uploadTime = LocalDateTime.parse("2026-11-01T12:00:00").minusMinutes(minutes)
             .atZone(ZoneId.systemDefault()).withZoneSameInstant(ZoneOffset.UTC).toLocalDateTime()

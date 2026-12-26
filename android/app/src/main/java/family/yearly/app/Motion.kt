@@ -59,11 +59,33 @@ enum class AlbumTab(val title: String) {
 }
 
 @Composable
-fun AlbumNavigation(selected: AlbumTab, readOnly: Boolean, unread: Int, select: (AlbumTab) -> Unit) {
+fun AlbumNavigation(
+    selected: AlbumTab,
+    readOnly: Boolean,
+    unread: Int,
+    dismissAlert: (() -> Unit)?,
+    select: (AlbumTab) -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
     val tabs = AlbumTab.entries.filter { it != AlbumTab.UPLOAD || !readOnly }
     Surface(color = colors.background) {
         Column {
+            if (dismissAlert != null && unread > 0 && selected != AlbumTab.UPDATES) {
+                Surface(color = colors.primary, contentColor = colors.onPrimary) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.weight(1f).heightIn(min = 48.dp)
+                            .clickable(role = Role.Button) { select(AlbumTab.UPDATES) }
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(Icons.Outlined.Notifications, null)
+                            Text("家人有 ${unread} 项新上传，点按查看", style = MaterialTheme.typography.bodyLarge)
+                        }
+                        IconButton(onClick = dismissAlert) { Icon(Icons.Outlined.Close, "收起这次提醒") }
+                    }
+                }
+            }
             HorizontalDivider(color = colors.outlineVariant.copy(alpha = .55f))
             Row(Modifier.navigationBarsPadding().fillMaxWidth().selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
                 tabs.forEach { tab ->

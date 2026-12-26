@@ -7,9 +7,10 @@ ACTION="${1:-help}"
 
 usage() {
   cat <<'USAGE'
-Usage: ./scripts/ios.sh verify | test-large | build | device | archive | export
+Usage: ./scripts/ios.sh verify | test-large | test-inbox | build | device | archive | export
        ./scripts/ios.sh signing-check | signing-publish [identity.p12] | signing-fetch-key <path>
   verify   Check Swift sources, upload mocks, origin policy and project metadata (macOS CLI tools).
+  test-inbox  Exercise notification routing and photo read state on the iPhone 15 simulator.
   test-large  Run synthetic 1 GiB streaming and multipart tests without network access.
   build    Build unsigned Debug and Release for an iPhone 15 simulator (full Xcode required).
   device   Build for your connected iPhone using shared server profiles and save its signing record.
@@ -107,9 +108,9 @@ case "$ACTION" in
     shift
     exec python3 "$IOS_ROOT/scripts/device-signing.py" "${ACTION#signing-}" "$@"
     ;;
-  build)
+  build|test-inbox)
     require_xcode
-    verify
+    if [[ "$ACTION" == build ]]; then verify; fi
     simulator_type=com.apple.CoreSimulator.SimDeviceType.iPhone-15
     simulator_id="$(xcrun simctl list devices available --json | python3 -c '
 import json
@@ -126,6 +127,15 @@ if devices:
 ' "$simulator_type")"
     if [[ -z "$simulator_id" ]]; then
       simulator_id="$(xcrun simctl create 'iPhone 15' "$simulator_type")"
+    fi
+    if [[ "$ACTION" == test-inbox ]]; then
+      xcodebuild -project "$IOS_ROOT/Yearly.xcodeproj" -scheme Yearly \
+        -configuration Debug -sdk iphonesimulator -destination "platform=iOS Simulator,id=$simulator_id" \
+        -derivedDataPath "$BUILD_ROOT/InboxTests" -parallel-testing-enabled NO \
+        -only-testing:InboxUITests CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES \
+        YEARLY_APP_BUNDLE_ID=family.yearly.inbox-check YEARLY_SITE_URL=https://inbox.invalid/yearly/ \
+        'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) YEARLY_INBOX_TESTS' test
+      exit 0
     fi
     for configuration in Debug Release; do
       xcodebuild -project "$IOS_ROOT/Yearly.xcodeproj" -scheme Yearly \

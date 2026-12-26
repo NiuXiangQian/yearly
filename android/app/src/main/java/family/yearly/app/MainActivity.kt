@@ -204,6 +204,14 @@ fun YearlyApp(model: AppModel) {
                         val locate: (Memory) -> Unit = { memory ->
                             navigate(Destination("archive", item = memory))
                         }
+                        var newUpload by remember(accountScope) { mutableIntStateOf(0) }
+                        LaunchedEffect(newUpload, destination, model.tab, model.unread) {
+                            if (newUpload == 0) return@LaunchedEffect
+                            if (destination == null && model.tab != AlbumTab.UPDATES && model.unread > 0) {
+                                delay(5_000L)
+                            }
+                            newUpload = 0
+                        }
                         LaunchedEffect(owner, accountScope) {
                             val context = model.getApplication<YearlyApplication>()
                             FamilyAlerts.configure(context, accountScope, FamilyAlerts.enabled(context, accountScope))
@@ -211,7 +219,11 @@ fun YearlyApp(model: AppModel) {
                                 while (true) {
                                     val version = model.inboxVersion
                                     runCatching { model.api.getObject("/family/updates/summary", true) }.onSuccess {
-                                        if (model.inboxVersion == version) model.receivedSummary(accountScope, it)
+                                        if (model.inboxVersion != version) return@onSuccess
+                                        val fresh = model.receivedSummary(accountScope, it)
+                                        if (fresh && routes.isEmpty() && model.tab != AlbumTab.UPDATES && !model.openInbox) {
+                                            newUpload = model.latestNotice
+                                        }
                                     }
                                     delay(30_000L)
                                 }
@@ -250,7 +262,10 @@ fun YearlyApp(model: AppModel) {
                             containerColor = MaterialTheme.colorScheme.background,
                             bottomBar = {
                                 if (destination == null) {
-                                    AlbumNavigation(model.tab, !activeAccount.canWrite, model.unread) { tab ->
+                                    AlbumNavigation(
+                                        model.tab, !activeAccount.canWrite, model.unread,
+                                        dismissAlert = if (newUpload == 0) null else ({ newUpload = 0 }),
+                                    ) { tab ->
                                         if (tab == AlbumTab.ALBUM && model.tab == tab) {
                                             if (model.filter.anchored)
                                                 model.applyFilter(
@@ -261,7 +276,10 @@ fun YearlyApp(model: AppModel) {
                                                 )
                                             scope.launch { timelineState.scrollToItem(0) }
                                         }
-                                        if (tab == AlbumTab.UPDATES && model.tab == tab) inbox.album.showNewest()
+                                        if (tab == AlbumTab.UPDATES && (model.tab == tab || newUpload != 0)) {
+                                            inbox.album.showNewest()
+                                        }
+                                        newUpload = 0
                                         model.tab = tab
                                     }
                                 }

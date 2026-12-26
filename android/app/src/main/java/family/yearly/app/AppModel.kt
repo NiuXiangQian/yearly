@@ -130,12 +130,12 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     var inboxVersion = 0
         private set
 
-    fun receivedSummary(scope: String, value: JSONObject) {
-        if (api.scope != scope || api.account.value == null) return
+    fun receivedSummary(scope: String, value: JSONObject): Boolean {
+        if (api.scope != scope || api.account.value == null) return false
         inboxVersion++
         unread = value.getInt("unread")
         latestNotice = value.getInt("latest_id")
-        FamilyAlerts.observe(yearlyApplication, scope, value, false)
+        return FamilyAlerts.observe(yearlyApplication, scope, value, false)
     }
 
     var sharedMedia by mutableStateOf<List<Uri>>(emptyList())

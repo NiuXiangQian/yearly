@@ -46,16 +46,20 @@ object FamilyAlerts {
         }
     }
 
-    fun observe(context: Context, scope: String, response: JSONObject, background: Boolean) {
+    internal fun isNewArrival(unread: Int, latest: Int, previous: Int): Boolean =
+        unread > 0 && latest > previous
+
+    fun observe(context: Context, scope: String, response: JSONObject, background: Boolean): Boolean {
         val manager = context.getSystemService(NotificationManager::class.java)
         val count = response.getInt("unread")
         val key = "latest:$scope"
         val last = preferences(context).getInt(key, 0)
         val current = response.getInt("latest_id")
         if (count == 0) manager.cancel(ID)
-        if (count > 0 && current > last && background && enabled(context, scope)) {
+        val fresh = isNewArrival(count, current, last)
+        if (fresh && background && enabled(context, scope)) {
             if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context,
-                    Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+                    Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return false
             val intent = Intent(context, MainActivity::class.java).setAction(OPEN)
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             val action = PendingIntent.getActivity(context, ID, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
@@ -65,6 +69,7 @@ object FamilyAlerts {
                 .setVisibility(Notification.VISIBILITY_PRIVATE).setContentIntent(action).build())
         }
         preferences(context).edit().putInt(key, current).apply()
+        return fresh
     }
 }
 

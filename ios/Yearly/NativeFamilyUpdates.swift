@@ -426,6 +426,36 @@ struct NativeFamilyInbox: View {
     }
 }
 
+struct NativeFamilyAlertBar: View {
+    @ObservedObject private var alerts = FamilyAlerts.shared
+
+    var body: some View {
+        if alerts.toast && !alerts.presentInbox && alerts.unread > 0 {
+            HStack(spacing: 4) {
+                Button { alerts.presentInbox = true } label: {
+                    Label("家人有 \(alerts.unread) 项新上传，点按查看", systemImage: "bell.fill")
+                        .font(.callout.weight(.medium))
+                        .multilineTextAlignment(.leading)
+                        .padding(.leading, 18)
+                        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                Button { alerts.consumeInboxRequest() } label: {
+                    Image(systemName: "xmark")
+                        .font(.body.weight(.medium))
+                        .frame(width: 48, height: 48)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("收起这次提醒")
+                .padding(.trailing, 4)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(NativeTheme.onAccent)
+            .background(NativeTheme.accent)
+        }
+    }
+}
+
 struct FamilyAlertHost: ViewModifier {
     @ObservedObject var session: NativeSession
     @Binding var tab: NativeAppTab
@@ -434,16 +464,6 @@ struct FamilyAlertHost: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .overlay(alignment: .top) {
-                if alerts.toast && !alerts.presentInbox && session.account != nil {
-                    Button { alerts.presentInbox = true } label: {
-                        Label("家人有 \(alerts.unread) 项新上传，点按查看", systemImage: "bell.fill")
-                            .font(.callout.weight(.medium)).padding(12).frame(minHeight: 44)
-                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
-                    }
-                    .padding(.top, 8)
-                }
-            }
             .onChange(of: alerts.presentInbox) { _ in routeNotification() }
             .onChange(of: tab) { newTab in
                 alerts.viewingInbox = newTab == .updates

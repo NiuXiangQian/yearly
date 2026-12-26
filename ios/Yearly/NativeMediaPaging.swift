@@ -364,7 +364,8 @@ struct NativeMediaCollection: View {
                           initialPlaybackSeconds: item.id == initial.id ? initialPlaybackSeconds : nil,
                           restoreFromTrash: restore.map { action in { try await action(item) } },
                           previousItem: previous, nextItem: next)
-            .onAppear { onViewed?(item) }
-            .onChange(of: item.id) { _ in onViewed?(item) }
+            // Read the newly displayed page, including the initial one. The one-argument
+            // onChange handler on iOS 16 captures the previous page's local item.
+            .task(id: item.id) { onViewed?(item) }
     }
 }

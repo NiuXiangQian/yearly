@@ -7,7 +7,15 @@ import UserNotifications
 @main
 struct YearlyApp: App {
     @UIApplicationDelegateAdaptor(YearlyAppDelegate.self) private var appDelegate
-    var body: some Scene { WindowGroup { YearlyRootView(appDelegate: appDelegate) } }
+    var body: some Scene {
+        WindowGroup {
+#if YEARLY_INBOX_TESTS && targetEnvironment(simulator)
+            InboxTestHost()
+#else
+            YearlyRootView(appDelegate: appDelegate)
+#endif
+        }
+    }
 }
 
 @MainActor
@@ -51,14 +59,22 @@ final class YearlyAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificati
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
-                                              willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        notification.request.identifier == IOSUploadNotifications.identifier ? [.list] : []
+                                              willPresent notification: UNNotification,
+                                              withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        let upload = notification.request.identifier == IOSUploadNotifications.identifier
+        DispatchQueue.main.async { completionHandler(upload ? [.list] : []) }
     }
 
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        if response.notification.request.identifier == FamilyAlerts.identifier,
-           response.actionIdentifier == UNNotificationDefaultActionIdentifier {
-            await MainActor.run { FamilyAlerts.shared.presentInbox = true }
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                              didReceive response: UNNotificationResponse,
+                                              withCompletionHandler completionHandler: @escaping () -> Void) {
+        let openInbox = response.notification.request.identifier == FamilyAlerts.identifier &&
+            response.actionIdentifier == UNNotificationDefaultActionIdentifier
+        // UIKit resumes the scene from this completion. The async delegate bridge can
+        // run it off the main thread even after a MainActor.run inside the method.
+        DispatchQueue.main.async {
+            if openInbox { FamilyAlerts.shared.presentInbox = true }
+            completionHandler()
         }
     }
 
@@ -364,6 +380,7 @@ struct NativeAppShell: View {
                             }
                     }
                     .clipped()
+                    NativeFamilyAlertBar()
                     NativeAlbumNavigation(selection: $tab, readOnly: !session.canEdit) { timelineTopRequest += 1 }
                 }
                 .background(NativeTheme.background)

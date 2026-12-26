@@ -106,6 +106,8 @@
 		F00000000000000000000004 /* SiteOrigin.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000015 /* SiteOrigin.swift */; };
 		F00000000000000000000007 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000018 /* Assets.xcassets */; };
 		F00000000000000000000008 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000019 /* PrivacyInfo.xcprivacy */; };
+		702000000000000000000002 /* InboxUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 702000000000000000000001 /* InboxUITests.swift */; };
+		702000000000000000000013 /* InboxTestHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = 702000000000000000000012 /* InboxTestHost.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -115,6 +117,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = D00000000000000000000032;
 			remoteInfo = YearlyShare;
+		};
+		702000000000000000000006 = {
+			isa = PBXContainerItemProxy;
+			containerPortal = F00000000000000000000041 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = F00000000000000000000040;
+			remoteInfo = Yearly;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -190,6 +199,9 @@
 		F00000000000000000000015 /* SiteOrigin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SiteOrigin.swift; sourceTree = "<group>"; };
 		F00000000000000000000018 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		F00000000000000000000019 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		702000000000000000000001 /* InboxUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/InboxUITests.swift; sourceTree = "<group>"; };
+		702000000000000000000003 /* InboxUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = InboxUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		702000000000000000000012 /* InboxTestHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InboxTestHost.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -205,6 +217,12 @@
 			buildActionMask = 2147483647;
 			files = (
 			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		702000000000000000000005 /* InboxUITests Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXFrameworksBuildPhase section */
@@ -228,6 +246,7 @@
 				D00000000000000000000005 /* YearlyShare */,
                 E00000000000000000000004 /* YearlyAction */,
 				F00000000000000000000021 /* Yearly */,
+				702000000000000000000001 /* InboxUITests.swift */,
 				F00000000000000000000022 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -281,6 +300,7 @@
 				A000000000000000000000D3 /* NativeFamilyMemories.swift */,
 				A000000000000000000000D2 /* NativeFamilyNotes.swift */,
 				A000000000000000000000D1 /* NativeFamilyUpdates.swift */,
+				702000000000000000000012 /* InboxTestHost.swift */,
 				A00000000000000000000006 /* NativeSession.swift */,
 				F00000000000000000000018 /* Assets.xcassets */,
 				F00000000000000000000019 /* PrivacyInfo.xcprivacy */,
@@ -292,6 +312,7 @@
 			isa = PBXGroup;
 			children = (
 				F00000000000000000000014 /* Yearly.app */,
+				702000000000000000000003 /* InboxUITests.xctest */,
 				D00000000000000000000004 /* YearlyShare.appex */,
                 E00000000000000000000003 /* YearlyAction.appex */,
 			);
@@ -338,6 +359,17 @@
 			productReference = F00000000000000000000014 /* Yearly.app */;
 			productType = "com.apple.product-type.application";
 		};
+		702000000000000000000008 /* InboxUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 702000000000000000000009;
+			buildPhases = (702000000000000000000004, 702000000000000000000005,);
+			buildRules = ();
+			dependencies = (702000000000000000000007,);
+			name = InboxUITests;
+			productName = InboxUITests;
+			productReference = 702000000000000000000003 /* InboxUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -360,6 +392,7 @@
 			projectRoot = "";
 			targets = (
 				F00000000000000000000040 /* Yearly */,
+				702000000000000000000008 /* InboxUITests */,
 				D00000000000000000000032 /* YearlyShare */,
                 E00000000000000000000032 /* YearlyAction */,
 			);
@@ -451,6 +484,7 @@
 				B000000000000000000000D3 /* NativeFamilyMemories.swift in Sources */,
 				B000000000000000000000D2 /* NativeFamilyNotes.swift in Sources */,
 				B000000000000000000000D1 /* NativeFamilyUpdates.swift in Sources */,
+				702000000000000000000013 /* InboxTestHost.swift in Sources */,
 				B00000000000000000000006 /* NativeSession.swift in Sources */,
 				B00000000000000000000000 /* UploadCore.swift in Sources */,
 				B00000000000000000000001 /* UploadAPI.swift in Sources */,
@@ -464,6 +498,12 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		702000000000000000000004 /* InboxUITests Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (702000000000000000000002 /* InboxUITests.swift in Sources */,);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -471,6 +511,11 @@
 			isa = PBXTargetDependency;
 			target = D00000000000000000000032 /* YearlyShare */;
 			targetProxy = D0000000000000000000002E /* PBXContainerItemProxy */;
+		};
+		702000000000000000000007 = {
+			isa = PBXTargetDependency;
+			target = F00000000000000000000040 /* Yearly */;
+			targetProxy = 702000000000000000000006;
 		};
 /* End PBXTargetDependency section */
 
@@ -598,6 +643,34 @@
 			};
 			name = Release;
 		};
+		702000000000000000000010 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				PRODUCT_BUNDLE_IDENTIFIER = family.yearly.inbox-check.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = Yearly;
+			};
+			name = Debug;
+		};
+		702000000000000000000011 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				PRODUCT_BUNDLE_IDENTIFIER = family.yearly.inbox-check.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = Yearly;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -625,6 +698,12 @@
 				F00000000000000000000062 /* Debug */,
 				F00000000000000000000063 /* Release */,
 			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		702000000000000000000009 /* Build configuration list for InboxUITests */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (702000000000000000000010 /* Debug */, 702000000000000000000011 /* Release */,);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
