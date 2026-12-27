@@ -349,40 +349,11 @@ struct NativeFamilyInbox: View {
             let limit = textSize.isAccessibilitySize ? 4 : 9
             let visible = focused || opened ? group.items : Array(group.items.prefix(limit))
             VStack(alignment: .leading, spacing: 9) {
-                let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 10))
-                layout {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(batchSummary?.caption ?? (owner + " 上传了 \(group.total) 项")).font(.headline)
-                        HStack(spacing: 6) {
-                            if let date = first.uploadDate {
-                                Text(date.formatted(.dateTime.month().day().hour().minute().locale(Locale(identifier: "zh_CN"))))
-                            }
-                            if let name = first.batch_name, !name.isEmpty { Text("· " + name).lineLimit(1) }
-                        }.font(.caption).foregroundStyle(NativeTheme.secondaryText)
-                    }
-                    if !textSize.isAccessibilitySize { Spacer(minLength: 0) }
-                    if group.unread > 0 {
-                        let partial = cursor != nil && groups.last?.id == group.id && group.items.count < group.total
-                        Button(partial ? "看未读" : "看未读 \(group.unread)") { selection = group.items.first { $0.unread == true } }
-                            .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
-                    }
-                }
-                .padding(.horizontal, 14)
+                updateHeader(group, first: first, owner: owner)
+                    .padding(.horizontal, 14)
                 LazyVGrid(columns: NativeAlbumPhoto.columns(for: textSize), alignment: .leading, spacing: 3) {
                     ForEach(visible) { row in
-                        Button { selection = row } label: {
-                            NativeAlbumPhoto(session: store.session, item: row, file: row.primary)
-                                .overlay(alignment: .topTrailing) {
-                                    if row.unread == true {
-                                        Circle().fill(NativeTheme.accent).frame(width: 11, height: 11)
-                                            .overlay(Circle().stroke(.white, lineWidth: 2)).padding(7)
-                                    }
-                                }
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(owner + "，" + row.label + "，归档于" + row.day)
-                        .accessibilityValue(row.unread == true ? "未读" : "已读")
-                        .accessibilityIdentifier("updates-item-\(row.id)")
+                        updateTile(row, owner: owner)
                     }
                 }
                 if !focused && group.items.count > limit {
@@ -392,6 +363,50 @@ struct NativeFamilyInbox: View {
                 }
             }.padding(.horizontal, 5)
         }
+    }
+
+    private func updateHeader(_ group: NativeUploadGroup, first: NativeTimelineItem, owner: String) -> some View {
+        let stacked = textSize.isAccessibilitySize
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 10))
+        let caption = batchSummary?.caption ?? "\(owner) 上传了 \(group.total) 项"
+        let unread = group.unread
+        let partial = cursor != nil && groups.last?.id == group.id && group.items.count < group.total
+        let unreadTitle = partial ? "看未读" : "看未读 \(unread)"
+        return layout {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(caption).font(.headline)
+                HStack(spacing: 6) {
+                    if let date = first.uploadDate {
+                        Text(date.formatted(.dateTime.month().day().hour().minute().locale(Locale(identifier: "zh_CN"))))
+                    }
+                    if let name = first.batch_name, !name.isEmpty { Text("· " + name).lineLimit(1) }
+                }.font(.caption).foregroundStyle(NativeTheme.secondaryText)
+            }
+            if !stacked { Spacer(minLength: 0) }
+            if unread > 0 {
+                Button(unreadTitle) { selection = group.items.first { $0.unread == true } }
+                    .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+            }
+        }
+    }
+
+    private func updateTile(_ row: NativeTimelineItem, owner: String) -> some View {
+        let unread = row.unread == true
+        let label = "\(owner)，\(row.label)，归档于\(row.day)"
+        let status = unread ? "未读" : "已读"
+        return Button { selection = row } label: {
+            NativeAlbumPhoto(session: store.session, item: row, file: row.primary)
+                .overlay(alignment: .topTrailing) {
+                    if unread {
+                        Circle().fill(NativeTheme.accent).frame(width: 11, height: 11)
+                            .overlay(Circle().stroke(.white, lineWidth: 2)).padding(7)
+                    }
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityValue(status)
+        .accessibilityIdentifier("updates-item-\(row.id)")
     }
 
     private var alertSettings: some View {
