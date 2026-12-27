@@ -50,8 +50,8 @@ ACTIONS = {
     "smile": ("笑眯眯|笑嘻嘻|哈哈大笑|微笑|大笑|笑起来|笑|开心的笑", "咧嘴笑|笑容|笑意|笑得|笑着|发笑|欢笑",
               "嘴角.{0,4}(?:上扬|扬起|上翘)|咧嘴|露齿|眯眼|张嘴|弯起|笑脸|露出.{0,3}牙"),
     "gaze": ("看着镜头|看向镜头|看镜头|望向镜头|看着相机|看相机|看向相机|看着摄像头|望着镜头|直视镜头",
-             "(?:目光|视线|眼睛|正脸|双眼|眼神).{0,4}(?:望向|看向|朝向|直视|看着|注视|盯着|对着|望着)(?:镜头|相机)|(?:直视|望着|注视|盯着)镜头",
-             "面向镜头|朝向镜头|朝镜头|望向前方|看向前方|面朝镜头|正对镜头|看向拍摄者|面向相机"),
+             "(?:目光|视线|眼睛|正脸|双眼|眼神).{0,4}(?:望向|看向|朝向|直视|看着|注视|盯着|对着|望着)(?:镜头|相机)|(?:直视|望着|注视|盯着)镜头|朝镜头(?:方向)?看",
+             "面向镜头|朝向镜头|朝镜头|望向前方|看向前方|面朝镜头|正对镜头|看向拍摄者|面向相机|视线朝向?前方|向前方看|目视前方|眼神向前|正脸面对|直视前方"),
     "camera": ("对着镜头|朝着镜头|对镜头|面向镜头|面对镜头|冲着镜头", "正对镜头|面朝镜头|朝镜头", "相机|镜头|拍摄者"),
     "prone": ("趴下|趴着|趴|俯卧|趴卧|俯趴", "腹部朝下|俯身趴", "伏在|前臂撑|双手撑|趴伏|匍匐|爬行"),
     "head": ("抬头|抬起头|仰头|仰着头", "头部抬起|昂头|头抬起|扬起头", "下巴上扬|仰望|往上看|头部上扬"),
@@ -353,8 +353,42 @@ STILL = re.compile(r"坐在|站在|坐着|站着|站立|趴在|卧在|躺在|原
 STRIDE = re.compile(r"迈步|快步|小跑|疾驰|飞奔|穿过(?:一片)?(?:草地|草坪|草丛)|跨进草|跃过|四(?:脚|爪|肢)离地")
 
 
+GAZE = WORDS["看镜头"]
+DIRECTION = re.compile(f"(?:{GAZE.explicit.pattern})|(?:{GAZE.implied.pattern})")
+OBJECT_FACING = re.compile(r"(?:鞋底|脚底|脚尖|鞋尖|手掌|掌心|车轮|车身|背部|背影|背包|玩具|包装盒|书封|图案|标志)(?:正|直接|略微|一侧)?$")
+OTHER_VIEWER = re.compile(r"(?:男子|男人|男士|女士|女人|女子|大人|家长|成年人|成人|妈妈|爸爸|的人|路人|行人)(?:正|微笑着|抬头|转身|侧身|转头|抬起头|站着|坐着){0,3}$")
+OTHER_FOCUS = re.compile(r"侧脸|背对镜头|闭着双眼|闭着眼|眼睛闭合|低头看|看向(?:左|右|窗外|别处)|注视(?:玩具|手中)|盯着(?:手机|玩具)")
+
+
+def wrong_viewer(scene, caption):
+    directions = list(DIRECTION.finditer(caption))
+    if not directions:
+        return bool(OTHER_FOCUS.search(caption))
+    for match in directions:
+        before = caption[max(0, match.start() - 16):match.start()]
+        if OBJECT_FACING.search(before) or (scene.subject and OTHER_VIEWER.search(before)):
+            continue
+        return False
+    return True
+
+
+SUBJECT_NAMES = {"child": "宝宝或儿童", "dog": "狗", "cat": "猫"}
+
+
+def unsupported(scene, caption):
+    gaps = []
+    if scene.subject and scene.subject not in index.evidence(caption).subjects:
+        gaps.append(SUBJECT_NAMES[scene.subject])
+    return gaps + [c.text for c in scene.cues if not c.explicit.search(caption)
+                   and not (c.implied and c.implied.search(caption))]
+
+
 def contradicts(scene, caption):
     keys = {c.key for c in scene.cues}
+    if "gaze" in keys and wrong_viewer(scene, caption):
+        return True
+    if "hat" in keys and re.search(r"头戴.{0,8}(?:蝴蝶结|花朵|发带|发箍|耳机)", caption) and "帽" not in caption:
+        return True
     if "street" in keys and OTHER_VIEW.search(caption) and not STREET_CONTEXT.search(caption):
         return True
     if "sleep" in keys:

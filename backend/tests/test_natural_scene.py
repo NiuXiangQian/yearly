@@ -334,3 +334,57 @@ def test_environment_can_span_a_continuous_pan_but_never_a_scene_cut():
     assert natural.compare(scene, switched, scene_index.evidence(switched)) == "review"
     assert natural.contradicts(scene, "夜间室内，餐桌上的蛋糕有两根点燃的蜡烛。")
     assert not natural.contradicts(scene, "室内望向窗外，巷道上的车灯连成线。")
+
+
+@pytest.mark.parametrize("caption", [
+    "男子面向镜头，怀里抱着一个戴毛线帽的宝宝。",
+    "穿黑色长裤的人面向镜头。婴儿戴着针织帽子，左侧有人看书。",
+    "小朋友戴着帽子坐在车上，抬起一只脚，鞋底朝向镜头。",
+    "小朋友头戴蝴蝶结，看向镜头。",
+])
+def test_gaze_or_hat_cannot_be_borrowed_from_another_subject(caption):
+    scene = natural.parse("戴着帽子看镜头的宝宝")
+    assert natural.contradicts(scene, caption)
+
+
+def test_a_separate_genuine_gaze_is_preserved_even_in_a_group_photo():
+    scene = natural.parse("戴着帽子看镜头的宝宝")
+    caption = "男子面向镜头。怀里的婴儿戴着针织帽，眼睛睁开注视镜头。"
+    assert not natural.contradicts(scene, caption)
+    assert natural.unsupported(scene, caption) == []
+    assert natural.unsupported(scene, "幼儿穿着外套，抬头看向镜头。") == ["戴着帽子"]
+
+
+def test_broad_reviews_keep_tail_without_query_words_and_review_missing_subjects(context, monkeypatch):
+    _, scene = scene_request("宝宝戴帽子看镜头")
+    rows = {i: f"画面：人物戴着帽子，正看向镜头。序号{i}" for i in range(1, 137)}
+    rows[136] = "画面：襁褓里那个小不点，头上套着针织御寒头套，正注视拍摄者。"
+    rows[47] = "画面：婴儿戴着毛线帽，正面向镜头。"
+    evaluated = []
+
+    def judge(db, system, content, schema):
+        records = json.loads(content)["records"]
+        if schema == ai.SceneChoices:
+            assert len(records) == 1 and "婴儿" in records[0]["description"]
+            return schema(direct=[{"n": 1, "evidence": [1]}], related=[], exclude=[])
+        assert schema == ai.SupplementaryMatches
+        hits, excluded = [], []
+        for row in records:
+            evaluated.append(row["description"])
+            assert "宝宝或儿童" in row["check"]
+            if "小不点" in row["description"]:
+                assert set(row["check"]) == {"宝宝或儿童", "戴帽子", "看镜头"}
+                hits.append({"n": row["n"], "evidence": ["襁褓里那个小不点", "针织御寒头套", "注视拍摄者"]})
+            else:
+                excluded.append(row["n"])
+        return schema(matches=hits, exclude=excluded)
+
+    monkeypatch.setattr(ai, "scene_review_records", lambda *args: rows.items())
+    monkeypatch.setattr(ai, "chat", judge)
+    with context.db() as db:
+        flow = ai.verify_scene_matches(db, db.query(Media), list(rows), "宝宝戴帽子看镜头", "action",
+                                       "broad-test", lambda group: iter(()), intent=scene)
+        with pytest.raises(StopIteration) as done:
+            next(flow)
+    assert list(done.value.value) == [47, 136]
+    assert len(evaluated) == len(set(evaluated)) == 135
