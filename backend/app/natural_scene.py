@@ -319,4 +319,78 @@ def candidates(states, sentence, focus, minimum, margin):
             continue
         if len(sentence) <= 96 or (score >= minimum and focused.get(mid, -1) >= minimum):
             selected[mid] = None
+    if "direct" not in states.values():
+        # Prioritize physical clues while retaining the relative relevance
+        # order within both groups. Review all the remaining records too.
+        return sorted(selected, key=lambda mid: states[mid] != "review")
     return list(selected)
+
+
+# A visual match can be described in a different vocabulary. Veto positive
+# contradictions, not a low vector score or a missing literal word.
+CUT = re.compile(r"(?:实况动态|连续预览|动态画面|静态画面|镜头切换|画面切换|转场到)[：:]?")
+CLOSED = re.compile(r"闭(?:着|上|紧|合着|起)?(?:双|两)?眼|闭目|(?:双眼|眼睛|双眸|眼皮|眼睑|眼).{0,3}(?:闭合|紧闭|合上|紧合|阖上)|合上.{0,2}眼|眼睛闭着|阖眼")
+ASLEEP = re.compile(r"睡着|入睡|熟睡|睡眠(?!袋)|安睡|打盹|睡梦|酣睡|沉睡|小憩|睡觉|午睡|睡在|睡得|睡了|打鼾|鼾声|呼吸均匀")
+AWAKE = re.compile(r"眨眼|眯眼|睁|眼睛?眯|眼睛?(?:半|微)闭|清醒|注视|看向|盯着|张望|玩耍|玩弄|抓握|拿起|挥手|睡衣|睡袋")
+IN_ARMS = re.compile(r"抱在怀|抱在身前|睡在怀|躺在怀|搂在怀|坐在腿|靠在.{0,4}肩|抱着.{0,6}(?:宝宝|婴儿|小孩)")
+OTHER_SEAT = re.compile(r"车内座椅|安全座椅|汽车后排|车窗|安全座|婴儿床|病床|摇篮")
+IN_CART = re.compile(r"(?:婴儿车|推车|童车|伞车)(?:内|里|中)|躺在.{0,8}(?:推车|婴儿车)|带轮.{0,6}座椅|推车式|车篷|车把|遮阳篷")
+MOTION = re.compile(
+    r"跑(?!车|道|鞋)|奔|追逐|跃|蹦|腾空|跳|疾驰|冲向|迈|跨|飞驰|追赶|穿行|穿过|快步|"
+    r"(?:走|步行|行走|前进|前行|踏步|移动|疾行)|交替.{0,5}(?:爪|腿)|(?:四|两|双|前|后)(?:爪|脚|腿).{0,5}离地"
+)
+STILL = re.compile(r"坐在|站在|坐着|站着|站立|趴在|卧在|躺在|原地|静止|嗅闻|低头|被抱|停留|一动不动")
+STRIDE = re.compile(r"迈步|快步|小跑|疾驰|飞奔|穿过(?:一片)?(?:草地|草坪|草丛)|跨进草|跃过|四(?:脚|爪|肢)离地")
+
+
+def contradicts(scene, caption):
+    keys = {c.key for c in scene.cues}
+    if "sleep" in keys:
+        if not ASLEEP.search(caption) and not CLOSED.search(caption) and AWAKE.search(caption):
+            return True
+        if "stroller" in keys:
+            # A child asleep in someone's arms in the still and awake in a
+            # stroller in the motion clip must not become one invented event.
+            sections = CUT.split(caption)
+            resting = [s for s in sections if ASLEEP.search(s) or CLOSED.search(s)]
+            if resting and all(IN_ARMS.search(s) and not IN_CART.search(s) for s in resting):
+                return True
+            if OTHER_SEAT.search(caption) and not IN_CART.search(caption) and not re.search("手推车|婴儿推车", caption):
+                return True
+    if "run" in keys and STILL.search(caption) and not MOTION.search(caption):
+        return True
+    return False
+
+
+def supported_alternative(scene, caption):
+    """Keep independently recognizable indirect evidence even if a vote misses it."""
+    if not scene.subject or len(scene.cues) != 2 or not scene.situated:
+        return False
+    action = next(c for c in scene.cues if c.key not in PLACE_KEYS)
+    place = next(c for c in scene.cues if c.key in PLACE_KEYS)
+    signal = {"sleep": CLOSED, "run": STRIDE}.get(action.key)
+    if not signal or not signal.search(caption):
+        return False
+    implicit = Scene(scene.subject, (place, Cue(action.key, action.text, signal)))
+    for shot in SHOTS.split(caption):
+        if not signal.search(shot):
+            continue
+        if action.key == "sleep":
+            if IN_ARMS.search(shot) or AWAKE.search(shot) or not re.search(r"躺|仰卧|侧卧|安静|放松|靠睡", shot):
+                continue
+        if same_scene(implicit, shot):
+            return True
+    return False
+
+
+def grounded(scene, caption, quotes):
+    if len(quotes) != len(scene.cues):
+        return False
+    # Adjacent video samples can describe one action. Explicit cuts cannot.
+    cleaned = [re.sub(r"\s+", "", q) for q in quotes]
+    if not all(cleaned) or any(re.search("并未|并不|没有|没在|未见|并非|不是|不再", q) for q in cleaned):
+        return False
+    normalized = re.sub(r"\s+", "", caption)
+    return any(all(any(not index.NEGATION.search(segment[:m.start()])
+                       for m in re.finditer(re.escape(q), segment)) for q in cleaned)
+               for segment in CUT.split(normalized))

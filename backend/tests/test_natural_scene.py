@@ -1,6 +1,7 @@
 """Verify both early evidence and the independent semantic tail without real provider calls."""
 from datetime import date
 import json
+from threading import Event
 
 import pytest
 
@@ -140,9 +141,15 @@ def test_local_stream_then_all_evidence_and_semantic_candidates(context, provide
         calls.append("judge")
         entries = json.loads(content)["records"]
         original = {captions.index(row["description"].removeprefix("画面：")): row["n"] for row in entries}
-        assert set(original) == {1, 2, 3, 4, 5, 7}
-        return schema(direct=[original[1], original[3]], related=[original[2], original[7]],
-                      exclude=[original[4], original[5]])
+        # Sleepwear alone conflicts with the sleep request and need not be transmitted.
+        assert 5 not in original
+        assert set(original) == {1, 2, 3, 4, 7}
+        assert json.loads(content)["required"] == ["床", "睡觉"]
+        return schema(direct=[{"n": original[1], "evidence": ["枕头", "闭着双眼"]},
+                              {"n": original[3], "evidence": ["柔软的毯子", "安静"]}],
+                      related=[{"n": original[2], "evidence": ["被褥", "呼吸均匀"]},
+                               {"n": original[7], "evidence": ["被褥", "鼾声"]}],
+                      exclude=[original[4]])
 
     monkeypatch.setattr(ai, "embed_texts", embeddings)
     monkeypatch.setattr(vector_index.index, "search", search)
@@ -178,11 +185,14 @@ def test_omitted_or_duplicate_decisions_are_rechecked_and_page_stays_current(con
     def judge(db, system, content, schema, *, model=None):
         records = json.loads(content)["records"]
         calls.append([r["description"][-1] for r in records])
-        if schema == ai.SceneChoices:
+        assert schema == ai.SceneChoices
+        if len(calls) == 1:
             assert len(records) == 3
-            return schema(direct=[1, 2, 98], related=[], exclude=[2])
-        assert schema == ai.ActionCorrections and len(records) == 2
-        return schema(corrections=[{"n": 1, "relevance": "direct"}, {"n": 2, "relevance": "related"}])
+            return schema(direct=[{"n": n, "evidence": ["窗边", "嘴角上扬"]} for n in [1, 2, 98]],
+                          related=[], exclude=[2])
+        assert len(records) == 2
+        return schema(direct=[{"n": 1, "evidence": ["窗边", "嘴角上扬"]}],
+                      related=[{"n": 2, "evidence": ["窗边", "嘴角上扬"]}], exclude=[])
 
     monkeypatch.setattr(ai, "chat", judge)
     monkeypatch.setattr(ai, "PAGE_SIZE", 2)
@@ -227,3 +237,82 @@ def test_dual_evidence_and_partial_clues_do_not_depend_on_a_top_k():
     pending = natural.candidates(states, sentence, focused, .46, .10)
     assert set(pending) == set(range(1, 142)) | {143}
     assert len(pending) == len(set(pending))
+
+
+@pytest.mark.parametrize("query,caption", [
+    ("宝宝在推车里睡觉", "婴儿闭着双眼，被大人抱在怀中。实况动态：婴儿坐在婴儿车中，眼睛注视前方。"),
+    ("宝宝在推车里睡觉", "婴儿穿着睡衣坐在推车中，先眯眼又睁开眼睛。"),
+    ("宝宝在推车里睡觉", "孩子坐在汽车后排的安全座椅里安睡。"),
+    ("宝宝在推车里睡觉", "闭着眼睛的婴儿躺在透明婴儿床里。护士在婴儿车旁写字。"),
+    ("小狗在草地上奔跑", "小狗站在草地上，低头嗅闻一根树枝。"),
+])
+def test_positive_conflicts_override_a_stray_vote(query, caption):
+    assert natural.contradicts(natural.parse(query), caption)
+
+
+@pytest.mark.parametrize("query,caption", [
+    ("宝宝在推车里睡觉", "婴儿在婴儿车里安静躺着，双眼闭合。"),
+    ("宝宝在推车里睡觉", "婴儿躺在推车里，闭着双眼。实况动态：宝宝睁眼微笑。"),
+    ("小狗在草地上奔跑", "金毛从草坪上快步向前。"),
+])
+def test_strong_indirect_evidence_can_survive_a_missed_vote(query, caption):
+    scene = natural.parse(query)
+    assert not natural.contradicts(scene, caption)
+    assert natural.supported_alternative(scene, caption)
+
+
+def test_grounding_is_per_condition_and_does_not_bridge_a_cut():
+    scene = natural.parse("小孩在床上笑")
+    assert natural.grounded(scene, "[0.0s] 孩子趴在床单上。[1.2s] 小孩微笑。", ["床单", "微笑"])
+    assert not natural.grounded(scene, "孩子趴在床单上。画面切换：小孩在外面微笑。", ["床单", "微笑"])
+    assert not natural.grounded(scene, "孩子趴在床单上。", ["床单", "微笑"])
+    assert not natural.grounded(scene, "孩子趴在床单上。", ["床单"])
+
+
+def test_unconfirmed_search_checks_small_batch_first_and_drains_all(context, provider, monkeypatch):
+    ids = []
+    for n in range(30):
+        mid = upload(context)["media_id"]
+        ids.append(mid)
+        add_index(context, mid, f"小孩戴着棉帽，面向镜头。片段{n}")
+    waiting, release = Event(), Event()
+    batches = []
+
+    def judge(db, system, content, schema):
+        records = json.loads(content)["records"]
+        batches.append(len(records))
+        if len(records) > 6:
+            waiting.set()
+            assert release.wait(timeout=8)
+        return schema(direct=[{"n": r["n"], "evidence": ["戴着棉帽", "面向镜头"]} for r in records],
+                      related=[], exclude=[])
+
+    monkeypatch.setattr(ai, "chat", judge)
+    with context.db() as db:
+        response = ai.search(ai.SearchIn(query="宝宝戴帽子看镜头"), db=db, user=db.get(User, 1))
+        try:
+            first = next(e for e in response if e.event == "result")
+            assert first.data["id"] == ids[-1] and waiting.wait(timeout=2)
+        finally:
+            release.set()
+        tail = list(response)
+    assert sorted(batches) == [6, 24]
+    assert tail[-1].data["total"] == 30
+    assert tail[-1].data["item_ids"] == ids[::-1][:20]
+
+
+def test_bad_quotes_are_rechecked_and_never_mark_a_search_as_complete(context, provider, monkeypatch):
+    mid = upload(context)["media_id"]
+    add_index(context, mid, "小孩身旁放着毛线帽，面向镜头。")
+    attempts = []
+
+    def judge(db, system, content, schema):
+        attempts.append(len(json.loads(content)["records"]))
+        return schema(direct=[{"n": 1, "evidence": ["戴着帽子", "看镜头"]}], related=[], exclude=[])
+
+    monkeypatch.setattr(ai, "chat", judge)
+    with context.db() as db:
+        events = list(ai.search(ai.SearchIn(query="宝宝戴帽子看镜头"), db=db, user=db.get(User, 1)))
+    assert attempts == [1, 1]
+    assert [e.event for e in events if e.event != "stage"] == ["error"]
+    assert events[-1].data["status"] == 502
