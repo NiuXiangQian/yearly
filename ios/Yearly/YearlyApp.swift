@@ -382,7 +382,8 @@ struct NativeAppShell: View {
                                 await timeline.loadProfiles(refresh: true)
                             }
                     }
-                    .clipped()
+                    // Keep scrolling content above the tab bar without clipping the system navigation buttons in landscape.
+                    .clipShape(Rectangle().scale(x: 2, y: 1))
                     NativeFamilyAlertBar()
                     NativeAlbumNavigation(selection: $tab, readOnly: !session.canEdit) { timelineTopRequest += 1 }
                 }

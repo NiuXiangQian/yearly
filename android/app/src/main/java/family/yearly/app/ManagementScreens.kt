@@ -18,7 +18,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
@@ -135,7 +138,7 @@ fun FamilyDetailScreen(
     val profile = model.profiles.firstOrNull { it.id == raw.getInt("id") } ?: Profile(raw)
     var milestones by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
-        PageBar(profile.label, close, actions = {
+        PageBar("档案详情", close, actions = {
             if (account?.canEdit(profile.raw) == true)
                 IconButton({ navigate(Destination("profile", raw = profile.raw)) }) { Icon(Icons.Outlined.Edit, "编辑资料") }
         })
@@ -150,8 +153,19 @@ fun FamilyDetailScreen(
                     if (age.isNotBlank()) Text(age, style = MaterialTheme.typography.bodySmall)
                 }
             }
-            Button({ showTimeline(profile.id, "") }, Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                shape = MaterialTheme.shapes.small) { Text("查看时间线") }
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button({ showTimeline(profile.id, "") }, Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    shape = MaterialTheme.shapes.small) {
+                    ProfileActionLabel(Icons.Outlined.PhotoLibrary, "查看时间线")
+                }
+                if ((profile.type == "child" || profile.raw.text("relationship") == "孩子") &&
+                    profile.birthday.isNotEmpty() && profile.raw.optBoolean("growth_enabled") && profile.raw.text("status") == "active") {
+                    FilledTonalButton({ navigate(Destination("ages", raw = profile.raw)) },
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = MaterialTheme.shapes.small) {
+                        ProfileActionLabel(Icons.Outlined.Cake, "按年龄看 · 同龄对比", "按年龄看\n同龄对比")
+                    }
+                }
+            }
             SettingsGroup("基本资料") {
                 listOf(
                     "姓名" to profile.name.takeIf { it != profile.label }.orEmpty(),
@@ -170,13 +184,6 @@ fun FamilyDetailScreen(
                 Text(profile.description, Modifier.padding(8.dp))
             }
             SettingsGroup("记录") {
-                if ((profile.type == "child" || profile.raw.text("relationship") == "孩子") &&
-                    profile.birthday.isNotEmpty() && profile.raw.optBoolean("growth_enabled") && profile.raw.text("status") == "active") {
-                    SettingsAction("按年龄看 · 同龄对比", "", Icons.Outlined.Cake) {
-                        navigate(Destination("ages", raw = profile.raw))
-                    }
-                    HorizontalDivider()
-                }
                 if (profile.raw.optBoolean("growth_enabled", true)) {
                     SettingsAction("成长里程碑", "", Icons.Outlined.Flag) { milestones = true }
                     HorizontalDivider()
@@ -190,6 +197,24 @@ fun FamilyDetailScreen(
     if (milestones) MilestoneDialog(model, profile, close = { milestones = false }) { day ->
         milestones = false
         showTimeline(profile.id, day)
+    }
+}
+
+@Composable
+private fun ProfileActionLabel(icon: ImageVector, title: String, stackedTitle: String = title) {
+    val iconSize = 20.dp
+    val gap = 8.dp
+    val textWidth = rememberTextMeasurer().measure(title, style = LocalTextStyle.current, softWrap = false).size.width
+    BoxWithConstraints(contentAlignment = Alignment.Center) {
+        val labelWidth = with(LocalDensity.current) { textWidth.toDp() }
+        if (labelWidth + iconSize + gap <= maxWidth) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(gap)) {
+                Icon(icon, null, Modifier.size(iconSize))
+                Text(title)
+            }
+        } else {
+            Text(if (labelWidth <= maxWidth) title else stackedTitle, textAlign = TextAlign.Center)
+        }
     }
 }
 

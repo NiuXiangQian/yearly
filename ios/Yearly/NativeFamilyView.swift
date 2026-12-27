@@ -62,8 +62,6 @@ struct NativeFamilyView: View {
             .navigationDestination(for: Int.self) { profileID in
                 if let profile = store.profiles.first(where: { $0.id == profileID }) {
                     NativeFamilyDetail(profile: profile, session: store.session, showAge: { ageProfile = profile }) {
-                        album = .profile(profile.id, profile.displayName)
-                    } audit: {
                         auditing = profile
                     } onSaved: { updated in
                         if let index = store.profiles.firstIndex(where: { $0.id == updated.id }) {
@@ -146,13 +144,16 @@ private struct NativeFamilyDetail: View {
     let profile: UploadProfile
     @ObservedObject var session: NativeSession
     let showAge: () -> Void
-    let showTimeline: () -> Void
     let audit: () -> Void
     let onSaved: (UploadProfile) -> Void
     @Environment(\.dynamicTypeSize) private var textSize
+    @Environment(\.verticalSizeClass) private var verticalSize
+    @State private var album: NativeAlbumRoute?
     @State private var showingPortrait = false
     @State private var editing: UploadProfile?
     @State private var saved = false
+
+    private var sideBySide: Bool { verticalSize == .compact && !textSize.isAccessibilitySize }
 
     private var facts: [(title: String, value: String)] {
         let values: [(String, String?)] = [
@@ -172,8 +173,11 @@ private struct NativeFamilyDetail: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                header
-                actions
+                let layout = sideBySide ? AnyLayout(HStackLayout(spacing: 20)) : AnyLayout(VStackLayout(spacing: 20))
+                layout {
+                    header.frame(maxWidth: sideBySide ? 144 : .infinity)
+                    actions
+                }
 
                 if saved {
                     Label("资料已保存", systemImage: "checkmark.circle")
@@ -206,21 +210,31 @@ private struct NativeFamilyDetail: View {
                 }
             }
             .padding(.horizontal, 20)
-            .padding(.vertical, 24)
+            .padding(.vertical, sideBySide ? 12 : 24)
             .frame(maxWidth: 540)
             .frame(maxWidth: .infinity)
         }
         .background(NativeTheme.background)
         .toolbar(.visible, for: .navigationBar)
+        .albumDestination($album, session: session)
         .navigationTitle("档案详情")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
+            ToolbarItemGroup(placement: .primaryAction) {
                 Button(action: audit) {
                     Image(systemName: "clock.arrow.circlepath")
                         .frame(minWidth: 44, minHeight: 44)
                 }
                 .accessibilityLabel("修改记录")
+                .accessibilityIdentifier("profile-history")
+                if profile.editable(by: session.account) {
+                    Button("编辑") {
+                        saved = false
+                        editing = profile
+                    }
+                    .accessibilityLabel("编辑资料")
+                    .accessibilityIdentifier("profile-edit")
+                }
             }
         }
         .fullScreenCover(isPresented: $showingPortrait) {
@@ -238,31 +252,31 @@ private struct NativeFamilyDetail: View {
     }
 
     private var actions: some View {
-        let layout = textSize >= .xxxLarge
-            ? AnyLayout(VStackLayout(spacing: 8))
-            : AnyLayout(HStackLayout(spacing: 8))
-        return layout {
-            if profile.editable(by: session.account) {
-                Button {
-                    saved = false
-                    editing = profile
-                } label: {
-                    Label("编辑资料", systemImage: "square.and.pencil")
-                        .frame(maxWidth: .infinity)
+        VStack(spacing: 10) {
+            Button {
+                album = .profile(profile.id, profile.displayName)
+            } label: {
+                ViewThatFits(in: .horizontal) {
+                    Label("查看时间线", systemImage: "photo.on.rectangle").fixedSize()
+                    Text("查看时间线").fixedSize(horizontal: false, vertical: true)
                 }
-                .buttonStyle(NativeActionStyle())
-            }
-            if profile.isChild && profile.birthday != nil && profile.growth_enabled == true && profile.status == "active" {
-                Button(action: showAge) {
-                    Label("按年龄看 · 同龄对比", systemImage: "birthday.cake").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(NativeActionStyle())
-            }
-            Button(action: showTimeline) {
-                Label("查看时间线", systemImage: "photo.on.rectangle")
-                    .frame(maxWidth: .infinity)
+                .frame(maxWidth: .infinity)
             }
             .buttonStyle(NativeActionStyle(kind: .primary))
+            .accessibilityIdentifier("profile-timeline")
+
+            if profile.isChild && profile.birthday != nil && profile.growth_enabled == true && profile.status == "active" {
+                Button(action: showAge) {
+                    ViewThatFits(in: .horizontal) {
+                        Label("按年龄看 · 同龄对比", systemImage: "birthday.cake").fixedSize()
+                        Text("按年龄看\n同龄对比").fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(NativeActionStyle())
+                .accessibilityLabel("按年龄看，同龄对比")
+                .accessibilityIdentifier("profile-age")
+            }
         }
     }
 
@@ -315,7 +329,7 @@ private struct NativeFamilyDetail: View {
 
     private var portrait: some View {
         NativeFamilyAvatar(session: session, mediaID: profile.avatar_media_id, name: profile.displayName,
-                           pet: profile.isPet, color: profile.portraitColor, size: 144, cornerRadius: 24)
+                           pet: profile.isPet, color: profile.portraitColor, size: sideBySide ? 96 : 120, cornerRadius: 22)
     }
 }
 

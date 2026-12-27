@@ -93,6 +93,7 @@ private final class InboxHTTP: URLProtocol {
     static let batchID = "e97be90e-1c0d-482d-87fe-38f2cebfd88f"
     static let background = CommandLine.arguments.contains("--background-inbox")
     static let review = CommandLine.arguments.contains("--share-review")
+    static let profileDetail = CommandLine.arguments.contains("--profile-detail")
     static let rail = CommandLine.arguments.contains("--date-rail")
     static let organize = CommandLine.arguments.contains("--smart-organize")
     static let search = CommandLine.arguments.contains("--search-feed")
@@ -153,7 +154,7 @@ private final class InboxHTTP: URLProtocol {
         if Self.organize, let result = smartResponse(url) { return result }
         switch url.path {
         case "/yearly/api/auth/me":
-            return ["id": 1, "username": "viewer", "role": Self.review || Self.rail || Self.organize ? "admin" : "viewer", "csrf_token": "test"] as [String: Any]
+            return ["id": 1, "username": "viewer", "role": Self.review || Self.rail || Self.organize || (Self.profileDetail && !CommandLine.arguments.contains("--viewer")) ? "admin" : "viewer", "csrf_token": "test"] as [String: Any]
         case "/yearly/api/shares" where Self.review:
             return [["id": 61, "title": "周末看海", "start_date": "2026-04-03", "end_date": "2026-04-04",
                      "expires_at": "2026-04-04T12:00:00Z", "expired": true, "revoked": false,
@@ -182,6 +183,16 @@ private final class InboxHTTP: URLProtocol {
                         "media_type": index == 1 ? "video" : index == 4 ? "live_photo" : "photo"]
             }
             return result
+        case "/yearly/api/children" where Self.profileDetail:
+            return [
+                ["id": 1, "name": "小禾", "nickname": "禾禾", "profile_type": "child", "status": "active",
+                 "birthday": "2024-02-29", "growth_enabled": true, "gender": "女", "relationship": "女儿",
+                 "birth_time": "09:05:00", "avatar_media_id": 1, "theme_color": "#277D75"] as [String: Any],
+                ["id": 2, "name": "麦子", "nickname": "", "profile_type": "pet", "status": "active",
+                 "species": "狗", "breed": "金毛寻回犬"] as [String: Any],
+            ]
+        case "/yearly/api/audit-logs" where Self.profileDetail:
+            return ["items": [], "total": 0] as [String: Any]
         case "/yearly/api/children", "/yearly/api/uploaders":
             return []
         case "/yearly/api/timeline":
@@ -197,7 +208,7 @@ private final class InboxHTTP: URLProtocol {
         default:
             return [:] as [String: Any]
         }
-        let unread = visible && !Self.rail && !Self.organize && !Self.search ? Self.unread : []
+        let unread = visible && !Self.profileDetail && !Self.rail && !Self.organize && !Self.search ? Self.unread : []
         var payload: [String: Any] = ["unread": unread.count, "latest_id": unread.max() ?? 0]
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         if url.path.hasSuffix("/summary") {

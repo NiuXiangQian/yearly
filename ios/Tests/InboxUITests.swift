@@ -214,6 +214,116 @@ final class SharePreviewUITests: XCTestCase {
     }
 }
 
+final class FamilyDetailUITests: XCTestCase {
+    private let app = XCUIApplication()
+    private var timeline: XCUIElement { app.buttons["profile-timeline"] }
+    private var age: XCUIElement { app.buttons["profile-age"] }
+    private var edit: XCUIElement { app.buttons["profile-edit"] }
+
+    private func open(_ id: Int = 1, flags: [String] = []) {
+        continueAfterFailure = false
+        app.launchArguments = ["--profile-detail", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"] + flags
+        app.launch()
+        let family = app.buttons["app-tab-3"]
+        XCTAssertTrue(family.waitForExistence(timeout: 10))
+        family.tap()
+        let link = app.buttons["family-info-\(id)"]
+        XCTAssertTrue(link.waitForExistence(timeout: 8))
+        link.tap()
+        XCTAssertTrue(timeline.waitForExistence(timeout: 6))
+    }
+
+    private func checkActions() {
+        XCTAssertGreaterThanOrEqual(timeline.frame.width, app.frame.width - 44)
+        XCTAssertEqual(timeline.frame.width, age.frame.width, accuracy: 1)
+        XCTAssertGreaterThanOrEqual(age.frame.minY - timeline.frame.maxY, 8)
+        for action in [timeline, age] {
+            XCTAssertGreaterThanOrEqual(action.frame.height, 44)
+            XCTAssertLessThanOrEqual(action.frame.height, 50)
+            XCTAssertTrue(action.isHittable)
+        }
+    }
+
+    private func capture(_ name: String) {
+        let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        image.name = name
+        image.lifetime = .keepAlways
+        add(image)
+    }
+
+    func testChildActionsAndReturn() {
+        open()
+        checkActions()
+        capture("profile-normal")
+        edit.tap()
+        XCTAssertTrue(app.navigationBars["编辑家人资料"].waitForExistence(timeout: 5))
+        app.buttons["取消"].tap()
+        app.buttons["profile-history"].tap()
+        XCTAssertTrue(app.navigationBars["修改日志"].waitForExistence(timeout: 5))
+        app.buttons["完成"].tap()
+        age.tap()
+        XCTAssertTrue(app.navigationBars["按年龄看"].waitForExistence(timeout: 5))
+        app.buttons["关闭"].tap()
+        timeline.tap()
+        XCTAssertTrue(app.navigationBars["禾禾的相册"].waitForExistence(timeout: 6))
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(age.waitForExistence(timeout: 5))
+        checkActions()
+
+        app.navigationBars.buttons.firstMatch.tap()
+        let directAlbum = app.buttons["family-album-1"]
+        XCTAssertTrue(directAlbum.waitForExistence(timeout: 5))
+        directAlbum.tap()
+        XCTAssertTrue(app.navigationBars["禾禾的相册"].waitForExistence(timeout: 6))
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(directAlbum.waitForExistence(timeout: 5))
+    }
+
+    func testViewerAndPetDoNotShowUnavailableActions() {
+        open(2, flags: ["--viewer"])
+        XCTAssertFalse(edit.exists)
+        XCTAssertFalse(age.exists)
+        XCTAssertTrue(timeline.isHittable)
+        XCTAssertGreaterThanOrEqual(timeline.frame.width, app.frame.width - 44)
+    }
+
+    func testLandscapeShowsBothActionsAndReturnsToSameProfile() {
+        open(flags: ["--viewer"])
+        XCTAssertFalse(edit.exists)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        XCTAssertTrue(app.frame.width > app.frame.height)
+        XCTAssertTrue(timeline.isHittable)
+        XCTAssertTrue(age.isHittable)
+        XCTAssertEqual(timeline.frame.width, age.frame.width, accuracy: 1)
+        XCTAssertGreaterThanOrEqual(timeline.frame.width, 260)
+        XCTAssertGreaterThanOrEqual(age.frame.minY - timeline.frame.maxY, 8)
+        capture("profile-landscape")
+        app.buttons["profile-history"].tap()
+        XCTAssertTrue(app.navigationBars["修改日志"].waitForExistence(timeout: 5))
+        app.buttons["完成"].tap()
+        timeline.tap()
+        XCTAssertTrue(app.navigationBars["禾禾的相册"].waitForExistence(timeout: 6))
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(age.waitForExistence(timeout: 5))
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.buttons["family-info-1"].waitForExistence(timeout: 5))
+    }
+
+    func testLargestTextKeepsAgePhrasesTogether() {
+        open(flags: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        XCTAssertEqual(age.frame.width, timeline.frame.width, accuracy: 1)
+        XCTAssertGreaterThanOrEqual(age.frame.minY - timeline.frame.maxY, 8)
+        XCTAssertGreaterThan(age.frame.height, 60)
+        XCTAssertLessThanOrEqual(age.frame.height, 166)
+        if !age.isHittable { app.swipeUp() }
+        XCTAssertTrue(age.isHittable)
+        capture("profile-largest")
+        age.tap()
+        XCTAssertTrue(app.navigationBars["按年龄看"].waitForExistence(timeout: 5))
+    }
+}
+
 final class TimelineAgeUITests: XCTestCase {
     private let app = XCUIApplication()
 
