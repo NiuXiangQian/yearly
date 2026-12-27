@@ -1,6 +1,6 @@
 # Yearly iOS 原生 App：安装与使用
 
-[查看 6 张高清功能截图](../README.md#ios-app-预览) · [项目首页](../README.md)
+[查看 iPhone 原图和深色模式截图](../docs/images/ios-screenshots.md) · [项目首页](../README.md)
 
 安装后，主屏幕和系统分享面板中的名称为「家庭相册」，操作菜单中显示「上传到家庭相册」。Xcode 工程和构建产物沿用 Yearly。
 

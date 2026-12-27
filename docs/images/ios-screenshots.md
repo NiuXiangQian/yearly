@@ -1,27 +1,38 @@
-# README 截图说明
+# 家庭相册界面预览 / Yearly screenshots
 
-相册、家人动态、照片预览和「我的」截取于 2026-12-26，使用 iPhone 15 模拟器（iOS 26.5）运行当前 SwiftUI 页面。其余功能示例来自 2026-12-07 的 `fe24bdc`，旧图中的底栏和入口与新版有所不同。网页分享页分别以简体中文和英文截取，尺寸为 1300 × 970。链接可打开完整尺寸的 PNG。
+[项目首页](../../README.md) · [English](../../README.en.md) · [照片来源 / Photo credits](#照片来源--photo-credits)
 
-| 截图 | 页面 |
-| --- | --- |
-| [相册](demo-ios-timeline.png) | 按日期展示三列影像，顶部可进入最近加入、收藏和地图 |
-| [家人动态](demo-ios-updates.png) | 按人和上传时间分组，显示未读数和通知设置 |
-| [照片地图](demo-ios-map.png) | 按拍摄地点聚合、缩略图和地点列表 |
-| [日记](demo-ios-diary.png) | 独立阅读页、正文和关联影像 |
-| [智能搜索](demo-ios-search.png) | 自然语言查询与结果网格 |
-| [家人与宠物](demo-ios-family.png) | 人物与宠物的照片档案 |
-| [上传](demo-ios-upload.png) | 待上传原片和缩略图 |
-| [媒体预览](demo-ios-preview.png) | 全屏照片与浏览控件 |
-| [照片助手](demo-ios-assistant.png) | 选择待整理影像并加入家人相册 |
-| [我的](demo-ios-account.png) | 角色、关联家人档案、管理和记录入口 |
-| [创建分享](demo-ios-share.png) | 日期范围、人物选择与链接有效期 |
-| [网页分享（中文）](demo-share.png) · [English](demo-share-en.png) | 接收者看到的只读时间线、头像、年龄和日期轴 |
+2026 年 12 月 27 日，使用 [`b278640`](https://github.com/NiuXiangQian/yearly/tree/b278640b3eb2988631233fb117d3b87c4724ce33) 的 SwiftUI 页面和 Vue 分享页截取。iPhone 截图来自 iPhone 15 模拟器（iOS 26.5），原图为 1178 × 2556。网页截图为 1220 × 670。README 中的手机缩略图链接到原尺寸 PNG，以下表格另列出深色版。
 
-独立的本地演示环境提供虚构的人物、拍摄地点、日期、日记和分享数据，并返回预设的搜索结果。截图使用真实摄影作品作为示例影像。真机安装与原片传输见 [iOS 指南](../../ios/README.md)。
+Captured on December 27, 2026, using the SwiftUI app on an iPhone 15 simulator (iOS 26.5) and the Vue web client. The mobile interface is in Chinese. Select a link below for a full-size PNG.
+
+| 页面 / Screen | 原图 / Original | 深色 / Dark |
+| --- | --- | --- |
+| 按日期和拍摄年龄浏览，右侧日期轴已展开 | [相册 / Album](demo-ios-timeline.png) | [相册 / Album](demo-ios-timeline-dark.png) |
+| 全屏看图、写补记、跳转到归档日 | [照片预览 / Photo viewer](demo-ios-preview.png) | |
+| 阅读正文及关联的影像 | [成长日记 / Journal](demo-ios-diary.png) | [日记 / Journal](demo-ios-diary-dark.png) |
+| 按上传批次看未读照片 | [家人动态 / Updates](demo-ios-updates.png) | |
+| 从人物或宠物头像进入相册 | [家人 / Family](demo-ios-family.png) | |
+| 打开个人时间线、按年龄看和同龄对比 | [档案详情 / Profile](demo-ios-profile.png) | |
+| 在地图或列表中选择拍摄地点 | [照片地图 / Photo map](demo-ios-map.png) | |
+| 筛选人物与媒体类型，查看搜索结果 | [搜索 / Search](demo-ios-search.png) | |
+| 核对人物和狗狗的分组建议 | [智能整理 / Smart organization](demo-ios-assistant.png) | |
+| 调整推荐照片并保存为日记 | [精选 / Highlights](demo-ios-selection.png) | |
+| 关联人物、设置批次并检查待上传文件 | [上传 / Upload](demo-ios-upload.png) | |
+| 选定档案、链接有效期和标题 | [创建分享 / Create a link](demo-ios-share.png) | |
+| 生成链接前查看四列缩略图 | [访客预览 / Guest preview](demo-ios-guest.png) | |
+| 关联账号、整理、存储与备份 | [我的 / Account](demo-ios-account.png) | |
+| 访客打开链接后看到的只读时间线 | [网页分享](demo-share.png) · [Web share](demo-share-en.png) | |
+
+本地演示环境使用虚构的家庭关系、姓名、地点、日期和日记。上传任务、搜索结果、人物匹配和分享范围均为演示数据。未连接家庭站点，未创建公开分享链接。
+
+The examples use fictional profiles, places, dates and journal entries. Uploads, search results, match suggestions and sharing scopes are sample data. The demo ran locally without connecting to a family server or creating a public link.
 
 ## 照片来源 / Photo credits
 
-示例照片按 [Pexels License](https://www.pexels.com/license/) 用于界面展示。照片里的人物和宠物对应虚构的演示档案。
+示例照片按 [Pexels License](https://www.pexels.com/license/) 用于界面展示。照片中的人物和宠物与演示档案没有实际关联。
+
+Photos are used under the Pexels License. Names and relationships in the demo are fictional.
 
 | 照片 / Photo | 摄影者 / Photographer |
 | --- | --- |

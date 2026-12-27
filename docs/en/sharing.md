@@ -55,11 +55,14 @@ Generation uses the server's existing OpenAI configuration and monthly smart-sea
 
 ## Preview
 
-The web screenshot shows how recipients browse monthly groups, jump with the date rail, and see ages at capture. The iPhone screenshot shows how the sender chooses profiles when creating a link. Both use fictional data.
+On iPhone, choose the profiles and link lifetime, then check the guest preview. These examples use fictional family data.
+
+<a href="../images/demo-ios-share.png"><img src="../images/preview/ios-share.webp" width="230" alt="Choosing profiles, a title and a link lifetime"></a>
+<a href="../images/demo-ios-guest.png"><img src="../images/preview/ios-guest.webp" width="230" alt="A four-column guest preview of nine media items and a journal before creating a link"></a>
+
+Guests see a read-only timeline with dates and ages at capture.
 
 [![Read-only shared timeline](../images/demo-share-en.png)](../images/demo-share-en.png)
-
-<a href="../images/demo-ios-share.png"><img src="../images/demo-ios-share.png" width="230" alt="Choosing profiles and a start date when sharing from iPhone"></a>
 
 ## Privacy and bandwidth
 

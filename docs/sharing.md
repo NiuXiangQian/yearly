@@ -57,11 +57,14 @@ App 的时间线在文件卡片下方显示累计浏览次数。同一文件在 
 
 ## 界面预览
 
-网页截图展示接收者看到的月份分组、日期轴和拍摄时年龄。iPhone 截图展示发送者创建链接时可设置的人物范围。两张截图均使用虚构数据。
+在 iPhone 上选择人物和链接有效期，再通过「访客预览」核对分享范围。截图使用虚构的家庭档案。
+
+<a href="images/demo-ios-share.png"><img src="images/preview/ios-share.webp" width="230" alt="选择要分享的人物、标题和链接有效期"></a>
+<a href="images/demo-ios-guest.png"><img src="images/preview/ios-guest.webp" width="230" alt="创建链接前，访客预览用四列展示九项影像和一篇日记"></a>
+
+亲友打开链接后，可在只读时间线上浏览照片、视频和日记，查看孩子拍摄时的年龄。
 
 [![只读分享时间线](images/demo-share.png)](images/demo-share.png)
-
-<a href="images/demo-ios-share.png"><img src="images/demo-ios-share.png" width="230" alt="iPhone 分享管理中的人物选择和起始日期"></a>
 
 ## 隐私与流量
 
