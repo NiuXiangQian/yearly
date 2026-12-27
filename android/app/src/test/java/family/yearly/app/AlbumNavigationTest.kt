@@ -8,6 +8,19 @@ import java.time.ZoneOffset
 import java.time.LocalDateTime
 
 class AlbumNavigationTest {
+    @Test fun favoritesKeepPinOrderAndSeparateItemsFromTheirArchiveDay() {
+        val latestPin = photo(2, 1, day = "2026-09-30")
+        val earlierPin = photo(4, 3)
+        val rows = listOf(latestPin, earlierPin, photo(1, 0), photo(3, 2, day = "2026-09-30"))
+        rows.take(2).forEach { it.raw.put("is_pinned", true) }
+        val groups = albumGroups(rows, inbox = false, recent = false, favorites = true)
+        assertEquals(listOf("pinned", "2026-10-01", "2026-09-30"), groups.map { it.key })
+        assertEquals(rows, groups.flatMap { it.items })
+        assertEquals(2, albumGroups(rows, inbox = false, recent = false).size)
+        latestPin.raw.put("is_pinned", false)
+        assertEquals(listOf(earlierPin), albumGroups(rows, false, false, favorites = true).first().items)
+    }
+
     @Test fun searchMergesByKindKeepsTheFirstSlotAndUsesTheConfirmedVideoTime() {
         val media = photo(1, 0)
         val diary = Memory(json("kind" to "event", "id" to 1, "title" to "海边日记"))

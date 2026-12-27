@@ -7,12 +7,14 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
@@ -78,6 +80,8 @@ internal fun AlbumGridRow(
     columns: Int,
     anchorID: Int?,
     open: (Memory) -> Unit,
+    onPin: ((Memory) -> Unit)? = null,
+    pinEnabled: Boolean = true,
 ) {
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(4.dp)
@@ -90,7 +94,17 @@ internal fun AlbumGridRow(
                     .clickable(role = Role.Button) { open(item) }
                     .semantics { if (unread) stateDescription = "未读" },
             ) {
-                TimelineCard(api, item, selected = false, byUpload = false, details = false)
+                TimelineCard(api, item, selected = false, byUpload = false, details = false, showFavorite = onPin == null)
+                if (onPin != null) {
+                    val pinned = item.raw.optBoolean("is_pinned")
+                    IconButton({ onPin(item) }, Modifier.align(Alignment.BottomStart), enabled = pinEnabled) {
+                        Icon(if (pinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                            if (pinned) "取消置顶" else "置顶",
+                            Modifier.background(if (pinned) colors.primary else Color.Black.copy(alpha = .54f), CircleShape)
+                                .padding(6.dp).size(18.dp),
+                            tint = if (pinned) colors.onPrimary else Color.White)
+                    }
+                }
                 if (focused) {
                     Icon(Icons.Outlined.MyLocation, "当前影像", Modifier.align(Alignment.TopStart)
                         .padding(5.dp).background(colors.primary, CircleShape).padding(4.dp).size(16.dp), tint = colors.onPrimary)
@@ -109,7 +123,14 @@ internal data class AlbumGroup(val key: String, val day: String, val items: List
     val total: Int get() = items.lastOrNull()?.raw?.optionalInt("upload_batch_total") ?: items.size
 }
 
-internal fun albumGroups(rows: List<Memory>, inbox: Boolean, recent: Boolean): List<AlbumGroup> {
+internal fun albumGroups(rows: List<Memory>, inbox: Boolean, recent: Boolean, favorites: Boolean = false): List<AlbumGroup> {
+    if (favorites) {
+        val (pinned, remaining) = rows.partition { it.raw.optBoolean("is_pinned") }
+        return buildList {
+            if (pinned.isNotEmpty()) add(AlbumGroup("pinned", "", pinned))
+            addAll(albumGroups(remaining, inbox = false, recent = false))
+        }
+    }
     if (!inbox) return rows.groupBy { if (recent) it.uploadedDay else it.day }
         .map { (day, items) -> AlbumGroup(day, day, items) }
     val groups = mutableListOf<MutableList<Memory>>()

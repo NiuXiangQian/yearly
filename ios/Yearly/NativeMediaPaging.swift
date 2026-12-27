@@ -1,5 +1,123 @@
+import AVKit
 import SwiftUI
 import UIKit
+
+// Resize the existing pager so changing the chrome never replaces the playing item.
+struct NativePreviewFullScreen: ViewModifier {
+    @Binding var isFullScreen: Bool
+    var available = true
+
+    func body(content: Content) -> some View {
+        content
+            .ignoresSafeArea(.container, edges: isFullScreen ? .all : [])
+            .overlay(alignment: .topTrailing) {
+                if isFullScreen {
+                    Button { isFullScreen = false } label: {
+                        Image(systemName: "arrow.down.right.and.arrow.up.left")
+                            .font(.system(size: 16, weight: .semibold)).foregroundStyle(.white)
+                            .frame(width: 34, height: 34).background(.black.opacity(0.55), in: Circle())
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("退出全屏")
+                    .accessibilityIdentifier("media-exit-fullscreen")
+                    .padding(.top, 6).padding(.trailing, 12)
+                }
+            }
+            .statusBarHidden(isFullScreen)
+            .persistentSystemOverlays(isFullScreen ? .hidden : .automatic)
+            .toolbar(isFullScreen ? .hidden : .visible, for: .navigationBar)
+            .toolbar {
+                if available && !isFullScreen {
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        Button("全屏", systemImage: "arrow.up.left.and.arrow.down.right") { isFullScreen = true }
+                            .labelStyle(.iconOnly)
+                            .accessibilityIdentifier("media-fullscreen")
+                    }
+                }
+            }
+            .onChange(of: available) { if !$0 { isFullScreen = false } }
+    }
+}
+
+struct NativePreviewVideo: UIViewControllerRepresentable {
+    let player: AVPlayer
+    let showsControls: Bool
+    let loopVideo: Bool
+    @Binding var systemFullScreen: Bool
+    var onFirstFrame: (AVPlayer) -> Void = { _ in }
+    @Environment(\.scenePhase) private var scenePhase
+
+    // AVKit presents above the preview. SwiftUI can disappear and cancel its tasks
+    // while the same player is still visible in the system full-screen controller.
+    @MainActor final class Coordinator: NSObject, @preconcurrency AVPlayerViewControllerDelegate {
+        var readiness: NSKeyValueObservation?
+        private let fullScreen: Binding<Bool>
+        private weak var observed: AVPlayer?
+        private var loop: Task<Void, Never>?
+
+        init(fullScreen: Binding<Bool>) { self.fullScreen = fullScreen }
+
+        func observeLoop(_ player: AVPlayer?) {
+            guard observed !== player else { return }
+            loop?.cancel()
+            observed = player
+            loop = player.map { value in Task { await NativeVideoLoop.observe(value) } }
+        }
+
+        func playerViewController(_ playerViewController: AVPlayerViewController,
+                                  willBeginFullScreenPresentationWithAnimationCoordinator coordinator: UIViewControllerTransitionCoordinator) {
+            fullScreen.wrappedValue = true
+            coordinator.animate(alongsideTransition: nil) { [weak self] transition in
+                if transition.isCancelled { self?.fullScreen.wrappedValue = false }
+            }
+        }
+
+        func playerViewController(_ playerViewController: AVPlayerViewController,
+                                  willEndFullScreenPresentationWithAnimationCoordinator coordinator: UIViewControllerTransitionCoordinator) {
+            // A swipe to dismiss AVKit can pause a playing video during the transition.
+            let rate = playerViewController.player?.rate ?? 0
+            coordinator.animate(alongsideTransition: nil) { [weak self, weak playerViewController] transition in
+                self?.fullScreen.wrappedValue = transition.isCancelled
+                guard !transition.isCancelled, rate > 0, let player = playerViewController?.player,
+                      self?.observed === player, player.rate == 0, let item = player.currentItem,
+                      item.currentTime() < item.duration else { return }
+                player.rate = rate
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(fullScreen: $systemFullScreen) }
+
+    func makeUIViewController(context: Context) -> AVPlayerViewController {
+        let controller = AVPlayerViewController()
+        controller.delegate = context.coordinator
+        controller.videoGravity = .resizeAspect
+        controller.showsPlaybackControls = showsControls
+        controller.allowsPictureInPicturePlayback = showsControls
+        return controller
+    }
+
+    func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
+        context.coordinator.observeLoop(loopVideo && scenePhase == .active ? player : nil)
+        guard controller.player !== player else { return }
+        context.coordinator.readiness?.invalidate()
+        controller.player = player
+        context.coordinator.readiness = controller.observe(\.isReadyForDisplay, options: [.initial, .new]) { _, change in
+            guard change.newValue == true else { return }
+            Task { @MainActor in
+                guard controller.player === player, controller.isReadyForDisplay else { return }
+                onFirstFrame(player)
+            }
+        }
+    }
+
+    static func dismantleUIViewController(_ controller: AVPlayerViewController, coordinator: Coordinator) {
+        coordinator.observeLoop(nil)
+        coordinator.readiness?.invalidate()
+        controller.delegate = nil
+        controller.player = nil
+    }
+}
 
 struct NativePreviewPosition {
     var uploadDay: String? = nil

@@ -217,6 +217,7 @@ struct UploadTaskPreview: View {
     @ObservedObject var session: NativeSession
     @Environment(\.dismiss) private var dismiss
     @State private var selection: UploadItem?
+    @State private var fullScreen = false
 
     var body: some View {
         let selected = selection ?? initial
@@ -230,9 +231,9 @@ struct UploadTaskPreview: View {
             VStack(spacing: 8) {
                 NativePreviewPager(item: item, previousItem: previousItem, nextItem: nextItem,
                                    previous: previous, next: next, swipeEnabled: previous != nil || next != nil) { page, active in
-                    UploadTaskMedia(item: page, queue: queue, session: session, active: active)
+                    UploadTaskMedia(item: page, queue: queue, session: session, active: active, fullScreen: $fullScreen)
                 }
-                if let index, items.count > 1 {
+                if !fullScreen, let index, items.count > 1 {
                     NativePreviewControls(previous: previous, next: next) {
                         Text("\(index + 1) / \(items.count)").font(.caption)
                     }
@@ -248,6 +249,7 @@ struct UploadTaskPreview: View {
             .toolbarBackground(.black, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
+            .modifier(NativePreviewFullScreen(isFullScreen: $fullScreen))
         }
         .onChange(of: session.account?.id) { owner in if owner != item.ownerID { dismiss() } }
     }
@@ -258,6 +260,8 @@ private struct UploadTaskMedia: View {
     let queue: UploadQueue
     @ObservedObject var session: NativeSession
     let active: Bool
+    @Binding var fullScreen: Bool
+    @State private var systemFullScreen = false
     @State private var thumbnail: UIImage?
     @State private var content: UploadPreviewSource.Content?
     @State private var player: AVPlayer?
@@ -280,6 +284,7 @@ private struct UploadTaskMedia: View {
                 }
                 return
             }
+            if player != nil { return }
             if case .image = content { return }
             loading = true
             let loaded = await source.content()
@@ -299,16 +304,17 @@ private struct UploadTaskMedia: View {
             }
             loading = false
         }
-        .onDisappear(perform: stopPlayback)
+        .onDisappear { if !systemFullScreen { stopPlayback() } }
     }
 
     @ViewBuilder private var previewContent: some View {
         if let player {
-            VideoPlayer(player: player)
-                .modifier(NativeVideoLoop(player: active && item.mediaType == "video" ? player : nil))
+            NativePreviewVideo(player: player, showsControls: true, loopVideo: active && item.mediaType == "video",
+                               systemFullScreen: $systemFullScreen)
         } else if case let .image(image) = content {
             Image(uiImage: image).resizable().scaledToFit()
                 .accessibilityLabel("照片预览")
+                .onTapGesture { fullScreen.toggle() }
         } else if case let .livePhoto(livePhoto) = content {
             UploadLivePhotoView(photo: livePhoto, playback: livePlayback)
                 .overlay(alignment: .topLeading) {

@@ -184,12 +184,8 @@ fun MediaScreen(
     val density = LocalDensity.current
     val collapsedThreshold = with(density) { 20.dp.toPx() }
     val detailsVisible = detailsScroll.value > collapsedThreshold
-    var controlsHidden by remember { mutableStateOf(false) }
-    val showPhotoOnly = controlsHidden && memory.type == "photo" && !detailsVisible
-    LaunchedEffect(detailsVisible, memory.type) {
-        if (detailsVisible || memory.type != "photo") controlsHidden = false
-    }
-    androidx.activity.compose.BackHandler(showPhotoOnly) { controlsHidden = false }
+    var fullScreen by remember { mutableStateOf(false) }
+    LaunchedEffect(fullScreen) { if (fullScreen) detailsScroll.scrollTo(0) }
     fun toggleDetails() {
         val target = if (detailsScroll.value > collapsedThreshold) 0 else detailsScroll.maxValue
         if (zoomed) { resetZoom++; zoomed = false }
@@ -206,12 +202,13 @@ fun MediaScreen(
     val share = { navigate(Destination("shares", ids = setOf(memory.id))) }
     val compact = LocalConfiguration.current.screenWidthDp / density.fontScale.coerceAtLeast(1f) < 340f
     Column(Modifier.fillMaxSize().background(Color.Black)) {
-        if (!showPhotoOnly) CompactPageBar(
+        if (!fullScreen) CompactPageBar(
                     memory.label,
                     close,
                     immersive = true,
                     compactTitle = compact && density.fontScale >= 1.3f,
                     actions = {
+                        EnterMediaFullScreen { fullScreen = true }
                         Box {
                             IconButton({ menu = true }, enabled = !model.busy) {
                                 Icon(Icons.Outlined.MoreHoriz, "影像操作")
@@ -303,7 +300,7 @@ fun MediaScreen(
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val height = maxHeight
             val travel = with(density) { (height * .64f).roundToPx() }
-            Column(Modifier.fillMaxSize().verticalScroll(detailsScroll, enabled = !zoomed)) {
+            Column(Modifier.fillMaxSize().verticalScroll(detailsScroll, enabled = !zoomed && !fullScreen)) {
                 val offset = detailsScroll.value.coerceAtMost(travel)
                 Box(Modifier.fillMaxWidth().height(height)) {
                     HorizontalPager(
@@ -317,7 +314,7 @@ fun MediaScreen(
                     ) { index ->
                         val active = pager.settledPage == index
                         MediaCanvas(model.api, dataset[index], active, height, if (active) resetZoom else 0,
-                            onPhotoTap = { if (!detailsVisible) controlsHidden = !controlsHidden },
+                            onPhotoTap = { if (!detailsVisible) fullScreen = !fullScreen },
                             onDisplayed = if (active && pager.currentPage == index && !pager.isScrollInProgress &&
                                 lifecycle.isAtLeast(Lifecycle.State.RESUMED)) ({ viewed(dataset[index]) }) else null) {
                             if (active) zoomed = it
@@ -334,8 +331,9 @@ fun MediaScreen(
                     Spacer(Modifier.height(height * .64f))
                 }
             }
+            if (fullScreen) ExitMediaFullScreen { fullScreen = false }
         }
-        if (!showPhotoOnly) Surface(color = Color.Black, contentColor = Color.White) {
+        if (!fullScreen) Surface(color = Color.Black, contentColor = Color.White) {
             val secondary = Color.White.copy(alpha = .85f)
             val position = memory.raw.optJSONObject("media_position")
             val withinDay = if (position != null) "当天 ${position.optInt("day_index")} / ${position.optInt("day_total")}"

@@ -225,7 +225,7 @@ struct NativeMediaInfo: View {
                     }
                 }
                 Section("归属与修改") {
-                    if !editable { Label("已锁定，只能编辑自己添加的内容", systemImage: "lock.fill") }
+                    if !session.canEdit { Label("只读访客", systemImage: "person") }
                     LabeledContent("上传人", value: current.owner_name ?? "历史记录")
                     LabeledContent("修改人", value: current.updated_by_name ?? "暂无记录")
                     if let date = current.updated_at { LabeledContent("修改时间", value: NativeAuditLabels.time(date)) }
@@ -431,6 +431,7 @@ struct NativeMediaTrash: View {
     @State private var busy = false
     @State private var message = ""
     @State private var selectedItem: NativeTimelineItem?
+    @State private var selectedDiary: NativeTimelineItem?
 
     var body: some View {
         NavigationStack {
@@ -445,7 +446,8 @@ struct NativeMediaTrash: View {
                 }
                 ForEach(items, id: \.stableID) { item in
                     Button {
-                        selectedItem = item
+                        if item.kind == "event" { selectedDiary = item }
+                        else { selectedItem = item }
                     } label: {
                         HStack(spacing: 12) {
                             trashThumbnail(item)
@@ -455,10 +457,6 @@ struct NativeMediaTrash: View {
                                     .lineLimit(2)
                                 Text("\(typeLabel(item)) · \(item.day)")
                                     .font(.subheadline).foregroundStyle(NativeTheme.secondaryText)
-                                if !item.editable(by: store.session.account) {
-                                    Label("已锁定", systemImage: "lock").font(.caption)
-                                        .foregroundStyle(NativeTheme.secondaryText)
-                                }
                             }
                             Spacer(minLength: 0)
                             Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
@@ -487,14 +485,13 @@ struct NativeMediaTrash: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
             .task { await load() }
             .refreshable { await load() }
-            .sheet(item: $selectedItem) { item in
-                if item.kind == "event" {
-                    NativeDiaryPreview(session: store.session, initial: item, profiles: store.profiles,
-                                       onChanged: {}, restoreFromTrash: { try await restore(item) })
-                } else {
-                    NativeMediaCollection(session: store.session, initial: item, items: items.filter { $0.kind != "event" },
-                                          profiles: store.profiles, onSaved: {}, onDeleted: { _ in }, restore: restore)
-                }
+            .sheet(item: $selectedDiary) { item in
+                NativeDiaryPreview(session: store.session, initial: item, profiles: store.profiles,
+                                   onChanged: {}, restoreFromTrash: { try await restore(item) })
+            }
+            .fullScreenCover(item: $selectedItem) { item in
+                NativeMediaCollection(session: store.session, initial: item, items: items.filter { $0.kind != "event" },
+                                      profiles: store.profiles, onSaved: {}, onDeleted: { _ in }, restore: restore)
             }
         }
     }

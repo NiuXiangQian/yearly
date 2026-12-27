@@ -135,6 +135,7 @@ struct NativeTimelineItem: Decodable, Identifiable {
     var duration_ms: Int?
     var visit_count: Int?
     var is_favorite: Bool?
+    var is_pinned: Bool?
     var device_make: String?
     var device_model: String?
     var metadata: NativeMediaMetadata?
@@ -497,7 +498,8 @@ struct NativeTimelineShareScope {
     private var railScaleCache: NativeTimelineScale?
     var groupedItems: [String: [NativeTimelineItem]] {
         if let groupedCache { return groupedCache }
-        let groups = Dictionary(grouping: items, by: groupDay)
+        let dated = favoritesOnly ? items.filter { $0.is_pinned != true } : items
+        let groups = Dictionary(grouping: dated, by: groupDay)
         groupedCache = groups
         return groups
     }
@@ -520,6 +522,7 @@ struct NativeTimelineShareScope {
         }
     }
     func mediaPages(_ items: [NativeTimelineItem]) -> [NativeTimelineItem] {
+        if favoritesOnly { return items }
         let groups = Dictionary(grouping: items.filter { $0.kind == "media" }, by: groupDay)
         return orderedDays(groups.keys).flatMap { groups[$0] ?? [] }
     }
@@ -900,7 +903,7 @@ struct NativeTimelineShareScope {
             if before { pageParams.append(URLQueryItem(name: "before", value: "true")) }
             if let next { pageParams.append(URLQueryItem(name: "cursor", value: next)) }
             if index == 0 && includeDates { pageParams.append(URLQueryItem(name: "include_dates", value: "true")) }
-            let page: NativeTimelinePage = try await session.get(nativeQueryPath("/timeline", pageParams), refresh: refresh)
+            let page: NativeTimelinePage = try await session.get(nativeQueryPath("/timeline", pageParams), refresh: refresh || favoritesOnly)
             pages.append(page)
             next = before ? page.previous_cursor : page.next_cursor
             if next == nil { break }

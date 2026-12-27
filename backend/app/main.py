@@ -672,21 +672,41 @@ def media_list(
 @app.get("/api/media/{mid}")
 def media_detail(mid: int, include_media_visits: bool = False, db=Depends(get_db), user=Depends(current_user)):
     data = media_data(require_active_media(db, mid, user, media_visibility_option()), detail=True)
-    data["is_favorite"] = db.get(MediaFavorite, (user.id, mid)) is not None
+    favorite = db.get(MediaFavorite, (user.id, mid))
+    data["is_favorite"] = favorite is not None
+    data["is_pinned"] = favorite is not None and favorite.pinned_at is not None
     if include_media_visits:
         data["visit_count"] = db.scalar(select(MediaVisit.visit_count).where(MediaVisit.media_id == mid)) or 0
     return data
 
 
-@app.put("/api/media/{mid}/favorite")
-@app.delete("/api/media/{mid}/favorite")
-def set_favorite(mid: int, request: Request, db=Depends(get_db), user=Depends(current_user)):
+def require_favoritable_media(db, mid, user):
     allowed = visible_query(
         select(Media.id).where(Media.id == mid, Media.status == "active", Media.purpose == "memory"),
         Media, user,
     )
     if db.scalar(allowed) is None:
         raise HTTPException(404, "影像不可用")
+
+
+@app.put("/api/media/{mid}/favorite/pin")
+@app.delete("/api/media/{mid}/favorite/pin")
+def set_favorite_pin(mid: int, request: Request, db=Depends(get_db), user=Depends(current_user)):
+    require_favoritable_media(db, mid, user)
+    favorite = db.get(MediaFavorite, (user.id, mid), with_for_update=True)
+    if favorite is None:
+        raise HTTPException(404, "影像不在我的收藏中")
+    pinned = request.method == "PUT"
+    if pinned != (favorite.pinned_at is not None):
+        favorite.pinned_at = now() if pinned else None
+    db.commit()
+    return {"is_pinned": pinned}
+
+
+@app.put("/api/media/{mid}/favorite")
+@app.delete("/api/media/{mid}/favorite")
+def set_favorite(mid: int, request: Request, db=Depends(get_db), user=Depends(current_user)):
+    require_favoritable_media(db, mid, user)
     favorite = request.method == "PUT"
     if favorite:
         db.execute(
@@ -1135,7 +1155,8 @@ def export_csv(user=Depends(admin)):
 
 
 def timeline_ordering(source, order):
-    return [
+    pins = [(source.c.pinned_at, False, True)] if "pinned_at" in source.c else []
+    return pins + [
         (source.c.sort_day, order == "asc", True),
         (source.c.sort_order, False, False),
         (source.c.sort_group, False, False),
@@ -1146,9 +1167,9 @@ def timeline_ordering(source, order):
 
 
 def timeline_boundary(ordering, position, *, before, inclusive=False):
-    values = (position.sort_day, position.sort_order, position.sort_group, position.sort_at, position.id, position.kind)
     prefix, alternatives = [], []
-    for (column, ascending, nullable), value in zip(ordering, values):
+    for column, ascending, nullable in ordering:
+        value = getattr(position, column.key)
         if value is not None:
             comparison = column > value if ascending != before else column < value
             if nullable and not before:
@@ -1175,8 +1196,7 @@ def timeline_overview(db, mixed, rows, order, include_dates, include_positions):
     if media_rows:
         first = TimelineCursor(**dict(media_rows[0]), order=order)
         is_media = mixed.c.kind == "media"
-        prior = and_(is_media, day == first.sort_day,
-                     timeline_boundary(timeline_ordering(mixed, order), first, before=True))
+        prior = and_(is_media, timeline_boundary(timeline_ordering(mixed, order), first, before=True))
         query = query.add_columns(func.count(case((is_media, 1))), func.count(case((prior, 1))))
     groups = db.execute(query.group_by(day).order_by(day.is_(None), day.asc() if order == "asc" else day.desc())).all()
     total = sum(row[1] for row in groups)
@@ -1186,12 +1206,8 @@ def timeline_overview(db, mixed, rows, order, include_dates, include_positions):
 
     counts = {value: count for value, _, count, _ in groups}
     previous = {value: earlier for value, _, _, earlier in groups}
-    index = 0
-    for value, _, count, earlier in groups:
-        if value == first.sort_day:
-            index += earlier
-            break
-        index += count
+    # Pins can split one date across the pinned section and the ordinary date groups.
+    index = sum(previous.values())
     positions = {}
     media_total = sum(counts.values())
     for row in media_rows:
@@ -1326,7 +1342,9 @@ def timeline(
     media_query = visible_media_query(media_query, user, restriction)
     favorites = select(MediaFavorite.media_id).where(MediaFavorite.user_id == user.id)
     if favorites_only:
-        media_query = media_query.where(Media.id.in_(favorites), Media.status == "active")
+        media_query = media_query.join(MediaFavorite, and_(
+            MediaFavorite.media_id == Media.id, MediaFavorite.user_id == user.id,
+        )).where(Media.status == "active").add_columns(MediaFavorite.pinned_at)
     event_query = visible_query(event_query, Event, user)
     if batch_name is not None:
         media_query = media_query.where(Media.batch_name != "", Media.batch_name == batch_name)
@@ -1536,6 +1554,8 @@ def timeline(
         if row["kind"] == "media":
             media, favorite = media_map[row["id"]]
             item = {**media_data(media), "kind": "media", "is_favorite": favorite}
+            if favorites_only:
+                item["is_pinned"] = row["pinned_at"] is not None
             if not upload_order:
                 item["capture_stack"] = capture_stack_key(media)
             if include_media_visits:
@@ -1564,6 +1584,8 @@ def timeline(
                     "timeline_day": event.start_at.date() if event.start_at else None,
                 }
             )
+    # Pinned favorites have their own section, outside the dated groups.
+    age_query = media_query.where(MediaFavorite.pinned_at.is_(None)) if favorites_only else media_query
     return {
         "items": items,
         "total": total,
@@ -1572,7 +1594,7 @@ def timeline(
         "next_cursor": next_cursor,
         **({"dates": dates} if include_dates else {}),
         **({"previous_cursor": previous_cursor} if before else {}),
-        **({"split_day_ages": split_day_ages(db, media_query, sort_day, split_days)} if include_day_ages else {}),
+        **({"split_day_ages": split_day_ages(db, age_query, sort_day, split_days)} if include_day_ages else {}),
         "day_sharing": {
             row.timeline_date.isoformat(): row.share_allowed
             for row in db.scalars(

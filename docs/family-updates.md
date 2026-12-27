@@ -44,6 +44,7 @@
 | GET `/family/updates` | 可带 `batch_id`、`unread_only`、`before`、`limit`，默认每页 40 项。每项有 `upload_batch_id`、`upload_batch_total`（本账号可见的整批数量）、`notice_id`、`unread`、`uploaded_at`。下一页使用 `next_cursor` |
 | POST `/family/updates/read` | `ids` 为 1 至 200 个通知编号，重复标记幂等 |
 | POST `/family/selection` | `ids` 为 1 至 200 个影像编号，按提交顺序返回当前可见项 |
+| PUT、DELETE `/media/{id}/favorite/pin` | 置顶或取消置顶本人已收藏的可见影像，返回 `is_pinned`。重复置顶不改变顺序。未收藏或不可见时返回 404 |
 | GET、PUT、DELETE `/family/push` | 查看可用性和公钥、注册浏览器的 PushSubscription、取消当前会话订阅 |
 | GET、PATCH `/family/preferences` | 个人偏好包含 `enabled`、`hidden_media`、`hidden_profiles`、`hidden_days` 和以年月为键的 `covers` |
 | GET `/family/memories` | `today=YYYY-MM-DD`，可指定 `year` 获取年册，附加 `month`、`offset` 分页选图 |
@@ -51,6 +52,10 @@
 | GET `/family/health` | 仅管理员，返回 `complete`、`pending`、`bytes` 和 `checks` |
 | GET `/timeline` | `years_only=true` 只取年份。按年龄使用 `date_basis=capture`、一个 `child_id`、`age_months` 和 `age_span=month` 或 `year`。按上传时间用 `date_basis=upload` |
 | POST `/shares/preview`、`/shares/{id}/copy/preview` | 新范围或复用原范围，以 `offset` 每页预览 40 项。创建或复制时携带 `preview_revision`，可见集合或排序有变会返回 409，需重新预览 |
+
+### 收藏置顶
+
+`GET /api/timeline?favorites_only=true` 将本人的置顶影像按置顶时间从新到旧排列，其余影像保持原时间顺序。继续浏览使用返回的 `next_cursor`。置顶或取消置顶后从第一页刷新。收藏列表与 `GET /api/media/{id}` 返回当前账号的 `is_pinned`。取消收藏同时清除置顶状态，重新收藏不会自动置顶。普通时间线排序、其他账号和公开分享不受影响。
 
 ### 更新回顾偏好
 

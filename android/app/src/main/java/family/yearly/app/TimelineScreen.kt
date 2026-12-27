@@ -1051,6 +1051,7 @@ internal fun TimelineCard(
     showUploader: Boolean = false,
     showAges: Boolean = false,
     selecting: Boolean = false,
+    showFavorite: Boolean = true,
     badgeEndInset: Dp = 0.dp,
     locateArchive: (() -> Unit)? = null,
 ) {
@@ -1077,7 +1078,7 @@ internal fun TimelineCard(
             } else if (memory.type == "live_photo") {
                 LivePhotoBadge(badge, compact = true)
             }
-            if (!selecting && memory.raw.optBoolean("is_favorite")) {
+            if (showFavorite && !selecting && memory.raw.optBoolean("is_favorite")) {
                 Icon(Icons.Outlined.Favorite, "已收藏", Modifier.align(Alignment.BottomStart).padding(5.dp)
                     .size(20.dp).background(Color.Black.copy(alpha = .28f), CircleShape).padding(2.dp), tint = Color.White)
             }

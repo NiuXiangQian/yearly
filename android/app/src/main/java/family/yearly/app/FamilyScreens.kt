@@ -60,6 +60,7 @@ fun FamilyList(model: AppModel, destination: Destination, close: (() -> Unit)?, 
     val inbox = destination.page == "inbox"
     val focused = inbox && destination.resource.isNotBlank()
     val recent = destination.page == "recent"
+    val favorites = destination.page == "favorites"
     val title = when (destination.page) {
         "inbox" -> if (focused) "本次上传" else "动态"
         "recent" -> "最近加入"
@@ -78,10 +79,10 @@ fun FamilyList(model: AppModel, destination: Destination, close: (() -> Unit)?, 
     val visible = remember(feed.rows, feed.unreadOnly, model.unread) {
         feed.rows.filter {
             (!feed.unreadOnly || it.raw.optBoolean("unread")) &&
-                (destination.page != "favorites" || it.raw.optBoolean("is_favorite", true))
+                (!favorites || it.raw.optBoolean("is_favorite", true))
         }
     }
-    val groups = remember(visible, inbox, recent) { albumGroups(visible, inbox, recent) }
+    val groups = remember(visible, inbox, recent, favorites) { albumGroups(visible, inbox, recent, favorites) }
     val unread = if (inbox) visible.filter { it.raw.optBoolean("unread") } else emptyList()
     fun open(row: Memory) {
         if (row.kind == "event") navigate(Destination("event", item = row, day = row.day))
@@ -94,6 +95,14 @@ fun FamilyList(model: AppModel, destination: Destination, close: (() -> Unit)?, 
         task.launch {
             feed.load(model, destination)
             if (feed.failure.isEmpty()) list.scrollToItem(0)
+        }
+    }
+    fun togglePin(item: Memory) {
+        val scope = model.api.scope
+        val pinned = item.raw.optBoolean("is_pinned")
+        model.run {
+            model.api.write("/media/${item.id}/favorite/pin", if (pinned) "DELETE" else "PUT")
+            if (scope == model.api.scope) refresh()
         }
     }
     fun changeMode(value: Boolean) {
@@ -183,6 +192,10 @@ fun FamilyList(model: AppModel, destination: Destination, close: (() -> Unit)?, 
                                 val partial = feed.next != null && group.key == groups.last().key && group.items.size < group.total
                                 Text(if (partial) "看未读" else "看未读 ${groupUnread.size}")
                             }
+                        } else if (favorites && group.key == "pinned") {
+                            Icon(Icons.Outlined.PushPin, null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(6.dp))
+                            Text("已置顶", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
                         } else AlbumDate(group.day, group.items, feed.splitDayAges[group.day])
                     }
                 }
@@ -191,7 +204,8 @@ fun FamilyList(model: AppModel, destination: Destination, close: (() -> Unit)?, 
                 val shown = if (collapsed) group.items.take(limit) else group.items
                 shown.chunked(columns).forEach { row ->
                     item("row-" + row.first().key) {
-                        AlbumGridRow(model.api, row, columns, destination.item?.id, ::open)
+                        AlbumGridRow(model.api, row, columns, destination.item?.id, ::open,
+                            onPin = if (favorites) ::togglePin else null, pinEnabled = !model.busy && !feed.loading)
                     }
                 }
                 if (collapsed) item("more-" + group.key) {

@@ -218,8 +218,9 @@ class TimelineCursor(BaseModel):
     sort_day: date | None
     sort_order: int
     sort_group: int
+    pinned_at: datetime | None = None
 
-    @field_validator("sort_at")
+    @field_validator("sort_at", "pinned_at")
     @classmethod
     def local_sort_date(cls, value):
         if value and value.tzinfo:

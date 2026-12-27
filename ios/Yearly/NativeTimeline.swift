@@ -262,6 +262,8 @@ struct NativeTimelineView: View {
     @State private var chosen: [NativeTimelineItem] = []
     @State private var selectionLimit = false
     @State private var selectedItem: NativeTimelineItem?
+    @State private var pinningID: Int?
+    @State private var pinError = ""
     @State private var dragToken = UUID().uuidString
     @State private var showingTrash = false
     @State private var showingBatches = false
@@ -485,6 +487,10 @@ struct NativeTimelineView: View {
                         .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }.frame(maxWidth: .infinity).padding(.vertical, 40)
             }
+            if store.favoritesOnly {
+                let pinned = store.items.filter { $0.is_pinned == true }
+                if !pinned.isEmpty { daySection(nil, items: pinned) }
+            }
             ForEach(rows) { row in
                 switch row {
                 case .month(let month):
@@ -685,9 +691,40 @@ struct NativeTimelineView: View {
         }
     }
 
-    private func daySection(_ day: String, items dayItems: [NativeTimelineItem]) -> some View {
-        let expanded = selecting || store.isFocused || (expandedDays[day] ?? expandAllDays)
-        let stacks = NativeCaptureStacks(dayItems, enabled: foldShots && !selecting && !store.isFocused && !store.usesUploadOrder,
+    private func pinButton(_ item: NativeTimelineItem) -> some View {
+        let pinned = item.is_pinned == true
+        return Button {
+            guard pinningID == nil else { return }
+            pinningID = item.id
+            Task {
+                defer { pinningID = nil }
+                do {
+                    try await store.session.setFavoritePin(item.id, pinned: !pinned)
+                    await store.reloadLoadedPages()
+                    if !pinned && store.error.isEmpty { returnToTimelineStart() }
+                } catch is CancellationError { }
+                catch { pinError = friendly(error) }
+            }
+        } label: {
+            Group {
+                if pinningID == item.id { ProgressView().tint(.white) }
+                else { Image(systemName: pinned ? "pin.fill" : "pin").font(.system(size: 15, weight: .semibold)) }
+            }
+            .foregroundStyle(.white).frame(width: 30, height: 30)
+            .background(pinned ? NativeTheme.accent : Color.black.opacity(0.54), in: Circle())
+            .frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).disabled(pinningID != nil || store.loading)
+        .accessibilityLabel(pinned ? "取消置顶" : "置顶")
+        .accessibilityValue(item.label)
+        .accessibilityIdentifier("favorite-pin-\(item.id)")
+    }
+
+    private func daySection(_ date: String?, items dayItems: [NativeTimelineItem]) -> some View {
+        let pinned = date == nil
+        let day = date ?? "pinned"
+        let expanded = pinned || selecting || store.isFocused || (expandedDays[day] ?? expandAllDays)
+        let stacks = NativeCaptureStacks(dayItems, enabled: !pinned && foldShots && !selecting && !store.isFocused && !store.usesUploadOrder,
                                          expanded: unfoldedShots, covers: shotCovers)
         let visibleItems = expanded ? stacks.visible : Array(stacks.visible.prefix(9))
         let columns = NativeAlbumPhoto.columns(for: fontSize)
@@ -697,11 +734,16 @@ struct NativeTimelineView: View {
             || ((store.hasNewer || store.anchorMediaID != nil) && store.items.first.map(store.groupDay) == day)
         return VStack(alignment: .leading, spacing: 3) {
             HStack {
-                NativeAlbumDate(day: day, count: dayItems.count, includeYear: store.year == nil, ages: store.dayAges(day))
+                if pinned {
+                    Label("已置顶", systemImage: "pin.fill").font(.headline).foregroundStyle(NativeTheme.accent)
+                        .accessibilityAddTraits(.isHeader)
+                } else {
+                    NativeAlbumDate(day: day, count: dayItems.count, includeYear: store.year == nil, ages: store.dayAges(day))
+                }
                 Spacer(minLength: 0)
                 if store.showingUploads && NativeDay.date(day) != nil {
                     Button("查看当天全部") { destination = .day(day) }.font(.caption)
-                } else if !store.usesUploadOrder && store.session.canEdit {
+                } else if !pinned && !store.usesUploadOrder && store.session.canEdit {
                     Menu {
                         if NativeDay.date(day) != nil {
                             Button("分享当天", systemImage: "square.and.arrow.up") { shareRequest = NativeShareRequest(day: day, scope: store.shareScope()) }
@@ -731,7 +773,7 @@ struct NativeTimelineView: View {
                         } label: {
                             VStack(alignment: .leading, spacing: 7) {
                                 if let file = item.primary {
-                                    NativeAlbumPhoto(session: store.session, item: item, file: file, showsFavorite: !canSelect,
+                                    NativeAlbumPhoto(session: store.session, item: item, file: file, showsFavorite: !canSelect && !store.favoritesOnly,
                                                      badgeTrailingInset: badgeInset)
                                         .overlay {
                                             if store.anchorMediaID == item.id {
@@ -787,15 +829,7 @@ struct NativeTimelineView: View {
                                 .allowsHitTesting(false)
                             }
                         }
-                        .overlay(alignment: .topLeading) {
-                            if store.session.canEdit && !item.editable(by: store.session.account) {
-                                Label("已锁定", systemImage: "lock.fill")
-                                    .labelStyle(.iconOnly).font(.caption2).foregroundStyle(.black)
-                                    .padding(6).background(NativeTheme.timelineBadgeBackground, in: Capsule())
-                                    .padding(7).allowsHitTesting(false)
-                            }
-                        }
-                        .modifier(MediaReorderGesture(enabled: item.editable(by: store.session.account) && !selecting && !store.isFocused && !store.usesUploadOrder && item.kind == "media", token: dragToken, item: item, store: store))
+                        .modifier(MediaReorderGesture(enabled: !pinned && item.editable(by: store.session.account) && !selecting && !store.isFocused && !store.usesUploadOrder && item.kind == "media", token: dragToken, item: item, store: store))
                         .contextMenu {
                             if !selecting && item.editable(by: store.session.account) {
                                 Button(item.kind == "event" ? "编辑日记" : "编辑影像", systemImage: "square.and.pencil") { editingItem = item }
@@ -803,6 +837,9 @@ struct NativeTimelineView: View {
                                     Button("分享这项影像", systemImage: "square.and.arrow.up") { shareRequest = NativeShareRequest(items: [item]) }
                                 }
                             }
+                        }
+                        .overlay(alignment: .bottomLeading) {
+                            if store.favoritesOnly && !selecting { pinButton(item) }
                         }
                         if let key = item.capture_stack, let group = stacks.groups[key] {
                             shotActions(item: item, key: key, count: group.count, day: day)
@@ -850,7 +887,7 @@ struct NativeTimelineView: View {
                     .id(item.stableID)
                 }
             }
-            if stacks.visible.count > 9 && !selecting && !store.isFocused {
+            if !pinned && stacks.visible.count > 9 && !selecting && !store.isFocused {
                 Button {
                     readingPosition = nil
                     if expanded {
@@ -1396,6 +1433,9 @@ struct NativeTimelineView: View {
                 }
             }
             .alert("一次最多选择 \(NativeTimelineSwipeRange.limit) 项", isPresented: $selectionLimit) { Button("知道了", role: .cancel) { } }
+            .alert("置顶操作失败", isPresented: Binding(get: { !pinError.isEmpty }, set: { if !$0 { pinError = "" } })) {
+                Button("好", role: .cancel) {}
+            } message: { Text(pinError) }
             .sheet(item: $shareRequest) { request in
                 NativeSharingView(session: store.session, day: request.day, selectedItems: request.items, input: request.scope)
             }
@@ -1806,7 +1846,8 @@ struct NativeMediaDetail: View {
     @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
-    @State private var controlsHidden = false
+    @State private var fullScreen = false
+    @State private var systemFullScreen = false
     @State private var viewingDetails = false
     @State private var pullFromPhoto: Bool?
     @State private var detailAttempt = 0
@@ -1819,6 +1860,7 @@ struct NativeMediaDetail: View {
     @State private var offset: CGSize = .zero
     @State private var dragOrigin: CGSize = .zero
     @State private var confirmingDelete = false
+    @State private var deleteUnavailable = false
     @State private var showingPeople = false
     @State private var savingToPhotos = false
     @State private var previewSaveTask: Task<Void, Never>?
@@ -1826,9 +1868,6 @@ struct NativeMediaDetail: View {
     @State private var restoring = false
     private var item: NativeTimelineItem { detail.flatMap { $0.id == initial.id ? $0 : nil } ?? initial }
     private var inTrash: Bool { restoreFromTrash != nil }
-    private var showPhotoOnly: Bool {
-        controlsHidden && !voiceOver && !viewingDetails && !inTrash && item.media_type == "photo" && !savingToPhotos
-    }
     private var canSavePreview: Bool { !inTrash && item.primary != nil && !savingToPhotos && !deleting }
     var body: some View {
         NavigationStack {
@@ -1837,7 +1876,7 @@ struct NativeMediaDetail: View {
                 ScrollViewReader { reader in
                     VStack(spacing: 4) {
                         inspectablePreview
-                        if !showPhotoOnly {
+                        if !fullScreen {
                             if !message.isEmpty { Text(message).font(.caption).foregroundStyle(.white).padding(.horizontal) }
                             if !inTrash, let restriction = item.privacyRestriction {
                                 NativeMediaPrivacyBadge(restriction: restriction)
@@ -1858,13 +1897,13 @@ struct NativeMediaDetail: View {
                             }
                         }
                     }
+                    .onChange(of: fullScreen) { expanded in
+                        if expanded { reader.scrollTo(InfoAnchor.preview, anchor: .top) }
+                    }
                 }
             }
             .disabled(deleting || restoring)
-            .ignoresSafeArea(.container, edges: showPhotoOnly ? .vertical : [])
-            .statusBarHidden(showPhotoOnly)
-            .toolbar(showPhotoOnly ? .hidden : .visible, for: .navigationBar)
-            .onChange(of: viewingDetails) { if $0 { controlsHidden = false } }
+            .modifier(NativePreviewFullScreen(isFullScreen: $fullScreen, available: !savingToPhotos && !deleting && !restoring))
             .navigationTitle(item.label).navigationBarTitleDisplayMode(.inline)
             .toolbarColorScheme(.dark, for: .navigationBar)
             .toolbarBackground(.black, for: .navigationBar)
@@ -1893,9 +1932,12 @@ struct NativeMediaDetail: View {
                                     Button("确认人物与宠物", systemImage: "person.crop.rectangle") { stop(); showingPeople = true }
                                 }
                                 savePreviewButton
-                                if item.editable(by: session.account) {
-                                    Button("移到回收站", systemImage: "trash", role: .destructive) { confirmingDelete = true }
-                                        .disabled(savingToPhotos || deleting)
+                                if session.canEdit {
+                                    Button("移到回收站", systemImage: "trash", role: .destructive) {
+                                        if item.editable(by: session.account) { confirmingDelete = true }
+                                        else { deleteUnavailable = true }
+                                    }
+                                    .disabled(savingToPhotos || deleting)
                                 }
                             } label: { Image(systemName: "ellipsis.circle") }.accessibilityLabel("影像操作")
                         }
@@ -1905,7 +1947,7 @@ struct NativeMediaDetail: View {
             .albumDestination($album, session: session)
             .interactiveDismissDisabled(restoring || viewingDetails || zoom > 1)
             .task(id: initial.id) {
-                if initial.media_type != "photo" { controlsHidden = false }
+                if activeMediaID == initial.id, playback?.player != nil { return }
                 if activeMediaID != initial.id {
                     favoriteOverride = nil
                     favoriteError = ""
@@ -1934,6 +1976,9 @@ struct NativeMediaDetail: View {
                 Button("重试") { saveFavorite(!isFavorite) }
                 Button("取消", role: .cancel) {}
             } message: { Text(favoriteError) }
+            .alert("暂时无法操作", isPresented: $deleteUnavailable) {
+                Button("好", role: .cancel) {}
+            }
             .alert("移到回收站？", isPresented: $confirmingDelete) {
                 Button("移到回收站", role: .destructive) { Task { await trash() } }
                 Button("取消", role: .cancel) {}
@@ -1962,7 +2007,6 @@ struct NativeMediaDetail: View {
                     }
                 }
             }
-            .modifier(NativeVideoLoop(player: item.media_type == "video" && playback?.mediaID == item.id ? playback?.player : nil))
             .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification).receive(on: DispatchQueue.main)) { notification in
                 guard item.media_type == "live_photo", playback?.mediaID == item.id,
                       playback?.phase == .visible, let ended = notification.object as? AVPlayerItem,
@@ -1970,8 +2014,15 @@ struct NativeMediaDetail: View {
                 playback?.phase = .ended
                 releasePlaybackAudio()
             }
-            .onDisappear { stop(); previewSaveTask?.cancel() }
-            .onChange(of: scenePhase) { if $0 != .active { stop() } }
+            .onDisappear {
+                if !systemFullScreen { stop() }
+                previewSaveTask?.cancel()
+            }
+            .onChange(of: scenePhase) { phase in
+                guard phase != .active else { return }
+                if systemFullScreen { playback?.player?.pause() }
+                else { stop() }
+            }
             .task(id: viewableID) {
                 guard let id = viewableID, reportedMediaID != id, !Task.isCancelled else { return }
                 reportedMediaID = id
@@ -2029,7 +2080,7 @@ struct NativeMediaDetail: View {
             }
             .coordinateSpace(name: "mediaDetailsScroll")
             .simultaneousGesture(pullDownToClose)
-            .scrollDisabled(zoom > 1 || savingToPhotos || deleting || restoring)
+            .scrollDisabled(fullScreen || zoom > 1 || savingToPhotos || deleting || restoring)
         }
     }
 
@@ -2154,7 +2205,8 @@ struct NativeMediaDetail: View {
         return Color.black
             .overlay {
                 if let player = currentPlayback?.player {
-                    NativePreviewVideo(player: player, showsControls: video) { readyPlayer in
+                    NativePreviewVideo(player: player, showsControls: video, loopVideo: video,
+                                       systemFullScreen: $systemFullScreen) { readyPlayer in
                         guard playback?.phase == .preparing else { return }
                         startPlayback(readyPlayer)
                     }
@@ -2194,11 +2246,14 @@ struct NativeMediaDetail: View {
                 .exclusively(before: TapGesture().onEnded {
                     if live { play() }
                     else if !viewingDetails && !savingToPhotos && !voiceOver {
-                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) { controlsHidden.toggle() }
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) { fullScreen.toggle() }
                     }
                 }),
                 including: active && !video && !inTrash && (live || displayedMediaID == page.id) ? .all : .subviews)
-            .gesture(TapGesture().onEnded { play() }, including: active && live && inTrash ? .all : .subviews)
+            .gesture(TapGesture().onEnded {
+                if live { play() }
+                else if !viewingDetails && !voiceOver { fullScreen.toggle() }
+            }, including: active && !video && inTrash ? .all : .subviews)
             .clipped()
             .overlay {
                 if active && video && showsPoster && !transcoding { videoPlayControl(preparing: preparing) }
@@ -2267,12 +2322,15 @@ struct NativeMediaDetail: View {
 
     private func trash() async {
         guard !deleting, !savingToPhotos else { return }
+        guard item.editable(by: session.account) else { deleteUnavailable = true; return }
         deleting = true
         defer { deleting = false }
         do {
             try await session.write("/media/\(initial.id)", method: "DELETE", json: [:])
             stop()
             onDeleted()
+        } catch let error as NativeAPIError where error.status == 403 && session.account?.role == "member" {
+            deleteUnavailable = true
         } catch { message = friendly(error) }
     }
 

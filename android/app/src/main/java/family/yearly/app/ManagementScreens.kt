@@ -670,9 +670,12 @@ fun TrashScreen(model: AppModel, close: () -> Unit) {
 
     val memory = preview
     if (memory != null) {
+        var fullScreen by remember(memory.key) { mutableStateOf(false) }
         androidx.activity.compose.BackHandler { preview = null }
         Column(Modifier.fillMaxSize()) {
-            PageBar(memory.label, { preview = null }, closeLabel = "关闭")
+            if (!fullScreen) PageBar(memory.label, { preview = null }, closeLabel = "关闭", actions = {
+                if (memory.kind == "media") EnterMediaFullScreen { fullScreen = true }
+            })
             if (memory.kind == "event") {
                 Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -681,10 +684,12 @@ fun TrashScreen(model: AppModel, close: () -> Unit) {
                 }
             } else {
                 BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().background(Color.Black)) {
-                    MediaCanvas(model.api, memory, true, maxHeight, 0, inTrash = true) {}
+                    MediaCanvas(model.api, memory, true, maxHeight, 0, inTrash = true,
+                        onPhotoTap = { fullScreen = !fullScreen }) {}
+                    if (fullScreen) ExitMediaFullScreen { fullScreen = false }
                 }
             }
-            if (account?.canEdit(memory.raw) == true) {
+            if (!fullScreen && account?.canEdit(memory.raw) == true) {
                 Button({
                     model.run {
                         val kind = if (memory.kind == "event") "events" else "media"

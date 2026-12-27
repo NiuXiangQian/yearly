@@ -200,6 +200,16 @@ final class SharePreviewUITests: XCTestCase {
         XCTAssertTrue(app.buttons["share-preview-item-1"].waitForExistence(timeout: 8))
     }
 
+    func testGuestPhotoCanEnterAndExitFullScreen() {
+        open()
+        tap("share-preview-item-1")
+        tap("media-fullscreen")
+        XCTAssertFalse(app.buttons["share-preview-close"].isHittable)
+        tap("media-exit-fullscreen")
+        tap("share-preview-close")
+        XCTAssertTrue(app.buttons["share-preview-item-1"].waitForExistence(timeout: 5))
+    }
+
     func testPreviewGridAndReturn() {
         open()
         let first = app.buttons["share-preview-item-1"]
@@ -483,6 +493,82 @@ final class TimelineRailUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(first.waitForExistence(timeout: 10))
         XCTAssertFalse(rail.exists)
+    }
+
+    private func openMediaActions(_ photo: XCUIElement) {
+        photo.tap()
+        let actions = app.buttons["影像操作"]
+        XCTAssertTrue(actions.waitForExistence(timeout: 6))
+        actions.tap()
+    }
+
+    func testMemberOnlySeesUnavailableWhenTryingToDeleteAnotherUpload() {
+        launch(flags: ["--member-album"])
+        XCTAssertFalse(app.descendants(matching: .any)["已锁定"].exists)
+        openMediaActions(first)
+        XCTAssertFalse(app.alerts["暂时无法操作"].exists)
+        app.buttons["移到回收站"].tap()
+        let unavailable = app.alerts["暂时无法操作"]
+        XCTAssertTrue(unavailable.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.alerts["移到回收站？"].exists)
+        unavailable.buttons["好"].tap()
+        XCTAssertEqual(app.buttons["media-info"].label, "影像信息")
+        app.buttons["media-close"].tap()
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        openMediaActions(app.buttons["album-item-media-2"])
+        app.buttons["移到回收站"].tap()
+        let confirmation = app.alerts["移到回收站？"]
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
+        confirmation.buttons["取消"].tap()
+        XCTAssertEqual(app.buttons["media-info"].label, "编辑影像")
+    }
+
+    func testAdminStillConfirmsBeforeDeletingAnotherUpload() {
+        launch()
+        openMediaActions(first)
+        app.buttons["移到回收站"].tap()
+        XCTAssertTrue(app.alerts["移到回收站？"].waitForExistence(timeout: 5))
+        app.alerts["移到回收站？"].buttons["取消"].tap()
+    }
+
+    func testViewerHasNoMediaDeleteAction() {
+        launch(flags: ["--viewer"])
+        openMediaActions(first)
+        XCTAssertFalse(app.buttons["移到回收站"].exists)
+    }
+
+    func testFavoritePinMovesItemAboveItsDayAndBack() {
+        launch()
+        app.buttons["timeline-favorites"].tap()
+        let one = app.buttons["favorite-pin-1"]
+        let two = app.buttons["favorite-pin-2"]
+        XCTAssertTrue(two.waitForExistence(timeout: 6))
+        XCTAssertEqual(two.label, "置顶")
+        XCTAssertEqual(two.frame.midY, one.frame.midY, accuracy: 1)
+        two.tap()
+        XCTAssertTrue(two.wait(for: \.label, toEqual: "取消置顶", timeout: 6))
+        XCTAssertLessThan(two.frame.midY, one.frame.midY)
+        two.tap()
+        XCTAssertTrue(two.wait(for: \.label, toEqual: "置顶", timeout: 6))
+        XCTAssertEqual(two.frame.midY, one.frame.midY, accuracy: 1)
+    }
+
+    func testPhotoFullScreenRotatesAndReturnsToDetails() {
+        XCUIDevice.shared.orientation = .portrait
+        addTeardownBlock { XCUIDevice.shared.orientation = .portrait }
+        launch()
+        first.tap()
+        let enter = app.buttons["media-fullscreen"]
+        let exit = app.buttons["media-exit-fullscreen"]
+        XCTAssertTrue(enter.waitForExistence(timeout: 6))
+        enter.tap()
+        XCTAssertTrue(exit.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["media-close"].isHittable)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertGreaterThan(app.frame.width, app.frame.height)
+        XCTAssertTrue(exit.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        exit.tap()
+        XCTAssertTrue(app.buttons["media-close"].waitForExistence(timeout: 5))
     }
 
     func testClearFiltersStaysVisibleWhileScrolling() {

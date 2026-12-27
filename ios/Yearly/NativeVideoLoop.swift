@@ -1,19 +1,8 @@
 import AVFoundation
 import Combine
-import SwiftUI
 
-struct NativeVideoLoop: ViewModifier {
-    let player: AVPlayer?
-    @Environment(\.scenePhase) private var scenePhase
-
-    func body(content: Content) -> some View {
-        let activePlayer = scenePhase == .active ? player : nil
-        content.task(id: activePlayer) {
-            if let activePlayer { await Self.observe(activePlayer) }
-        }
-    }
-
-    @MainActor static func observe(_ player: AVPlayer) async {
+@MainActor enum NativeVideoLoop {
+    static func observe(_ player: AVPlayer) async {
         guard let item = player.currentItem else { return }
         let center = NotificationCenter.default
         let ended = center.publisher(for: AVPlayerItem.didPlayToEndTimeNotification, object: item)

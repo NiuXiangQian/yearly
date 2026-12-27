@@ -473,6 +473,7 @@ class MediaFavorite(Base):
     __tablename__ = "media_favorite"
     user_id: Mapped[int] = mapped_column(ForeignKey("sys_user.id", ondelete="CASCADE"), primary_key=True)
     media_id: Mapped[int] = mapped_column(ForeignKey("media.id", ondelete="CASCADE"), primary_key=True)
+    pinned_at: Mapped[datetime | None] = mapped_column(DT)
 
 
 class MediaVisit(Base):

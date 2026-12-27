@@ -401,7 +401,7 @@ private struct DuplicateComparisonView: View {
                 .background(NativeTheme.background)
             }
         }
-        .sheet(item: $previewing) { media in
+        .fullScreenCover(item: $previewing) { media in
             NativeMediaCollection(session: session, initial: media, items: pair.copies.map(\.media),
                 profiles: media.children ?? [], onSaved: {}, onDeleted: { deleted in
                     previewing = nil

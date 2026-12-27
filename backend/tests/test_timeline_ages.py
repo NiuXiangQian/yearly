@@ -26,6 +26,25 @@ def timeline(context, **params):
     return response.json()
 
 
+def test_favorite_ages_only_include_children_in_the_dated_section(context):
+    with context.db() as db:
+        child = Child(name="禾禾", birthday=BORN)
+        db.add(child)
+        db.flush()
+        start = datetime(2026, 12, 24, 9)
+        pinned = media(db, start, child)
+        rows = [pinned, media(db, start + timedelta(hours=1)), media(db, start + timedelta(hours=2))]
+        db.add_all(MediaFavorite(user_id=1, media_id=item.id) for item in rows)
+        db.commit()
+    path = f"/api/media/{pinned.id}/favorite/pin"
+    assert context.client.put(path).status_code == 200
+    page = timeline(context, favorites_only=True, page_size=2)
+    assert page["split_day_ages"] == {DAY.isoformat(): []}
+    assert context.client.delete(path).status_code == 200
+    page = timeline(context, favorites_only=True, page_size=2)
+    assert page["split_day_ages"] == {DAY.isoformat(): [{"name": "禾禾", "age": "8 个月 12 天"}]}
+
+
 @pytest.mark.parametrize("order", ["asc", "desc"])
 def test_only_child_is_after_first_forty_and_anchor_can_cut_the_day(context, order):
     with context.db() as db:

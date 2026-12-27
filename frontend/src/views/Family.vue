@@ -77,6 +77,16 @@ async function load(more = false) {
   } catch (failure) { if (ticket === generation) error.value = (failure as Error).message; }
   finally { if (ticket === generation) busy.value = false; }
 }
+async function togglePin(row: any) {
+  if (saving.value || busy.value) return;
+  const account = family.scope;
+  saving.value = true;
+  try {
+    await api("/media/" + row.id + "/favorite/pin", { method: row.is_pinned ? "DELETE" : "PUT" });
+    if (account === family.scope && tab.value === "favorites") await load();
+  } catch (failure) { notify(failure); }
+  finally { saving.value = false; }
+}
 const unread = computed(() => rows.value.filter(row => row.unread));
 function markLoaded() {
   const selected = [...unread.value];
@@ -202,6 +212,8 @@ onMounted(async () => {
             <time v-if="tab === 'inbox' || tab === 'recent'" class="muted">{{ timestamp(row.uploaded_at) }}</time>
             <p v-if="row.diary_excerpt">{{ row.diary_excerpt }}</p>
             <RouterLink :to="{ path:'/', query:{day: row.timeline_day} }">{{ t("归档") }} · {{ row.timeline_day }}</RouterLink>
+            <button v-if="tab === 'favorites'" class="text-button" :disabled="saving || busy"
+              :aria-pressed="row.is_pinned" @click="togglePin(row)">{{ t(row.is_pinned ? "取消置顶" : "置顶") }}</button>
             <template v-if="isRecall">
               <div class="family-actions">
                 <button v-if="row.diary_id || yearly.canEdit" class="text-button" @click="journal = row">{{ t(row.diary_id ? '看日记' : '写日记') }}</button>

@@ -342,15 +342,21 @@ private fun GuestDetail(
     val pager = rememberPagerState(initialPage = index) { window.total }
     val scope = rememberCoroutineScope()
     val current = pager.settledPage
+    var fullScreen by remember { mutableStateOf(false) }
+    val isEvent = window[current]?.text("kind") == "event"
+    LaunchedEffect(isEvent) { if (isEvent) fullScreen = false }
     // Swiping back to the last loaded item also clears a failed next-page request.
     LaunchedEffect(current) { move(current) }
-    Dialog(close, DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog({ if (fullScreen) fullScreen = false else close() },
+        DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Surface(Modifier.fillMaxSize(), color = Color.Black, contentColor = Color.White) {
-            Column(Modifier.fillMaxSize().safeDrawingPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.fillMaxSize().then(if (fullScreen) Modifier else Modifier.safeDrawingPadding()),
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                if (!fullScreen) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(close) { Icon(Icons.Outlined.Close, "关闭预览") }
-                    Text(window[current]?.text("day").orEmpty(), Modifier.weight(1f).padding(end = 48.dp),
+                    Text(window[current]?.text("day").orEmpty(), Modifier.weight(1f),
                         textAlign = TextAlign.Center)
+                    if (isEvent) Spacer(Modifier.width(48.dp)) else EnterMediaFullScreen { fullScreen = true }
                 }
                 HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth(), userScrollEnabled = !fetching) { page ->
                     val row = window[page]
@@ -364,10 +370,10 @@ private fun GuestDetail(
                             Text(row.text("title").ifBlank { "日记" }, style = MaterialTheme.typography.headlineSmall)
                             Text(row.text("content"), style = MaterialTheme.typography.bodyLarge)
                         }
-                    } else GuestPhoto(api, row, active = current == page)
+                    } else GuestPhoto(api, row, active = current == page, fullScreen = fullScreen) { fullScreen = !fullScreen }
                 }
                 recover()
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                if (!fullScreen) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center) {
                     IconButton({ scope.launch { pager.animateScrollToPage(current - 1) } },
                         enabled = !fetching && current > 0) { Icon(Icons.Outlined.ChevronLeft, "上一项") }
@@ -376,12 +382,13 @@ private fun GuestDetail(
                         enabled = !fetching && current + 1 < window.total) { Icon(Icons.Outlined.ChevronRight, "下一项") }
                 }
             }
+            if (fullScreen) ExitMediaFullScreen { fullScreen = false }
         }
     }
 }
 
 @Composable
-private fun GuestPhoto(api: YearlyApi, row: JSONObject, active: Boolean) {
+private fun GuestPhoto(api: YearlyApi, row: JSONObject, active: Boolean, fullScreen: Boolean, onPhotoTap: () -> Unit) {
     val memory = remember(row) { Memory(row) }
     val fileId = row.optionalInt("thumbnail_file_id")
     val video = memory.type == "video"
@@ -411,18 +418,19 @@ private fun GuestPhoto(api: YearlyApi, row: JSONObject, active: Boolean) {
                 NativePlayer(source, rendered = true, onFirstFrame = {}, onEnd = {},
                     onError = { error = it; play = false }, controls = true, loopVideo = video)
             } else if (fileId != null) {
-                PreviewImage(api, memory, Modifier.fillMaxSize(), if (video || !active) "thumbnail" else "preview",
+                val image = Modifier.fillMaxSize().then(if (!video && !live) Modifier.clickable(onClick = onPhotoTap) else Modifier)
+                PreviewImage(api, memory, image, if (video || !active) "thumbnail" else "preview",
                     showBadge = false, contentScale = ContentScale.Fit, backdrop = Color.Black, fileId = fileId)
                 if (play) CircularProgressIndicator(color = Color.White)
             } else Text("影像预览暂时不可用")
         }
-        if (video || live) {
+        if ((video || live) && (!fullScreen || url == null || !play)) {
             TextButton({ play = !play }, colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) {
                 Text(if (play) "返回静态画面" else if (video) "播放视频" else "播放实况照片")
             }
             if (error.isNotBlank()) Text(error, style = MaterialTheme.typography.bodySmall)
         }
-        Column(Modifier.heightIn(max = 100.dp).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+        if (!fullScreen) Column(Modifier.heightIn(max = 100.dp).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally) {
             if (memory.title.isNotBlank()) Text(memory.title, style = MaterialTheme.typography.titleMedium)
             row.objects("child_ages").forEach {

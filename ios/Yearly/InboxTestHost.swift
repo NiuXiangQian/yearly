@@ -143,6 +143,7 @@ private final class InboxHTTP: URLProtocol {
     // Each retry test starts without the previous run's successful preview on disk.
     private static let fileOffset = previewTest ? Int.random(in: 100_000...999_999_000) : 8000
     nonisolated(unsafe) private static var previewFailures = 2
+    nonisolated(unsafe) private static var pinned = false
     static let receipts = CommandLine.arguments.contains("--upload-receipts")
     static let diary = CommandLine.arguments.contains("--diary-draft")
     nonisolated(unsafe) private static var diaryVisibility: Bool?
@@ -153,6 +154,7 @@ private final class InboxHTTP: URLProtocol {
     static let filtered = CommandLine.arguments.contains("--filtered-share")
     static let profileDetail = CommandLine.arguments.contains("--profile-detail")
     static let rail = CommandLine.arguments.contains("--date-rail")
+    static let memberAlbum = CommandLine.arguments.contains("--member-album")
     static let organize = CommandLine.arguments.contains("--smart-organize")
     static let search = CommandLine.arguments.contains("--search-feed")
     nonisolated(unsafe) private static var savedStory: [String: Any]?
@@ -229,8 +231,10 @@ private final class InboxHTTP: URLProtocol {
         case "/yearly/api/family/selection" where Self.receipts:
             let ids = requestFields()["ids"] as? [Int] ?? []
             return ["items": ids.map(photo)]
-        case "/yearly/api/auth/me" where Self.diary || Self.receipts:
+        case "/yearly/api/auth/me" where Self.diary || Self.receipts || Self.memberAlbum:
             return ["id": 1, "username": "writer", "role": "member", "csrf_token": "test"] as [String: Any]
+        case "/yearly/api/auth/me" where Self.rail && CommandLine.arguments.contains("--viewer"):
+            return ["id": 1, "username": "viewer", "role": "viewer", "csrf_token": "test"] as [String: Any]
         case "/yearly/api/auth/me":
             return ["id": 1, "username": "viewer", "role": Self.review || Self.rail || Self.organize || (Self.profileDetail && !CommandLine.arguments.contains("--viewer")) ? "admin" : "viewer", "csrf_token": "test"] as [String: Any]
         case "/yearly/api/shares/bounds" where Self.filtered:
@@ -281,6 +285,16 @@ private final class InboxHTTP: URLProtocol {
             return ["items": [], "total": 0] as [String: Any]
         case "/yearly/api/children", "/yearly/api/uploaders":
             return []
+        case "/yearly/api/media/2/favorite/pin" where Self.rail:
+            Self.pinned = request.httpMethod == "PUT"
+            return ["is_pinned": Self.pinned]
+        case "/yearly/api/timeline" where Self.rail && url.query?.contains("favorites_only=true") == true:
+            var first = photo(1)
+            var second = photo(2)
+            first["is_favorite"] = true
+            second["is_favorite"] = true
+            second["is_pinned"] = Self.pinned
+            return ["items": Self.pinned ? [second, first] : [first, second], "total": 2] as [String: Any]
         case "/yearly/api/timeline":
             if Self.rail { return timeline(url) }
             return ["items": [], "years": [], "dates": [], "total": 0] as [String: Any]
@@ -348,6 +362,7 @@ private final class InboxHTTP: URLProtocol {
                 var item: [String: Any] = ["id": id, "kind": "media", "title": "看海 \(id)", "owner_id": 1,
                     "media_type": "photo", "files": [file], "timeline_day": dates[day],
                     "uploaded_at": dates[day] + "T04:00:00"]
+                if Self.memberAlbum && id == 1 { item["owner_id"] = 2 }
                 if CommandLine.arguments.contains("--diary-year-start"), dates[day] == "2024-02-03" {
                     item["kind"] = "event"
                     item["files"] = []
@@ -379,7 +394,7 @@ private final class InboxHTTP: URLProtocol {
 
     private func photo(_ id: Int) -> [String: Any] {
         ["id": id, "notice_id": 104 - id, "unread": Self.unread.contains(104 - id),
-         "title": "照片 \(id)", "owner_id": 2, "owner_name": "糖果的爸爸", "kind": "media", "upload_batch_id": Self.batchID, "upload_batch_total": 3,
+         "title": "照片 \(id)", "owner_id": Self.memberAlbum && id != 1 ? 1 : 2, "owner_name": "糖果的爸爸", "kind": "media", "upload_batch_id": Self.batchID, "upload_batch_total": 3,
          "media_type": "photo", "timeline_day": "2026-04-03", "uploaded_at": "2026-05-01T06:00:00",
          "files": [["id": Self.fileOffset + id, "file_role": "original", "file_size": 1200,
                     "original_filename": "fixture.jpg", "mime_type": "image/jpeg"] as [String: Any]]]

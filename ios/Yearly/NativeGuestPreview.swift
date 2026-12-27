@@ -10,6 +10,7 @@ struct NativeGuestPreview: View {
     let proceed: (String) async -> String
     @State private var pages: NativeGuestPages?
     @State private var viewing = false
+    @State private var fullScreen = false
     @State private var busy = false
     @State private var error = ""
     @State private var retryIndex: Int?
@@ -57,7 +58,7 @@ struct NativeGuestPreview: View {
             }
         }
         .navigationTitle("访客预览").navigationBarTitleDisplayMode(.inline)
-        .fullScreenCover(isPresented: $viewing) {
+        .fullScreenCover(isPresented: $viewing, onDismiss: { fullScreen = false }) {
             if let pages, let item = pages.slot(pages.index) {
                 detail(pages, item: item)
             }
@@ -253,16 +254,18 @@ struct NativeGuestPreview: View {
                 NativePreviewPager(item: item, previousItem: before, nextItem: after,
                                    previous: previous, next: next, swipeEnabled: !busy && page.total > 1) { slot, active in
                     if let entry = slot.entry {
-                        NativeGuestDetail(session: session, entry: entry, active: active)
+                        NativeGuestDetail(session: session, entry: entry, active: active, fullScreen: $fullScreen)
                     } else {
                         ProgressView().tint(.white)
                     }
                 }
                 .overlay { if busy { ProgressView().tint(.white) } }
                 if !error.isEmpty { recovery }
-                NativePreviewControls(previous: previous, next: next) {
-                    Text("\(item.id + 1) / \(page.total)").font(.subheadline)
-                }.disabled(busy)
+                if !fullScreen {
+                    NativePreviewControls(previous: previous, next: next) {
+                        Text("\(item.id + 1) / \(page.total)").font(.subheadline)
+                    }.disabled(busy)
+                }
             }
             .foregroundStyle(.white).tint(.white)
             .background { Color.black.ignoresSafeArea() }
@@ -276,6 +279,7 @@ struct NativeGuestPreview: View {
                     Button("关闭") { viewing = false }.accessibilityIdentifier("share-preview-close")
                 }
             }
+            .modifier(NativePreviewFullScreen(isFullScreen: $fullScreen, available: item.entry?.kind != "event"))
         }
     }
 
@@ -357,6 +361,8 @@ private struct NativeGuestDetail: View {
     let session: NativeSession
     let entry: NativeGuestPage.Entry
     let active: Bool
+    @Binding var fullScreen: Bool
+    @State private var systemFullScreen = false
     @State private var playing = false
     @State private var player: AVPlayer?
     @State private var playbackError = ""
@@ -373,19 +379,20 @@ private struct NativeGuestDetail: View {
             VStack(spacing: 8) {
                 ZStack {
                     if let player, active {
-                        VideoPlayer(player: player)
-                            .modifier(NativeVideoLoop(player: entry.media_type == "video" ? player : nil))
+                        NativePreviewVideo(player: player, showsControls: true, loopVideo: entry.media_type == "video",
+                                           systemFullScreen: $systemFullScreen)
                     } else if let file = entry.thumbnail_file_id {
                         NativeMediaImage(session: session, mediaID: entry.id, fileID: file,
                             purpose: entry.media_type == "video" ? "thumbnail" : "preview",
                             background: .black, showsStatus: active, preloadsThumbnail: !active)
+                            .onTapGesture { if entry.media_type == "photo" { fullScreen.toggle() } }
                         if playing { ProgressView().tint(.white) }
                     } else {
                         Text("影像预览暂时不可用")
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                if entry.media_type == "video" || entry.media_type == "live_photo" {
+                if (!fullScreen || player == nil) && (entry.media_type == "video" || entry.media_type == "live_photo") {
                     Button {
                         if playing { stop() }
                         else { playing = true }
@@ -396,7 +403,7 @@ private struct NativeGuestDetail: View {
                     }
                     if !playbackError.isEmpty { Text(playbackError).font(.caption) }
                 }
-                if !entry.title.isEmpty || entry.child_ages?.isEmpty == false {
+                if !fullScreen && (!entry.title.isEmpty || entry.child_ages?.isEmpty == false) {
                     ScrollView {
                         VStack(spacing: 4) {
                             if !entry.title.isEmpty { Text(entry.title).font(.headline) }
@@ -412,9 +419,9 @@ private struct NativeGuestDetail: View {
             }
             .task(id: playing && active) {
                 guard active && playing else { stop(); return }
-                await play()
+                if player == nil { await play() }
             }
-            .onDisappear { stop() }
+            .onDisappear { if !systemFullScreen { stop() } }
         }
     }
 

@@ -304,6 +304,12 @@ struct LoginCaptcha: Decodable {
         invalidateCachedLists()
         favoriteChanged.send((id, value))
     }
+    func setFavoritePin(_ id: Int, pinned: Bool) async throws {
+        let current = generation
+        _ = try await send("/media/\(id)/favorite/pin", method: pinned ? "PUT" : "DELETE")
+        guard generation == current else { throw CancellationError() }
+        invalidateCachedLists()
+    }
     func recordMediaVisit(_ id: Int) async throws {
         let current = generation
         let (data, _) = try await send("/media/\(id)/visits", method: "POST", body: Data("{}".utf8))

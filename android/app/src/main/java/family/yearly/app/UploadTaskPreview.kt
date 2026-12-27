@@ -2,6 +2,7 @@ package family.yearly.app
 
 import android.net.Uri
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -40,7 +41,9 @@ internal fun UploadTaskPreview(
     val scope = rememberCoroutineScope()
     var zoomed by remember { mutableStateOf(false) }
     var resetZoom by remember { mutableIntStateOf(0) }
-    Dialog(dismiss, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    var fullScreen by remember { mutableStateOf(false) }
+    Dialog({ if (fullScreen) fullScreen = false else dismiss() },
+        DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         val window = (LocalView.current.parent as? DialogWindowProvider)?.window
         SideEffect {
             window?.let {
@@ -53,20 +56,22 @@ internal fun UploadTaskPreview(
             }
         }
         Surface(Modifier.fillMaxSize(), color = Color.Black, contentColor = Color.White) {
-            Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.fillMaxSize().then(if (fullScreen) Modifier else Modifier.safeDrawingPadding())) {
+                if (!fullScreen) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(dismiss) { Icon(Icons.Outlined.Close, "关闭预览") }
-                    Text(entries.getOrElse(pager.currentPage) { entries.last() }.name, Modifier.weight(1f).padding(end = 48.dp),
+                    Text(entries.getOrElse(pager.currentPage) { entries.last() }.name, Modifier.weight(1f),
                         textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    EnterMediaFullScreen { fullScreen = true }
                 }
                 HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth(), userScrollEnabled = !zoomed,
                     key = { entries[it].id }) { index ->
                     val active = pager.settledPage == index
-                    UploadPreviewMedia(api, queue, entries[index], active, resetZoom) { if (active) zoomed = it }
+                    UploadPreviewMedia(api, queue, entries[index], active, resetZoom,
+                        onPhotoTap = { fullScreen = !fullScreen }) { if (active) zoomed = it }
                 }
-                if (zoomed) TextButton({ resetZoom++; zoomed = false }, Modifier.align(Alignment.CenterHorizontally),
+                if (!fullScreen && zoomed) TextButton({ resetZoom++; zoomed = false }, Modifier.align(Alignment.CenterHorizontally),
                     colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) { Text("恢复大小") }
-                if (entries.size > 1) {
+                if (!fullScreen && entries.size > 1) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         IconButton({ scope.launch { pager.animateScrollToPage(pager.currentPage - 1) } },
                             enabled = !zoomed && pager.currentPage > 0) { Icon(Icons.Outlined.ChevronLeft, "上一项影像") }
@@ -76,6 +81,7 @@ internal fun UploadTaskPreview(
                     }
                 }
             }
+            if (fullScreen) ExitMediaFullScreen { fullScreen = false }
         }
     }
 }
@@ -88,7 +94,8 @@ private sealed interface UploadPreviewSource {
 
 @Composable
 private fun UploadPreviewMedia(
-    api: YearlyApi, queue: UploadQueue, entry: UploadItem, active: Boolean, resetZoom: Int, onZoom: (Boolean) -> Unit,
+    api: YearlyApi, queue: UploadQueue, entry: UploadItem, active: Boolean, resetZoom: Int,
+    onPhotoTap: () -> Unit, onZoom: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     var attempt by remember(entry.id) { mutableIntStateOf(0) }
@@ -131,12 +138,13 @@ private fun UploadPreviewMedia(
                     Text("预览暂不可用")
                     TextButton({ attempt++ }, colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) { Text("重试预览") }
                 }
-                current is UploadPreviewSource.Archived -> MediaCanvas(api, current.memory, true, maxHeight, resetZoom, onZoom = onZoom)
+                current is UploadPreviewSource.Archived -> MediaCanvas(api, current.memory, true, maxHeight, resetZoom,
+                    onPhotoTap = onPhotoTap, onZoom = onZoom)
                 current is UploadPreviewSource.Local && current.video -> key(current.uri, attempt) {
                     NativePlayer(current.uri.toString(), rendered = true, onFirstFrame = {}, onEnd = {},
                         onError = { failed = true }, controls = true, loopVideo = entry.type == "video", autoPlay = false)
                 }
-                current is UploadPreviewSource.Local -> AsyncImage(current.uri, "照片预览", Modifier.fillMaxSize(),
+                current is UploadPreviewSource.Local -> AsyncImage(current.uri, "照片预览", Modifier.fillMaxSize().clickable(onClick = onPhotoTap),
                     contentScale = ContentScale.Fit, onError = { failed = true })
                 else -> CircularProgressIndicator(Modifier.size(26.dp), color = Color.White, strokeWidth = 2.dp)
             }
