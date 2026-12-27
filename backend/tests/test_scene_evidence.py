@@ -41,6 +41,19 @@ def test_interaction_evidence(query, caption, decision):
     assert index.compare(index.parse_interaction(query), index.extract(caption)) == decision
 
 
+@pytest.mark.parametrize("query,caption,quote,supported", [
+    ("宝宝吃苹果", "幼儿张嘴咬橙色果肉。", "橙色果肉", False),
+    ("宝宝吃梨", "幼儿张嘴咬浅黄色的果肉。", "咬浅黄色的果肉", False),
+    ("宝宝吃香蕉", "小朋友手里拿着一块水果。", "一块水果", False),
+    ("宝宝吃水果", "幼儿张嘴咬橙色果肉。", "橙色果肉", True),
+    ("宝宝吃苹果", "小朋友咬一块红皮白瓤的果肉。", "果肉", True),
+    ("宝宝吃苹果", "小朋友咬了一口红富士。另一只手上拿着果肉。", "果肉", True),
+    ("宝宝吃苹果", "孩子抱着红彤彤的圆果啃了几口。", "红彤彤的圆果", True),
+])
+def test_object_evidence_needs_more_than_a_generic_class(query, caption, quote, supported):
+    assert index.supports_object(index.parse_interaction(query), caption, quote) is supported
+
+
 def test_fast_plan_never_drops_query_constraints():
     today = date(2026, 3, 1)
     people = [Child(id=i, name=f"姓名{i}", nickname="小禾", profile_type="child") for i in (1, 2)]
@@ -76,6 +89,7 @@ def test_first_result_precedes_embedding_and_final_includes_both_rankings(contex
         "婴儿在旁边，爸爸正在吃苹果。",
         "娃娃在啃苹果形状的玩具。",
         "小家伙咬开红彤彤的圆果。",  # only identified by the scene search
+        "幼儿张嘴咬橙色果肉。",  # a real quote, but not a fruit identification
     ]
     ids = [upload(context)["media_id"] for _ in captions]
     for mid, caption in zip(ids, captions):
@@ -96,12 +110,12 @@ def test_first_result_precedes_embedding_and_final_includes_both_rankings(contex
         assert schema is ai.ActionMatches
         calls.append("review")
         rows = json.loads(content)["records"]
-        assert {r["description"] for r in rows} == {"画面：" + captions[i] for i in (2, 3, 4, 7)}
+        assert {r["description"] for r in rows} == {"画面：" + captions[i] for i in (2, 3, 4, 7, 8)}
         matches = []
         for row in rows:
             caption = row["description"][3:]
             matches.append(dict(n=row["n"], relevance="direct", subject=caption[:2], action=caption[3:5],
-                                environment="根本没出现的水果" if "白粥" in caption else caption[-3:-1]))
+                                environment="根本没出现的水果" if "白粥" in caption else caption[5:-1]))
         return schema(matches=matches)
 
     monkeypatch.setattr(ai, "embed_texts", embed)

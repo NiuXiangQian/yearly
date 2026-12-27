@@ -197,6 +197,27 @@ def compare(intent, facts):
     return "semantic"
 
 
+# A generic class with only a colour or quantity cannot establish the
+# requested variety. A different name, shape, skin, core, etc. still can.
+GENERIC_FRUIT = re.compile(r"水果|果肉|果片|果块|果子|果实|鲜果|果瓣")
+GENERIC_WORDS = re.compile(
+    r"小朋友|婴儿|幼儿|宝宝|孩子|手中|手里|手持|双手|嘴里|口中|嘴边|嘴唇|送到|拿着|握着|一口|咀嚼|"
+    r"一|几|个|块|颗|片|瓣|些|大|小|咬|啃|吃|嚼|着|住|了|的|是|在|有|将|把|"
+    r"新鲜|多汁|香甜|脆甜|熟透|浅|深|淡|鲜|亮|红|橙|橘|黄|绿|白|粉|紫|黑|色|[，。、“”\s]"
+)
+FRUIT_DETAILS = re.compile(r"果皮|果核|果籽|果梗|果蒂|果柄|果瓤|带皮|外皮|[红黄绿青紫橙白]皮|剥皮|分瓣|圆形|球形|弯曲")
+
+
+def supports_object(intent, record, quote):
+    if intent.target not in FRUITS or intent.target == "水果":
+        return True
+    if intent.target in evidence(record.removeprefix("画面：")).objects or FRUIT_DETAILS.search(record):
+        return True
+    # Keep non-literal evidence. Reject the model's inference only when its
+    # object quotation reduces to the generic class and no identifying clue.
+    return not GENERIC_FRUIT.search(quote) or bool(GENERIC_WORDS.sub("", GENERIC_FRUIT.sub("", quote)))
+
+
 def candidates(decisions, rankings, minimum, margin):
     # Independent scene and object rankings catch paraphrases with no literal
     # match. Each uses a score band, never a fixed number of candidates.
