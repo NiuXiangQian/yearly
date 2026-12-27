@@ -1,13 +1,12 @@
 """Private family views. No replicas of user text or URLs in the notification index."""
 from datetime import date, timedelta
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from dateutil.relativedelta import relativedelta
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from pydantic import BaseModel, Field, StringConstraints
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response
+from pydantic import BaseModel, Field, StrictBool, StringConstraints, ValidationError
 from sqlalchemy import case, func, select, update
-from sqlalchemy.dialects.mysql import insert
 
 from .accounts import load_display_names
 from .db import get_db, now
@@ -239,11 +238,22 @@ def updates(before: int | None = Query(None, ge=1), unread_only: bool = False,
         names = {item["owner_id"]: batches[0]["uploader"] for item in items} if batches else {}
     else:
         names = upload_display_names(db, {item["owner_id"] for item in items})
+    # The heading describes the whole visible batch, independent of pagination and read state.
+    keys = {key for _, key in notices.values() if key is not None}
+    totals = {}
+    if batch_id is not None and result["batch"]:
+        totals[str(batch_id)] = result["batch"]["photos"] + result["batch"]["videos"]
+    elif keys:
+        group = UploadBatchItem.batch_id
+        totals = dict(db.execute(
+            inbox(user).join(UploadBatchItem, UploadBatchItem.media_id == Media.id)
+            .where(group.in_(keys)).with_only_columns(group, func.count()).group_by(group)
+        ).all())
     for item in items:
         notice, key = notices[item["id"]]
         item["owner_name"] = names.get(item["owner_id"], item.get("owner_name"))
         item.update(notice_id=notice.id, unread=notice.read_at is None, uploaded_at=notice.created_at,
-                    upload_batch_id=key)
+                    upload_batch_id=key, upload_batch_total=totals.get(key))
     return result
 
 
@@ -260,12 +270,15 @@ def mark_read(data: Selection, db=Depends(get_db), user=Depends(current_user)):
     return summary(db, user)
 
 
+Month = Annotated[str, StringConstraints(pattern=r"^[0-9]{4}-(0[1-9]|1[0-2])$")]
+
+
 class Preferences(BaseModel):
     enabled: bool = True
     hidden_media: list[Positive] = Field(default_factory=list, max_length=2000)
     hidden_profiles: list[Positive] = Field(default_factory=list, max_length=500)
     hidden_days: list[date] = Field(default_factory=list, max_length=2000)
-    covers: dict[Annotated[str, StringConstraints(pattern=r"^[0-9]{4}-(0[1-9]|1[0-2])$")], Positive] = Field(default_factory=dict, max_length=1200)
+    covers: dict[Month, Positive] = Field(default_factory=dict, max_length=1200)
 
 
 def preferences(db, user):
@@ -278,13 +291,64 @@ def read_preferences(db=Depends(get_db), user=Depends(current_user)):
     return preferences(db, user)
 
 
-@router.put("/preferences")
-def write_preferences(data: Preferences, db=Depends(get_db), user=Depends(current_user)):
-    payload = data.model_dump(mode="json")
-    db.execute(insert(MemoryPreferences).values(user_id=user.id, settings=payload)
-               .on_duplicate_key_update(settings=payload))
+class RecallToggle(BaseModel, extra="forbid"):
+    kind: Literal["enabled"]
+    value: StrictBool
+
+
+class RecallIds(BaseModel, extra="forbid"):
+    kind: Literal["hidden_media", "hidden_profiles"]
+    hidden: StrictBool
+    values: list[Positive] = Field(min_length=1, max_length=2000)
+
+
+class RecallDays(BaseModel, extra="forbid"):
+    kind: Literal["hidden_days"]
+    hidden: StrictBool
+    values: list[date] = Field(min_length=1, max_length=2000)
+
+
+class RecallCover(BaseModel, extra="forbid"):
+    kind: Literal["cover"]
+    month: Month
+    media_id: Positive
+    previous_id: Positive | None
+
+
+@router.patch("/preferences")
+def write_preferences(
+    data: Annotated[RecallToggle | RecallIds | RecallDays | RecallCover, Body(discriminator="kind")],
+    db=Depends(get_db), user=Depends(current_user),
+):
+    # Lock the account even on the first write when no preferences row exists yet.
+    db.execute(select(User.id).where(User.id == user.id).with_for_update()).one()
+    row = db.get(MemoryPreferences, user.id, with_for_update=True, populate_existing=True)
+    prefs = Preferences.model_validate(row.settings) if row else Preferences()
+    if isinstance(data, RecallToggle):
+        prefs.enabled = data.value
+    elif isinstance(data, RecallCover):
+        current = prefs.covers.get(data.month)
+        if current not in (data.previous_id, data.media_id):
+            raise HTTPException(409, "该月封面已在其他设备更改，请刷新后重选")
+        prefs.covers[data.month] = data.media_id
+    else:
+        values = getattr(prefs, data.kind)
+        if data.hidden:
+            values[:] = list(dict.fromkeys([*values, *data.values]))
+        else:
+            removing = set(data.values)
+            values[:] = [value for value in values if value not in removing]
+    try:
+        updated = Preferences.model_validate(prefs.model_dump())
+    except ValidationError:
+        raise HTTPException(422, "回顾偏好已达上限，请先移除部分设置") from None
+    payload = updated.model_dump(mode="json")
+    if row is None:
+        db.add(MemoryPreferences(user_id=user.id, settings=payload))
+    else:
+        row.settings = payload
     db.commit()
-    return data
+    return updated
 
 
 def candidate_query(user, prefs):

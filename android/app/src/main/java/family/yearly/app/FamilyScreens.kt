@@ -21,7 +21,6 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import org.json.JSONArray
 import org.json.JSONObject
 
 @Composable
@@ -175,12 +174,15 @@ fun FamilyList(model: AppModel, destination: Destination, close: (() -> Unit)?, 
                         verticalAlignment = Alignment.CenterVertically) {
                         if (inbox) {
                             Column(Modifier.weight(1f)) {
-                                Text(feed.batchCaption ?: "${first.uploader} 上传了 ${group.items.size} 项", style = MaterialTheme.typography.titleMedium)
+                                Text(feed.batchCaption ?: "${first.uploader} 上传了 ${group.total} 项", style = MaterialTheme.typography.titleMedium)
                                 val date = first.uploadedAt?.format(DateTimeFormatter.ofPattern("M月d日 HH:mm")).orEmpty()
                                 Text(listOf(date, first.raw.text("batch_name")).filter { it.isNotBlank() }.joinToString(" · "),
                                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            if (groupUnread.isNotEmpty()) TextButton({ open(groupUnread.first()) }) { Text("看未读 ${groupUnread.size}") }
+                            if (groupUnread.isNotEmpty()) TextButton({ open(groupUnread.first()) }) {
+                                val partial = feed.next != null && group.key == groups.last().key && group.items.size < group.total
+                                Text(if (partial) "看未读" else "看未读 ${groupUnread.size}")
+                            }
                         } else AlbumDate(group.day, group.items, feed.splitDayAges[group.day])
                     }
                 }
@@ -193,7 +195,7 @@ fun FamilyList(model: AppModel, destination: Destination, close: (() -> Unit)?, 
                     }
                 }
                 if (collapsed) item("more-" + group.key) {
-                    TextButton({ expanded = expanded + group.key }, Modifier.fillMaxWidth()) { Text("查看全部 ${group.items.size} 项") }
+                    TextButton({ expanded = expanded + group.key }, Modifier.fillMaxWidth()) { Text("展开其余 ${group.items.size - limit} 项") }
                 }
             }
             if (feed.loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
@@ -322,18 +324,23 @@ fun RecallScreen(model: AppModel, close: () -> Unit, navigate: (Destination) -> 
         catch (failure: Exception) { error = failure.message ?: "加载失败" }
         finally { loading = false }
     }
-    fun save(change: (JSONObject) -> Unit) {
+    fun save(change: JSONObject) {
         if (settings == null || model.busy || loading) return
         model.run {
-            val prefs = model.api.getObject("/family/preferences", true)
+            if (scope != model.api.scope) return@run
+            try {
+                model.api.write("/family/preferences", "PATCH", change, invalidateLists = false)
+            } catch (failure: ApiFailure) {
+                if (failure.status == 409 && scope == model.api.scope) attempt++
+                throw failure
+            }
             if (scope == model.api.scope) {
-                change(prefs)
-                model.api.write("/family/preferences", "PUT", prefs, invalidateLists = false)
                 replacing = ""
                 attempt++
             }
         }
     }
+    fun hide(kind: String, value: Any) = save(json("kind" to kind, "values" to listOf(value), "hidden" to true))
     LaunchedEffect(Unit) { model.loadYears() }
     LaunchedEffect(request, attempt) { memories = emptyList(); offset = null; load() }
     Column {
@@ -364,7 +371,10 @@ fun RecallScreen(model: AppModel, close: () -> Unit, navigate: (Destination) -> 
                 if (row.raw.text("diary_excerpt").isNotBlank()) Text(row.raw.text("diary_excerpt"))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (replacing.isNotEmpty()) {
-                        Button({ save { it.getJSONObject("covers").put(replacing, row.id) } }, enabled = !loading && !model.busy) {
+                        Button({
+                            save(json("kind" to "cover", "month" to replacing, "media_id" to row.id,
+                                "previous_id" to settings?.getJSONObject("covers")?.optionalInt(replacing)))
+                        }, enabled = !loading && !model.busy) {
                             Text("选作年册封面")
                         }
                     } else {
@@ -379,11 +389,11 @@ fun RecallScreen(model: AppModel, close: () -> Unit, navigate: (Destination) -> 
                         Box {
                             IconButton({ menu = true }) { Icon(Icons.Outlined.MoreHoriz, "回顾偏好") }
                             DropdownMenu(menu, { menu = false }) {
-                                DropdownMenuItem({ Text("不再回顾这张") }, { menu = false; save { it.getJSONArray("hidden_media").put(row.id) } })
-                                DropdownMenuItem({ Text("不再回顾这一天") }, { menu = false; save { it.getJSONArray("hidden_days").put(row.day) } })
+                                DropdownMenuItem({ Text("不再回顾这张") }, { menu = false; hide("hidden_media", row.id) })
+                                DropdownMenuItem({ Text("不再回顾这一天") }, { menu = false; hide("hidden_days", row.day) })
                                 row.children.forEach { profile ->
                                     DropdownMenuItem({ Text("不再回顾含${profile.label}的影像") },
-                                        { menu = false; save { it.getJSONArray("hidden_profiles").put(profile.id) } })
+                                        { menu = false; hide("hidden_profiles", profile.id) })
                                 }
                             }
                         }
@@ -395,11 +405,11 @@ fun RecallScreen(model: AppModel, close: () -> Unit, navigate: (Destination) -> 
                 if (replacing.isEmpty()) item {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("往年这周", Modifier.weight(1f))
-                        Switch(prefs.getBoolean("enabled"), { value -> save { it.put("enabled", value) } }, enabled = !loading && !model.busy)
+                        Switch(prefs.getBoolean("enabled"), { value -> save(json("kind" to "enabled", "value" to value)) }, enabled = !loading && !model.busy)
                     }
                     listOf("hidden_media" to "影像", "hidden_days" to "日期", "hidden_profiles" to "家人").forEach { (key, title) ->
                         val count = prefs.getJSONArray(key).length()
-                        if (count > 0) TextButton({ save { it.put(key, JSONArray()) } }, enabled = !model.busy && !loading) {
+                        if (count > 0) TextButton({ save(json("kind" to key, "values" to prefs.getJSONArray(key), "hidden" to false)) }, enabled = !model.busy && !loading) {
                             Text("恢复隐藏的$title · $count 项")
                         }
                     }

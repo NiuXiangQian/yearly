@@ -84,6 +84,36 @@ data class UploadNotificationBatch(val id: String, val size: Int) {
         if (entries.any { !it.terminal }) null else entries.count { it.phase == "complete" }
 }
 
+/** The result stays available after the server has acknowledged the upload notification. */
+data class UploadConfirmation(val id: String, val order: Long)
+
+private val UploadItem.resultId get() = confirmation?.id ?: id
+
+internal data class UploadResult(
+    val id: String, val number: Int?, val successful: Set<Int>, val failed: List<String>,
+    val completed: Int, val adminsOnly: Int, val skipped: Int, val cancelled: Int,
+) {
+    companion object {
+        fun settled(items: List<UploadItem>, admin: Boolean): List<UploadResult> {
+            val active = items.filter { it.inUploadBatch && it.confirmed && !it.historyCleared }.map { it.resultId }.toSet()
+            val groups = items.filter { it.confirmed && !it.historyCleared && it.resultId in active }
+                .groupBy { it.resultId }
+                .entries.sortedBy { it.value.first().confirmation?.order ?: 0 }
+            return groups.mapIndexedNotNull { index, (id, group) ->
+                if (group.any { !it.terminal && it.phase != "failed" }) return@mapIndexedNotNull null
+                val completed = group.filter { it.phase == "complete" }
+                val visible = completed.filter { admin || it.fields.optBoolean("share_allowed", true) }
+                UploadResult(
+                    id, (index + 1).takeIf { groups.size > 1 }, visible.mapNotNull { it.mediaId }.toSet(),
+                    group.filter { it.phase == "failed" }.map { it.id },
+                    completed.size, completed.count { !it.fields.optBoolean("share_allowed", true) },
+                    group.count { it.phase == "skipped" }, group.count { it.phase == "cancelled" },
+                )
+            }.asReversed()
+        }
+    }
+}
+
 data class UploadItem(
     val id: String,
     val site: String,
@@ -107,6 +137,8 @@ data class UploadItem(
     val requestStarted: Boolean = false,
     val notificationBatch: UploadNotificationBatch? = null,
     val historyCleared: Boolean = false,
+    val confirmation: UploadConfirmation? = null,
+    val inUploadBatch: Boolean = false,
 ) {
     val preparing get() = phase == "selected" || phase == "preparing"
     val transferring get() = confirmed && (preparing || phase in listOf("ready", "queued", "uploading", "waiting"))
@@ -163,11 +195,16 @@ data class UploadItem(
             "requestStarted" to requestStarted,
             "notificationBatch" to notificationBatch?.jsonValue(),
             "historyCleared" to historyCleared,
+            "confirmation" to confirmation?.let { json("id" to it.id, "order" to it.order) },
+            "inUploadBatch" to inUploadBatch,
         )
 
     companion object {
         fun parse(row: JSONObject): UploadItem {
             val phase = row.text("phase")
+            val notification = row.optJSONObject("notificationBatch")?.let {
+                UploadNotificationBatch(it.getString("id"), it.getInt("size"))
+            }
             return UploadItem(
                 row.getString("id"),
                 row.getString("site"),
@@ -187,9 +224,12 @@ data class UploadItem(
                 row.optionalInt("mediaId"),
                 row.text("contentId").ifBlank { null },
                 requestStarted = row.optBoolean("requestStarted", row.optBoolean("confirmed")),
-                notificationBatch = row.optJSONObject("notificationBatch")?.let {
-                    UploadNotificationBatch(it.getString("id"), it.getInt("size"))
-                },
+                notificationBatch = notification,
+                confirmation = row.optJSONObject("confirmation")?.let {
+                    UploadConfirmation(it.getString("id"), it.getLong("order"))
+                } ?: notification?.let { UploadConfirmation(it.id, 0) },
+                inUploadBatch = row.optBoolean("inUploadBatch", row.optBoolean("confirmed") &&
+                    (notification != null || phase !in listOf("complete", "cancelled", "skipped"))),
                 historyCleared = row.optBoolean("historyCleared"),
             )
         }
@@ -532,23 +572,33 @@ class UploadQueue(
         startTransferService()
         rememberChildren(children)
         val group = UploadNotificationBatch(UUID.randomUUID().toString(), candidates.count { !it.requestStarted })
-        for (entry in candidates) {
-            update(entry.id) {
-                val configured = if (it.requestStarted) it else it.copy(
-                    children = children, batch = batch, notificationBatch = group,
-                    archive = archive.ifBlank { OriginalMetadata.archiveFallback(it.fields)?.first?.substringBefore('T').orEmpty() },
-                    fields = JSONObject(it.fields.toString()).apply {
-                        remove("share_allowed")
-                        remove("link_share_allowed")
-                        if (!allowSharing || adminsOnly) {
-                            put("share_allowed", !adminsOnly)
-                            put("link_share_allowed", allowSharing)
-                        }
-                    },
-                )
-                configured.copy(confirmed = true, message = "")
+        val current = visible()
+        val receipt = UploadConfirmation(group.id, (current.maxOfOrNull { it.confirmation?.order ?: 0L } ?: 0L) + 1)
+        val confirmed = candidates.map { it.id }.toSet()
+        val retire = if (current.any { it.inUploadBatch && !it.terminal && it.phase != "failed" }) emptySet()
+            else current.filter { it.inUploadBatch }.map { it.id }.toSet()
+        mutableItems.value = items.value.map {
+            when (it.id) {
+                in retire -> it.copy(inUploadBatch = false)
+                !in confirmed -> it
+                else -> {
+                    val configured = if (it.requestStarted) it else it.copy(
+                        children = children, batch = batch, notificationBatch = group,
+                        archive = archive.ifBlank { OriginalMetadata.archiveFallback(it.fields)?.first?.substringBefore('T').orEmpty() },
+                        fields = JSONObject(it.fields.toString()).apply {
+                            remove("share_allowed")
+                            remove("link_share_allowed")
+                            if (!allowSharing || adminsOnly) {
+                                put("share_allowed", !adminsOnly)
+                                put("link_share_allowed", allowSharing)
+                            }
+                        },
+                    )
+                    configured.copy(confirmed = true, message = "", confirmation = receipt, inUploadBatch = true)
+                }
             }
         }
+        save()
         prepareNext()
     }
 
@@ -641,7 +691,8 @@ class UploadQueue(
         for (entry in visible().filter { it.id in ids && it.confirmed && !it.terminal }) {
             cancelTransfer(entry.id)
             update(entry.id) { it.copy(confirmed = false, phase = if (it.resources.isEmpty()) "paused" else "ready",
-                notificationBatch = if (it.requestStarted) it.notificationBatch else null, message = "", speed = 0) }
+                notificationBatch = if (it.requestStarted) it.notificationBatch else null,
+                confirmation = null, inUploadBatch = false, message = "", speed = 0) }
         }
         startNext()
     }
@@ -650,6 +701,18 @@ class UploadQueue(
         val current = item(id)
         check(current.site == api.currentSite && current.owner == api.account.value?.id) {
             "请使用创建任务的账户登录"
+        }
+        if (current.confirmed && !current.inUploadBatch) {
+            val active = visible().filter { it.inUploadBatch }
+            val retire = if (active.any { !it.terminal && it.phase != "failed" }) emptySet()
+                else active.map { it.id }.toSet()
+            mutableItems.value = items.value.map {
+                when (it.id) {
+                    id -> it.copy(inUploadBatch = true)
+                    in retire -> it.copy(inUploadBatch = false)
+                    else -> it
+                }
+            }
         }
         if (current.resources.isEmpty()) {
             if (current.confirmed) startTransferService()

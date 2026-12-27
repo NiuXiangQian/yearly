@@ -447,25 +447,40 @@ it.each(["photo", "video", "live_photo"])("opens a shared %s fullscreen immediat
   expect(host.querySelectorAll(".shared-card")).toHaveLength(1);
 });
 
-it("records each opened file without counting a retry", async () => {
+it("counts a guest view only after a usable preview, including a retry and a change of tab", async () => {
   const base = "/public/shares/virtual";
   const data = response();
   data.media_counts = { "2024-01-01": 0, "2024-01-02": 2 };
   data.days = [{ day: "2024-01-02", total: 2, items: items.slice(0, 2) }];
-  vi.mocked(api).mockImplementation(async (path) =>
-    path.includes("/url?") ? { url: null, status: "pending" } : data);
+  let attempt = 0;
+  vi.mocked(api).mockImplementation(async path => path.includes("/url?")
+    ? { url: "/image" + ++attempt + ".jpg", status: "ready" } : data);
   await mount();
   await vi.waitFor(() => expect(host.querySelectorAll(".shared-card")).toHaveLength(2));
   expect(post).toHaveBeenCalledExactlyOnceWith(base + "/visits");
   button("Memory 0").click();
-  expect(post).toHaveBeenLastCalledWith(base + "/media/1/visits", {}, { invalidateLists: false, keepalive: true });
+  const image = () => document.querySelector<HTMLImageElement>(".shared-viewer img")!;
+  await vi.waitFor(() => expect(image()?.src).toContain("image1.jpg"));
+  image().dispatchEvent(new Event("error"));
   await vi.waitFor(() => expect(document.querySelector(".shared-status button")).not.toBeNull());
   document.querySelector<HTMLButtonElement>(".shared-status button")!.click();
-  expect(post).toHaveBeenCalledTimes(2);
-
-  window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
-  await vi.waitFor(() => expect(post).toHaveBeenLastCalledWith(base + "/media/2/visits", {}, { invalidateLists: false, keepalive: true }));
-  expect(post).toHaveBeenCalledTimes(3);
+  await vi.waitFor(() => expect(image()?.src).toContain("image2.jpg"));
+  expect(post).toHaveBeenCalledTimes(1);
+  const visibility = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  try {
+    image().dispatchEvent(new Event("load"));
+    expect(post).toHaveBeenCalledTimes(1);
+    visibility.mockReturnValue(false);
+    document.dispatchEvent(new Event("visibilitychange"));
+    image().dispatchEvent(new Event("load"));
+    expect(post).toHaveBeenLastCalledWith(base + "/media/1/visits", {}, { invalidateLists: false, keepalive: true });
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    await vi.waitFor(() => expect(image()?.src).toContain("image3.jpg"));
+    expect(post).toHaveBeenCalledTimes(2);
+    image().dispatchEvent(new Event("load"));
+    expect(post).toHaveBeenLastCalledWith(base + "/media/2/visits", {}, { invalidateLists: false, keepalive: true });
+    expect(post).toHaveBeenCalledTimes(3);
+  } finally { visibility.mockRestore(); }
 });
 
 it("shows exact selection without implying a date range or month grouping, and keeps pagination", async () => {

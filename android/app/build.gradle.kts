@@ -12,8 +12,8 @@ android {
         applicationId = "family.yearly.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 26122601
-        versionName = "1.3.0"
+        versionCode = 26122701
+        versionName = "1.3.1"
         buildConfigField("String", "DEFAULT_SITE_URL", "\"https://refblogs.com/yearly/\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

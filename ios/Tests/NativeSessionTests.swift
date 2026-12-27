@@ -243,6 +243,17 @@ private final class SessionHTTP: URLProtocol {
         source.selected = [12]
         source.mediaType = "photo"
         let key = source.queryKey
+        let share = source.shareScope()
+        precondition(share.profiles == [12] && share.omitted == ["媒体类型"])
+        precondition(share.start.map(NativeDay.string) == "2024-01-01" && share.end.map(NativeDay.string) == "2024-12-31")
+        let available = try JSONDecoder().decode([UploadProfile].self, from: Data(#"""
+        [{"id":7,"name":"小禾","nickname":"","profile_type":"child"},{"id":12,"name":"小满","nickname":"","profile_type":"child"}]
+        """#.utf8))
+        let selected = share.selection(from: available, batch: false)
+        precondition(selected.ids == [12] && !selected.all && !selected.missing)
+        let invalid = share.selection(from: [available[0]], batch: false)
+        precondition(invalid.ids.isEmpty && !invalid.all && invalid.missing)
+        precondition(NativeTimelineShareScope().selection(from: available, batch: false).ids == [7, 12])
         let rows = try JSONDecoder().decode([NativeTimelineItem].self, from: Data(#"""
         [
           {"id":10,"owner_id":2,"notice_id":100,"unread":true,"batch_name":"海边","uploaded_at":"2026-05-10T16:06:00"},
@@ -268,6 +279,10 @@ private final class SessionHTTP: URLProtocol {
         batches[0].upload_batch_id = UUID()
         batches[1].upload_batch_id = alert.batch_id
         batches[2].upload_batch_id = alert.batch_id
+        batches[1].upload_batch_total = 42
+        batches[2].upload_batch_total = 42
+        precondition(NativeUploadGroup.grouped(Array(batches[1...2]))[0].total == 42)
+        precondition(NativeUploadGroup.grouped([batches[2]])[0].total == 42)
         precondition(NativeUploadGroup.grouped(batches, calendar: calendar).map(\.id) == [100, 99, 97, 96, 95, 94])
         let recent = NativeAlbumRoute.recent.makeStore(session: session)
         precondition(recent.usesUploadOrder && !recent.hasFilters)

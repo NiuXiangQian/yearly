@@ -6,11 +6,6 @@ private struct RecallPreferences: Decodable {
     var hidden_profiles: [Int] = []
     var hidden_days: [String] = []
     var covers: [String: Int] = [:]
-
-    var json: [String: Any] {
-        ["enabled": enabled, "hidden_media": hidden_media, "hidden_profiles": hidden_profiles,
-         "hidden_days": hidden_days, "covers": covers]
-    }
 }
 
 private struct RecallPage: Decodable {
@@ -57,7 +52,7 @@ struct NativeFamilyMemories: View {
                 }
                 if loading { ProgressView() }
                 else if !options.enabled && !yearbook {
-                    Button("开启往年这周") { change { $0.enabled = true } }.disabled(!ready)
+                    Button("开启往年这周") { change(["kind": "enabled", "value": true]) }.disabled(!ready)
                 } else if items.isEmpty && error.isEmpty {
                     Text(yearbook ? "这一年还没有可展示的影像" : "往年这周还没有可展示的影像").foregroundStyle(.secondary)
                 }
@@ -75,7 +70,9 @@ struct NativeFamilyMemories: View {
             .sheet(item: $replacement) { item in
                 MonthlyChoices(session: store.session, month: String(item.day.prefix(7))) { next in
                     replacement = nil
-                    change { $0.covers[String(item.day.prefix(7))] = next.id }
+                    let month = String(item.day.prefix(7))
+                    change(["kind": "cover", "month": month, "media_id": next.id,
+                            "previous_id": options.covers[month] as Any? ?? NSNull()])
                 }
             }
             .sheet(item: $diary) { entry in
@@ -115,10 +112,10 @@ struct NativeFamilyMemories: View {
                 Spacer()
                 if yearbook { Button("换一张") { replacement = item } }
                 Menu {
-                    Button("不再回顾这张") { change { $0.hidden_media.append(item.id) } }
-                    Button("不再回顾这一天") { change { $0.hidden_days.append(item.day) } }
+                    Button("不再回顾这张") { setHidden("hidden_media", [item.id], true) }
+                    Button("不再回顾这一天") { setHidden("hidden_days", [item.day], true) }
                     ForEach(item.children ?? []) { profile in
-                        Button("不再回顾含\(profile.name)的影像") { change { $0.hidden_profiles.append(profile.id) } }
+                        Button("不再回顾含\(profile.name)的影像") { setHidden("hidden_profiles", [profile.id], true) }
                     }
                 } label: { Image(systemName: "ellipsis.circle").frame(width: 44, height: 44) }.accessibilityLabel("回顾偏好")
             }.buttonStyle(.borderless)
@@ -129,18 +126,18 @@ struct NativeFamilyMemories: View {
 
     private var preferences: some View {
         Section {
-            Toggle("往年这周", isOn: Binding(get: { options.enabled }, set: { value in change { $0.enabled = value } }))
+            Toggle("往年这周", isOn: Binding(get: { options.enabled }, set: { value in change(["kind": "enabled", "value": value]) }))
             if !options.hidden_media.isEmpty || !options.hidden_days.isEmpty || !options.hidden_profiles.isEmpty {
                 DisclosureGroup("已隐藏的回忆") {
                     ForEach(options.hidden_profiles, id: \.self) { id in
                         let name = store.profiles.first { $0.id == id }?.name ?? "已隐藏的家人"
-                        Button("恢复 " + name) { change { $0.hidden_profiles.removeAll { $0 == id } } }
+                        Button("恢复 " + name) { setHidden("hidden_profiles", [id], false) }
                     }
                     ForEach(options.hidden_days, id: \.self) { day in
-                        Button("恢复 " + day) { change { $0.hidden_days.removeAll { $0 == day } } }
+                        Button("恢复 " + day) { setHidden("hidden_days", [day], false) }
                     }
                     if !options.hidden_media.isEmpty {
-                        Button("恢复已隐藏的 \(options.hidden_media.count) 项影像") { change { $0.hidden_media = [] } }
+                        Button("恢复已隐藏的 \(options.hidden_media.count) 项影像") { setHidden("hidden_media", options.hidden_media, false) }
                     }
                 }
             }
@@ -161,17 +158,22 @@ struct NativeFamilyMemories: View {
         } catch { if !Task.isCancelled && ticket == generation { self.error = friendly(error) } }
     }
 
-    private func change(_ action: (inout RecallPreferences) -> Void) {
+    private func setHidden<T>(_ kind: String, _ values: [T], _ hidden: Bool) {
+        change(["kind": kind, "values": values, "hidden": hidden])
+    }
+
+    private func change(_ payload: [String: Any]) {
         guard ready, !saving else { return }
-        var next = options
-        action(&next)
         saving = true
         Task {
             defer { saving = false }
             do {
-                options = try await store.session.personal("/family/preferences", method: "PUT", json: next.json)
+                options = try await store.session.personal("/family/preferences", method: "PATCH", json: payload)
                 await load()
-            } catch { self.error = friendly(error) }
+            } catch {
+                if (error as? NativeAPIError)?.status == 409 { await load() }
+                self.error = friendly(error)
+            }
         }
     }
 }

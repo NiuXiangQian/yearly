@@ -100,26 +100,21 @@ struct NativeUploadView: View {
     }
     private var canAdd: Bool { account != nil && !openingPicker && addingCount == 0 }
     private var canUpload: Bool { account != nil && session.canEdit && addingCount == 0 && !selectedUploads.isEmpty && batchNameError == nil }
-    private var batchResult: (title: String, detail: String, ids: [Int], success: Bool)? {
-        let batch = queue.uploadGroup
-        let group = items.filter { batch.contains($0.id) }
-        guard !group.isEmpty, group.allSatisfy({ $0.isTerminal || $0.phase == .failed }) else { return nil }
-        let completed = group.filter { $0.phase == .complete }
-        let administratorsOnly = completed.filter { $0.permissions?.adminsOnly == true }.count
-        let ids = completed.filter { account?.role == "admin" || $0.permissions?.adminsOnly != true }.compactMap(\.mediaID)
-        let failures = group.filter { $0.phase == .failed }.count
-        let skipped = group.filter { $0.phase == .skipped }.count
-        let cancelled = group.filter { $0.phase == .cancelled }.count
-        let title: String
-        if failures > 0 { title = "上传结束，\(failures) 项失败" }
-        else if !completed.isEmpty { title = "上传完成" }
-        else if skipped > 0 { title = "本批已处理" }
-        else { title = "本批已取消" }
-        var detail = ["\(completed.count) 项上传成功"]
-        if administratorsOnly > 0 { detail.append("\(administratorsOnly) 项仅管理员可见") }
-        if skipped > 0 { detail.append("\(skipped) 项重复已跳过") }
-        if cancelled > 0 { detail.append("\(cancelled) 项已取消") }
-        return (title, detail.joined(separator: " · "), ids, failures == 0 && cancelled == 0)
+    private var batchResults: [UploadResult] { UploadResult.settled(in: items, admin: account?.role == "admin") }
+
+    private func resultTitle(_ result: UploadResult) -> String {
+        let prefix = result.number.map { "第 \($0) 批 · " } ?? ""
+        if !result.failedIDs.isEmpty { return prefix + "上传结束，\(result.failedIDs.count) 项失败" }
+        if result.completed > 0 { return prefix + "上传完成" }
+        return prefix + (result.skipped > 0 ? "本批已处理" : "本批已取消")
+    }
+
+    private func resultDetail(_ result: UploadResult) -> String {
+        var detail = ["\(result.completed) 项上传成功"]
+        if result.administratorsOnly > 0 { detail.append("\(result.administratorsOnly) 项仅管理员可见") }
+        if result.skipped > 0 { detail.append("\(result.skipped) 项重复已跳过") }
+        if result.cancelled > 0 { detail.append("\(result.cancelled) 项已取消") }
+        return detail.joined(separator: " · ")
     }
 
     private func bytesLabel(_ bytes: Int64) -> String {
@@ -261,19 +256,27 @@ struct NativeUploadView: View {
             : AnyLayout(HStackLayout(spacing: 8))
     }
     @ViewBuilder private var completionBanner: some View {
-        if let result = batchResult {
-            let tint: Color = result.success ? .green : .orange
+        ForEach(batchResults) { result in
+            let success = result.failedIDs.isEmpty && result.cancelled == 0
+            let tint: Color = success ? .green : .orange
             VStack(alignment: .leading, spacing: 10) {
-                Label(result.title, systemImage: result.success ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                Label(resultTitle(result), systemImage: success ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
                     .font(.title3.bold()).foregroundStyle(tint)
                     .accessibilityAddTraits(.isHeader)
-                Text(result.detail).font(.subheadline)
+                Text(resultDetail(result)).font(.subheadline)
+                if !result.failedIDs.isEmpty {
+                    Button("重试本批失败项 · \(result.failedIDs.count) 项") {
+                        IOSUploadNotifications.requestPermission()
+                        queue.retryInterrupted(ids: result.failedIDs)
+                    }.buttonStyle(NativeActionStyle(kind: .secondary)).disabled(!session.canEdit)
+                }
                 if !result.ids.isEmpty {
                     Button {
                         session.invalidateCachedLists()
                         album = .uploaded(result.ids)
                     } label: {
-                        Label("查看本次上传 · \(result.ids.count) 项", systemImage: "photo.on.rectangle")
+                        Label((result.number.map { "查看第 \($0) 批" } ?? "查看本次上传") + " · \(result.ids.count) 项",
+                              systemImage: "photo.on.rectangle")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(NativeActionStyle(kind: .secondary))
@@ -891,7 +894,7 @@ struct NativeUploadView: View {
                     .listRowSeparator(.hidden)
                 if transfers.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
-                        if batchResult == nil {
+                        if batchResults.isEmpty {
                             Text("暂无上传任务").font(.headline)
                             Text("在待上传中选好文件并开始上传，就能在这里查看进度。")
                                 .font(.subheadline).foregroundStyle(NativeTheme.secondaryText)
@@ -964,8 +967,10 @@ struct NativeUploadView: View {
                     showingDuplicate = false
                 }
             }
-            .onChange(of: batchResult?.title) { title in
-                if let title { UIAccessibility.post(notification: .announcement, argument: title) }
+            .onChange(of: batchResults.map(\.id)) { [previous = batchResults.map(\.id)] _ in
+                if let result = batchResults.first(where: { !previous.contains($0.id) }) {
+                    UIAccessibility.post(notification: .announcement, argument: resultTitle(result))
+                }
             }
             .task(id: requestedDay) {
                 if let day = requestedDay {

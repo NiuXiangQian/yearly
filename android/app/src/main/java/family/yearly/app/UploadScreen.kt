@@ -109,10 +109,6 @@ fun UploadScreen(
     var confirmingPeople by remember { mutableStateOf(false) }
     val notificationRequest = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     var clearHistory by remember { mutableStateOf(false) }
-    var uploadGroup by rememberSaveable { mutableStateOf<Set<String>>(emptySet()) }
-    LaunchedEffect(transfers.isNotEmpty(), uploadGroup.isEmpty()) {
-        if (uploadGroup.isEmpty() && transfers.isNotEmpty()) uploadGroup = transfers.map { it.id }.toSet()
-    }
     val batchName = batch.trim()
     val batchError =
         if (batchName.codePointCount(0, batchName.length) > 255) "批次名称最多 255 个字符" else ""
@@ -130,7 +126,6 @@ fun UploadScreen(
         if (ids.isEmpty() || batchError.isNotEmpty()) return
         model.run {
             queue.confirm(ids, people, batchName, archive, allowSharing, adminsOnly, includePreparing = uploadWhilePreparing)
-            uploadGroup = if (transfers.isEmpty()) ids else uploadGroup + ids
             stageChoice = UploadStage.Transfers
             if (android.os.Build.VERSION.SDK_INT >= 33 && FamilyAlerts.claimPermissionRequest(model.getApplication<YearlyApplication>())) {
                 notificationRequest.launch(android.Manifest.permission.POST_NOTIFICATIONS)
@@ -383,7 +378,7 @@ fun UploadScreen(
                     }
                 }
             if (stage == UploadStage.Transfers) {
-                val batchItems = items.filter { it.id in uploadGroup && it.confirmed && it.phase != "cancelled" }
+                val batchItems = items.filter { it.inUploadBatch && it.confirmed && it.phase != "cancelled" }
                 if (active.isNotEmpty() || batchItems.any { it.phase == "paused" }) item {
                     UploadProgressCard(active, batchItems.ifEmpty { transfers }, canWrite) {
                         active.forEach { queue.pause(it.id) }
@@ -453,36 +448,39 @@ fun UploadScreen(
                 }
             }
             if (stage == UploadStage.Transfers) {
-                val existingGroup = uploadGroup.intersect(items.map { it.id }.toSet())
-                val finished = history.filter { it.id in existingGroup }
-                if (finished.isNotEmpty() && finished.size == existingGroup.size) {
-                    item {
-                        val completed = finished.count { it.phase == "complete" }
-                        Surface(shape = MaterialTheme.shapes.medium) {
-                            Column(
-                                Modifier.fillMaxWidth().padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text(
-                                    if (completed > 0) "上传完成" else "本批已结束",
-                                    style = MaterialTheme.typography.titleMedium,
-                                )
-                                val countsByPhase = listOf(
-                                    completed to "成功",
-                                    finished.count { it.phase == "skipped" } to "重复",
-                                    finished.count { it.phase == "cancelled" } to "取消",
-                                )
-                                Text(countsByPhase.filter { it.first > 0 }.joinToString(" · ") { (count, label) -> "$label $count" })
-                                val successes = finished.filter { it.phase == "complete" }.mapNotNull { it.mediaId }.toSet()
-                                if (successes.isNotEmpty()) Button({ showSelection(successes) }) {
-                                    Text("查看本次上传 · ${successes.size} 项")
-                                }
-                                Button(pickPhotos) { Text("继续上传") }
-                                TextButton({ stageChoice = UploadStage.History }) {
-                                    Text("查看记录")
-                                }
+                val results = UploadResult.settled(items, account?.admin == true)
+                items(results, key = { "result-" + it.id }) { result ->
+                    Surface(shape = MaterialTheme.shapes.medium) {
+                        Column(
+                            Modifier.fillMaxWidth().padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            val prefix = result.number?.let { "第 $it 批 · " }.orEmpty()
+                            val title = when {
+                                result.failed.isNotEmpty() -> "上传结束，${result.failed.size} 项失败"
+                                result.completed > 0 -> "上传完成"
+                                else -> "本批已结束"
+                            }
+                            Text(prefix + title, style = MaterialTheme.typography.titleMedium)
+                            val counts = listOf(
+                                result.completed to "成功", result.adminsOnly to "仅管理员可见",
+                                result.skipped to "重复", result.cancelled to "取消",
+                            ).filter { it.first > 0 }
+                            if (counts.isNotEmpty()) Text(counts.joinToString(" · ") { (count, label) -> "$label $count" })
+                            if (result.failed.isNotEmpty()) FilledTonalButton({
+                                model.run { result.failed.forEach { queue.resume(it) } }
+                            }, enabled = canWrite && !model.busy) { Text("重试本批失败项 · ${result.failed.size} 项") }
+                            if (result.successful.isNotEmpty()) Button({ showSelection(result.successful) }) {
+                                val label = result.number?.let { "查看第 $it 批" } ?: "查看本次上传"
+                                Text("$label · ${result.successful.size} 项")
                             }
                         }
+                    }
+                }
+                if (results.isNotEmpty()) item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(pickPhotos) { Text("继续上传") }
+                        TextButton({ stageChoice = UploadStage.History }) { Text("查看记录") }
                     }
                 } else if (transfers.isEmpty()) item {
                     EmptyState("暂无上传任务")

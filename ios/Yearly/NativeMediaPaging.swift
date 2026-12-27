@@ -31,6 +31,7 @@ struct NativePreviewPager<Item: Identifiable, Content: View>: UIViewControllerRe
     let previous: (() -> Void)?
     let next: (() -> Void)?
     let swipeEnabled: Bool
+    var onDragChanged: ((Bool) -> Void)? = nil
     @ViewBuilder let content: (Item, Bool) -> Content
 
     private static var spacing: CGFloat { 12 }
@@ -164,6 +165,7 @@ struct NativePreviewPager<Item: Identifiable, Content: View>: UIViewControllerRe
                 scroll.isScrollEnabled = scrollEnabled
                 if !scrollEnabled {
                     motion = nil
+                    if let changed = pager.onDragChanged { DispatchQueue.main.async { changed(false) } }
                     scroll.setContentOffset(CGPoint(x: restingOffset, y: 0), animated: false)
                 }
             }
@@ -246,6 +248,7 @@ struct NativePreviewPager<Item: Identifiable, Content: View>: UIViewControllerRe
                 replaceWindow(with: nextWindow, preservingPosition: true)
             }
             motion = .dragging
+            pager.onDragChanged?(true)
         }
 
         func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint,
@@ -284,6 +287,7 @@ struct NativePreviewPager<Item: Identifiable, Content: View>: UIViewControllerRe
             }
             motion = nil
             updateSelection()
+            pager.onDragChanged?(false)
         }
 
         private func turnStep(translation: CGFloat, velocity: CGFloat) -> Int {
@@ -346,6 +350,7 @@ struct NativeMediaCollection: View {
     var onArchiveMoved: ((NativeTimelineItem) -> Void)? = nil
     var initialPlaybackSeconds: Double? = nil
     var restore: ((NativeTimelineItem) async throws -> Void)? = nil
+    var onPage: ((NativeTimelineItem) -> Void)? = nil
     var onViewed: ((NativeTimelineItem) -> Void)? = nil
     @State private var selection: NativeTimelineItem?
 
@@ -363,9 +368,8 @@ struct NativeMediaCollection: View {
                           onArchiveMoved: onArchiveMoved,
                           initialPlaybackSeconds: item.id == initial.id ? initialPlaybackSeconds : nil,
                           restoreFromTrash: restore.map { action in { try await action(item) } },
-                          previousItem: previous, nextItem: next)
-            // Read the newly displayed page, including the initial one. The one-argument
-            // onChange handler on iOS 16 captures the previous page's local item.
-            .task(id: item.id) { onViewed?(item) }
+                          previousItem: previous, nextItem: next, onViewed: onViewed)
+            // Keep paging independent of image decoding and playback.
+            .task(id: item.id) { onPage?(item) }
     }
 }

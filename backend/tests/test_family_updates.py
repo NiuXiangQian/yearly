@@ -65,14 +65,56 @@ def test_memories_and_personal_choices(context):
     url = "/api/family/memories?today=2026-02-28"
     assert c.get(url).json()["items"][0]["id"] == b
     assert c.get("/api/family/memories?today=2026-01-01").json()["items"][0]["id"] == d
-    assert c.put("/api/family/preferences", json={"covers": {"2024-02": a}}).is_success
+    prefs = "/api/family/preferences"
+    assert c.patch(prefs, json={"kind": "cover", "month": "2024-02", "media_id": a, "previous_id": None}).is_success
     assert c.get(url + "&year=2024").json()["items"][0]["id"] == a
-    assert c.put("/api/family/preferences", json={"hidden_media": [b], "hidden_days": ["2024-02-29"]}).is_success
+    assert c.patch(prefs, json={"kind": "hidden_media", "values": [b], "hidden": True}).is_success
+    assert c.patch(prefs, json={"kind": "hidden_days", "values": ["2024-02-29"], "hidden": True}).is_success
     assert not c.get(url).json()["items"]
     switch(c, "admin")
     assert c.get(url).json()["items"][0]["id"] == a
     ordered = c.post("/api/family/selection", json={"ids": [b, d, b, a]}).json()
     assert [i["id"] for i in ordered["items"]] == [b,d,a]
+
+
+def test_recall_changes_merge_between_devices_and_restore_only_reviewed_items(context):
+    c = context.client
+    url = "/api/family/preferences"
+    switch(c, "viewer")
+    first = {"kind": "hidden_media", "hidden": True, "values": [10]}
+    before = c.get(url).json()
+    assert c.patch(url, json=first).is_success
+    device_a = c.patch(url, json=first).json()
+    assert device_a["hidden_media"] == [10]
+    assert c.patch(url, json=dict(first, values=[11, 11])).is_success
+    assert c.patch(url, json=dict(first, kind="hidden_profiles", values=[22])).is_success
+    assert c.patch(url, json={"kind": "enabled", "value": False}).json()["hidden_media"] == [10, 11]
+    restore = dict(first, values=device_a["hidden_media"], hidden=False)
+    for _ in range(2):
+        updated = c.patch(url, json=restore).json()
+        assert updated["hidden_media"] == [11] and updated["hidden_profiles"] == [22] and not updated["enabled"]
+    assert c.patch(url, json=dict(first, values=[0])).status_code == 422
+    assert c.patch(url, json=dict(first, wrong=[])).status_code == 422
+    assert c.patch(url, json=dict(first, kind="hidden_profiles", values=list(range(1, 502)))).status_code == 422
+    assert c.get(url).json() == updated
+    switch(c, "admin")
+    assert c.get(url).json() == before
+    del c.headers["X-CSRF-Token"]
+    assert c.patch(url, json=first).status_code == 403
+
+
+def test_recall_cover_conflict_is_limited_to_same_month(context):
+    c = context.client
+    url = "/api/family/preferences"
+    cover = {"kind": "cover", "month": "2025-01", "media_id": 31, "previous_id": None}
+    for _ in range(2):
+        assert c.patch(url, json=cover).is_success
+    assert c.patch(url, json=dict(cover, month="2025-02", media_id=32)).is_success
+    assert c.patch(url, json=dict(cover, media_id=33)).status_code == 409
+    assert c.get(url).json()["covers"] == {"2025-01": 31, "2025-02": 32}
+    assert c.patch(url, json=dict(cover, media_id=33, previous_id=31)).is_success
+    assert c.patch(url, json=dict(cover, month="2025-13")).status_code == 422
+    assert c.get(url).json()["covers"] == {"2025-01": 33, "2025-02": 32}
 
 
 def test_family_notes_and_health(context):

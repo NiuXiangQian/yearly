@@ -183,7 +183,9 @@ def deliver_one(factory=SessionLocal):
                 # A new batch can arrive while the network request is in flight.
                 more = len(pending) > 6 or row.revision != revision
                 row.first_notice = pending[:6][-1]["last_id"] + 1 if more else None
-                row.due_at = now() if more else None
+                # Floor to DATETIME(3) so the next poll can pick up the backlog immediately.
+                ready = now()
+                row.due_at = ready.replace(microsecond=ready.microsecond // 1000 * 1000) if more else None
                 row.attempts = 0
         db.commit()
     return True

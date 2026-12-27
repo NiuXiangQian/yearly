@@ -35,6 +35,7 @@ struct NativeDiaryPreview: View {
     @ObservedObject var session: NativeSession
     let initial: NativeTimelineItem
     let profiles: [UploadProfile]
+    var shareScope = NativeTimelineShareScope()
     let onChanged: () -> Void
     var restoreFromTrash: (() async throws -> Void)? = nil
 
@@ -126,7 +127,7 @@ struct NativeDiaryPreview: View {
                     refreshAfterEdit = true
                 }
             case .share:
-                NativeSharingView(session: session, day: item.day)
+                NativeSharingView(session: session, day: item.day, input: shareScope)
             case .history:
                 NavigationStack {
                     NativeAuditView(session: session, resourceType: "timeline_event", resourceID: String(item.id))
@@ -307,7 +308,7 @@ struct NativeDiaryPreview: View {
 }
 
 struct NativeDiaryEditor: View {
-    let session: NativeSession
+    @ObservedObject var session: NativeSession
     let profiles: [UploadProfile]
     var existing: NativeTimelineItem?
     var request: NativeDiaryRequest?
@@ -326,7 +327,9 @@ struct NativeDiaryEditor: View {
     @State private var linked: [NativeTimelineItem] = []
     @State private var linkedIDs: [Int] = []
     @State private var cover: Int?
-    @State private var allowed = true
+    @State private var allowed: Bool? = true
+    @State private var editingKey = ""
+    @State private var draftWarning = ""
     @State private var permitted = false
     @State private var modifier: String?
     @State private var ready = false
@@ -375,12 +378,25 @@ struct NativeDiaryEditor: View {
                             TextField("", text: $content, prompt: NativeTheme.inputPrompt("记录这段回忆"), axis: .vertical)
                                 .lineLimit(4...12)
                         }
-                        Toggle("家人可见并可通过外链分享", isOn: $allowed)
+                        if !draftWarning.isEmpty { Text(draftWarning).foregroundStyle(NativeTheme.inputError) }
+                        if allowed == nil {
+                            Text("草稿未记录可见范围，请在保存前选择。")
+                            Button("仅管理员可见") { allowed = false }
+                            Button("家人可见并可通过外链分享") { allowed = true }
+                        } else {
+                            Toggle("家人可见并可通过外链分享", isOn: Binding(
+                                get: { allowed == true }, set: { allowed = $0 }
+                            )).accessibilityIdentifier("diary-visibility")
+                        }
+                        if permitted && !session.isAdmin && allowed != true {
+                            Text("仅管理员可见。正式保存后你也无法查看。").font(.footnote).foregroundStyle(NativeTheme.inputError)
+                        } else {
+                            Text("关闭后，此日记仅管理员可见，也不会出现在任何分享链接中。")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                         if existing == nil {
-                            Button("保存标题和正文到本机草稿") {
-                                UserDefaults.standard.set(["title": title, "content": content], forKey: draftKey)
-                                dismiss()
-                            }.disabled(title.isEmpty && content.isEmpty)
+                            Button("保存到本机草稿", action: saveDraft)
+                                .disabled(title.isEmpty && content.isEmpty)
                             Text("再次从相同日期和影像写日记时恢复草稿。").font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -438,20 +454,61 @@ struct NativeDiaryEditor: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") { Task { await save() } }
                         .buttonStyle(NativeActionStyle(kind: .primary, compact: true))
-                        .disabled(!permitted || !ready || busy || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                        .disabled(!permitted || !ready || busy || allowed == nil || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                                   (titlePrefix + title).unicodeScalars.count > 255 || content.unicodeScalars.count > 50_000 || (useStart && useEnd && end < start))
                 }
             }
             .interactiveDismissDisabled(busy)
             .task { await load() }
+            .onChange(of: session.cacheScope) { _ in dismiss() }
             .confirmationDialog("将日记移到回收站？", isPresented: $deleting, titleVisibility: .visible) {
                 Button("移到回收站", role: .destructive) { Task { await save(remove: true) } }
             } message: { Text("关联的影像仍保存在时间线中。") }
         }
     }
 
+    private func saveDraft() {
+        guard existing == nil, permitted, !busy, editingKey == draftKey else { return }
+        var draft: [String: Any] = [
+            "title": title, "content": content, "use_start": useStart, "use_end": useEnd,
+            "start": start, "end": end, "child_ids": people.sorted(), "media_ids": linkedIDs,
+        ]
+        draft["share_allowed"] = allowed
+        draft["cover_media_id"] = cover
+        UserDefaults.standard.set(draft, forKey: editingKey)
+        dismiss()
+    }
+
+    private func restoreDraft(_ draft: [String: Any]) async throws {
+        title = draft["title"] as? String ?? ""
+        content = draft["content"] as? String ?? ""
+        allowed = draft["share_allowed"] as? Bool
+        if let value = draft["start"] as? Date { start = value }
+        if let value = draft["end"] as? Date { end = value }
+        useStart = draft["use_start"] as? Bool ?? useStart
+        useEnd = draft["use_end"] as? Bool ?? useEnd
+        let savedPeople = Set(draft["child_ids"] as? [Int] ?? Array(people))
+        people = savedPeople.intersection(profiles.map(\.id))
+        let ids = draft["media_ids"] as? [Int] ?? linkedIDs
+        var available: [NativeTimelineItem] = []
+        for offset in stride(from: 0, to: ids.count, by: 200) {
+            let chunk = Array(ids.dropFirst(offset).prefix(200))
+            let page: NativeSelectedMedia = try await session.personal("/family/selection", json: ["ids": chunk])
+            try Task.checkCancellation()
+            available.append(contentsOf: page.items)
+        }
+        linked = available
+        linkedIDs = available.map(\.id)
+        let savedCover = draft["media_ids"] == nil ? cover : draft["cover_media_id"] as? Int
+        cover = savedCover.flatMap { linkedIDs.contains($0) ? $0 : nil }
+        if linkedIDs.count < ids.count || people != savedPeople {
+            draftWarning = "部分影像或档案已不可用，已从本次编辑中移除。保存前请核对。"
+        }
+    }
+
     private func load() async {
         guard !ready, !busy else { return }
+        editingKey = draftKey
         busy = true; failure = ""
         defer { busy = false }
         do {
@@ -473,19 +530,20 @@ struct NativeDiaryEditor: View {
                 people = Set(linked.flatMap { $0.child_ids ?? $0.children?.map(\.id) ?? [] })
                     .intersection(profiles.map(\.id))
                 cover = linkedIDs.first
-                if let draft = UserDefaults.standard.dictionary(forKey: draftKey) as? [String: String] {
-                    title = draft["title"] ?? ""; content = draft["content"] ?? ""
-                }
                 if let day = request?.day, let date = NativeLocalDateTime.date(day + "T00:00:00") {
                     start = date; end = date; useStart = true
                 }
+                if permitted, let draft = UserDefaults.standard.dictionary(forKey: editingKey) {
+                    try await restoreDraft(draft)
+                }
             }
+            guard !Task.isCancelled, editingKey == draftKey else { return }
             ready = true
         } catch { failure = friendly(error) }
     }
 
     private func save(remove: Bool = false) async {
-        guard permitted, !busy else { return }
+        guard permitted, !busy, let allowed, editingKey == draftKey else { return }
         busy = true; failure = ""
         defer { busy = false }
         do {
@@ -502,7 +560,7 @@ struct NativeDiaryEditor: View {
                 ]
                 try await session.write(existing.map { "/events/\($0.id)" } ?? "/events", method: existing == nil ? "POST" : "PUT", json: payload)
             }
-            if existing == nil { UserDefaults.standard.removeObject(forKey: draftKey) }
+            if existing == nil { UserDefaults.standard.removeObject(forKey: editingKey) }
             onSaved()
             dismiss()
         } catch { failure = friendly(error) }

@@ -516,7 +516,10 @@ private fun TimelineContent(
                     DropdownMenuItem({ Text("批次查询") }, { menu = false; navigate(Destination("batches")) })
                     DropdownMenuItem({ Text("定位日期") }, { menu = false; locating = true })
                     if (account.canWrite) {
-                        DropdownMenuItem({ Text("创建分享") }, { menu = false; navigate(Destination("shares", day = "create")) })
+                        DropdownMenuItem({ Text("创建分享") }, {
+                            menu = false
+                            navigate(Destination("shares", day = "create", shareInput = filter.shareInput(selected.isNotEmpty())))
+                        })
                         DropdownMenuItem({ Text("写日记") }, { menu = false; navigate(Destination("event-edit")) })
                         DropdownMenuItem({ Text("回收站") }, { menu = false; navigate(Destination("trash")) })
                     }

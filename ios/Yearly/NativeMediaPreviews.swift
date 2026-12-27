@@ -53,12 +53,18 @@ import AVKit
 
 // Signed media never receives the account Cookie or CSRF token. No shared disk cache.
 enum NativeMediaNetwork {
+    #if YEARLY_INBOX_TESTS && targetEnvironment(simulator)
+    nonisolated(unsafe) static var testProtocol: URLProtocol.Type?
+    #endif
     static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
         config.httpShouldSetCookies = false
         config.urlCredentialStorage = nil
         config.urlCache = nil
+        #if YEARLY_INBOX_TESTS && targetEnvironment(simulator)
+        if let testProtocol { config.protocolClasses = [testProtocol] }
+        #endif
         config.httpMaximumConnectionsPerHost = 4
         config.timeoutIntervalForRequest = 30
         return URLSession(configuration: config, delegate: UploadRedirectPolicy(), delegateQueue: nil)

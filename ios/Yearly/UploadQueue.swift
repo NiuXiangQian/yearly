@@ -118,6 +118,12 @@ import Photos
             let root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
             let store = try suppliedStore ?? UploadStore(directory: root.appendingPathComponent("NativeUploads", isDirectory: true))
             var restored = try store.load(resumeActiveWork: backgroundExecution != nil)
+            // Preserve the identity of work already in flight before settling notifications.
+            for index in restored.indices where restored[index].confirmation == nil {
+                if let batch = restored[index].notificationBatch {
+                    restored[index].confirmation = UploadConfirmation(id: batch.id, order: 0)
+                }
+            }
             if backgroundExecution != nil {
                 let interrupted = restored.indices.filter { index in
                     let item = restored[index]
@@ -163,10 +169,9 @@ import Photos
         if uploadGroup.isEmpty {
             let unfinished = confirmedUploadIDs { $0.phase.canPause || $0.phase == .paused || $0.awaitsOriginalApproval }
             if !unfinished.isEmpty {
-                // An existing named batch can retain its completed items on the first launch after upgrade.
-                let name = UploadItem.commonBatchName(in: items.filter { unfinished.contains($0.id) })
+                let confirmations = Set(items.filter { unfinished.contains($0.id) }.compactMap { $0.confirmation?.id })
                 let restored = confirmedUploadIDs {
-                    unfinished.contains($0.id) || (name == $0.batchName && ($0.phase == .complete || $0.phase == .skipped))
+                    unfinished.contains($0.id) || ($0.confirmation.map { confirmations.contains($0.id) } ?? false)
                 }
                 for index in items.indices where restored.contains(items[index].id) { items[index].inUploadBatch = true }
                 do { try persist() } catch { return }
@@ -414,12 +419,15 @@ import Photos
         }
         guard !targets.isEmpty else { return }
         let batch = UploadNotificationBatch(id: UUID(), size: targets.filter { !items[$0].requestStarted }.count)
+        let order = (items.compactMap { $0.confirmation?.order }.max() ?? 0) + 1
+        let confirmation = UploadConfirmation(id: batch.id, order: order)
         let requestedPermissions = permissions == UploadPermissions() ? nil : permissions
         let childIDs = childIDs.sorted()
         beginBatchIfNeeded()
         var skipped: [UUID] = []
         for index in targets {
             items[index].inUploadBatch = true
+            items[index].confirmation = confirmation
             if !items[index].requestStarted {
                 items[index].notificationBatch = batch
                 items[index].childIDs = childIDs
@@ -605,6 +613,7 @@ import Photos
             items[index].confirmed = false
             if !item.requestStarted { items[index].notificationBatch = nil }
             items[index].inUploadBatch = nil
+            items[index].confirmation = nil
             items[index].retainsCancelledSelection = nil
             if item.phase.needsPreparation { continue }
             workers[item.id]?.task.cancel()
@@ -775,11 +784,13 @@ import Photos
                   items[i].site == address, !closingBatches.contains(batch.id) else { continue }
             groups[batch, default: []].append(i)
         }
+        var acknowledged = false
         for (batch, indices) in groups {
             guard indices.allSatisfy({ items[$0].isTerminal && workers[items[$0].id] == nil }) else { continue }
             let completed = indices.filter { items[$0].phase == .complete }.count
             if completed == 0 || completed == batch.size {
                 for i in indices { items[i].notificationBatch = nil }
+                acknowledged = true
                 continue
             }
             closingBatches.insert(batch.id)
@@ -807,6 +818,7 @@ import Photos
                 }
             }
         }
+        if acknowledged { try? persist() }
     }
 
     private func start() {
@@ -1046,6 +1058,7 @@ import Photos
         prepared.childIDs = current.childIDs
         prepared.batchName = current.batchName
         prepared.notificationBatch = current.notificationBatch
+        prepared.confirmation = current.confirmation
         prepared.archiveDate = current.archiveDate
         prepared.permissions = current.permissions
         prepared.minimumPreparationBytes = nil

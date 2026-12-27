@@ -52,6 +52,26 @@ const yearly = useYearly(),
   route = useRoute(),
   router = useRouter();
 const shareOpen = ref(false);
+const shareInput = ref<{ initialProfiles: number[]; initialDate?: string; initialEnd?: string; omitted: string[] }>();
+function openShare() {
+  const omitted: string[] = [];
+  if (q.value.trim()) omitted.push(t("搜索词"));
+  if (match.value === "all" && yearly.selected.length > 1) omitted.push(t("人物需同时出现"));
+  if (uploader.value) omitted.push(t("上传人"));
+  if (type.value) omitted.push(t("媒体类型"));
+  if (restriction.value) omitted.push(t("权限范围"));
+  if (view.value === "age") omitted.push(t("年龄与拍摄日期"));
+  if (selected.value.length) omitted.push(t("仅限已勾选的影像"));
+  // Timeline bounds end before midnight. A date link includes its last calendar day.
+  const bounds = view.value === "calendar" ? range() : {};
+  const last = bounds.end ? new Date(bounds.end) : undefined;
+  if (last) last.setDate(last.getDate() - 1);
+  shareInput.value = {
+    initialProfiles: [...yearly.selected], omitted,
+    initialDate: bounds.start?.slice(0, 10), initialEnd: last ? dateString(last) : undefined,
+  };
+  shareOpen.value = true;
+}
 const aiSearchOpen = ref(false);
 const savedSearch = ref<{ filters: Record<string, unknown>; query: string }>();
 function showSearch() {
@@ -928,7 +948,7 @@ function saveStages() {
         </ul>
       </template>
       <template v-if="yearly.canEdit && !trash" #default>
-        <button type="button" class="button" @click="shareOpen = true">
+        <button type="button" class="button" @click="openShare">
           <Link2 :size="16" aria-hidden="true" /> {{ t("分享时间线") }}
         </button>
         <button type="button" class="button" @click="dateDialog = true">
@@ -1581,7 +1601,7 @@ function saveStages() {
       :read-only="!yearly.canEdit" @close="aiSearchOpen = false; savedSearch = undefined" @locate="locateSearchResult" />
     <ShareDialog
       :open="shareOpen"
-      :initial-date="day"
+      v-bind="shareInput"
       @close="shareOpen = false"
     />
     <MediaDetail

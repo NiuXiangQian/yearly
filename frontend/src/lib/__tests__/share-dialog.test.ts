@@ -89,7 +89,7 @@ it("defaults to children and lets the user adjust the profile scope without load
     }),
   );
   expect(api).toHaveBeenCalledTimes(3);
-  expect(api).toHaveBeenCalledWith("/children");
+  expect(api).toHaveBeenCalledWith("/children", { cache: "no-store" });
   expect(api).toHaveBeenCalledWith("/shares/bounds");
   expect(api).toHaveBeenCalledWith("/shares");
   choices[0]!.click();
@@ -198,4 +198,46 @@ it("reveals an active record and creates a new link with the scope of an old rec
   await vi.waitFor(() => expect(document.querySelector(".history-row a")?.getAttribute("href"))
     .toContain("/yearly/share/replacement"));
   expect(post).toHaveBeenCalledWith("/shares/2/copy", { hours: 24, preview_revision: "reviewed" });
+});
+
+it.each([
+  { ids: [44], omitted: [], selected: [false, true], warn: false },
+  { ids: [42, 44], omitted: ["人物需同时出现", "搜索词"], selected: [true, true], warn: true },
+  { ids: [44, 99], omitted: [], selected: [false, true], warn: true },
+  { ids: [99], omitted: [], selected: [false, false], warn: true },
+])("keeps the timeline range and asks before dropping filters from $ids", async ({ ids, omitted, selected, warn }) => {
+  vi.mocked(api).mockImplementation(async path => path === "/children" ? [
+    { id: 42, name: "小满", profile_type: "child" }, { id: 44, name: "小猫", profile_type: "pet" },
+  ] : path === "/shares/bounds" ? { earliest: "2020-01-01" } : []);
+  vi.mocked(post).mockResolvedValue(review);
+  const host = document.createElement("div");
+  document.body.append(host);
+  app = createApp(ShareDialog, {
+    open: true, initialProfiles: ids, omitted, initialDate: "2024-02-01", initialEnd: "2024-02-29",
+  });
+  app.mount(host);
+  const choices = () => [...document.querySelectorAll<HTMLInputElement>('.share-profiles input[type="checkbox"]')];
+  await vi.waitFor(() => expect(choices().map(item => item.checked)).toEqual(selected));
+  const preview = [...document.querySelectorAll("button")].find(item => item.textContent?.includes("预览访客可见内容"))!;
+  const ack = document.querySelector<HTMLInputElement>(".share-scope-warning input");
+  expect(document.querySelector<HTMLInputElement>('.share-profiles input[type="radio"]')?.checked).toBe(false);
+  expect(Boolean(ack)).toBe(warn);
+  if (warn) {
+    expect(preview.disabled).toBe(true);
+    document.querySelector(".share-dialog form")!.dispatchEvent(new Event("submit"));
+    expect(post).not.toHaveBeenCalled();
+    omitted.forEach(label => expect(document.body.textContent).toContain(label));
+    ack!.click();
+    await nextTick();
+  }
+  if (!selected.some(Boolean)) {
+    expect(preview.disabled).toBe(true);
+    choices()[1].click();
+    await nextTick();
+  }
+  expect(preview.disabled).toBe(false);
+  preview.click();
+  await vi.waitFor(() => expect(post).toHaveBeenCalledWith("/shares/preview?offset=0", {
+    profile_ids: selected[0] ? [42, 44] : [44], start_date: "2024-02-01", end_date: "2024-02-29",
+  }, { invalidateLists: false }));
 });

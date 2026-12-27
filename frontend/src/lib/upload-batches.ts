@@ -23,7 +23,7 @@ export class UploadConfirmation {
   private remaining: Set<string>;
   private completed = 0;
 
-  constructor(ids: string[]) {
+  constructor(readonly ids: readonly string[], readonly order: number) {
     this.group = { id: uploadId(), size: ids.length };
     this.remaining = new Set(ids);
   }
@@ -34,4 +34,26 @@ export class UploadConfirmation {
     if (added) this.completed++;
     if (!this.remaining.size && this.completed > 0 && this.completed < this.group.size) return this.completed;
   }
+}
+
+type UploadRow = {
+  id: string; status: string; media_id?: number; duplicate?: boolean;
+  confirmation?: Pick<UploadConfirmation, "group" | "ids" | "order">;
+};
+
+// Retrying a failed item can run alongside a new confirmation. Never merge their receipts.
+export function uploadResults(queue: UploadRow[], batches: string[]) {
+  const groups = new Map<string, NonNullable<UploadRow["confirmation"]>>();
+  const complete = new Map<string, number>();
+  for (const item of queue) {
+    if (!item.confirmation) continue;
+    groups.set(item.confirmation.group.id, item.confirmation);
+    if (item.status === "complete" && item.media_id && !item.duplicate) complete.set(item.id, item.media_id);
+  }
+  return batches.flatMap(id => {
+    const group = groups.get(id);
+    if (!group) return [];
+    const ids = [...new Set(group.ids.flatMap(key => complete.has(key) ? [complete.get(key)!] : []))];
+    return ids.length ? [{ id, ids, order: group.order }] : [];
+  }).sort((a, b) => b.order - a.order);
 }

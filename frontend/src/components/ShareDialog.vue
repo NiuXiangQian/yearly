@@ -7,7 +7,11 @@ import { api, post, del, notify, sitePath } from "../lib/api";
 import MediaCard from "./MediaCard.vue";
 import { t, locale, ageLabel } from "../lib/i18n";
 import DateField from "./DateField.vue";
-const props = defineProps<{ open: boolean; initialDate?: string }>();
+const props = defineProps<{
+  open: boolean; initialDate?: string; initialEnd?: string; initialProfiles?: number[]; omitted?: string[];
+}>();
+const missingProfiles = ref(false), confirmedScope = ref(false);
+const scopeWarning = computed(() => missingProfiles.value || !!props.omitted?.length);
 const emit = defineEmits(["close"]);
 const profiles = ref<{ id: number; name: string; nickname: string; profile_type: string; relationship?: string }[]>([]);
 const profileIDs = ref<number[]>([]);
@@ -58,6 +62,7 @@ const preview = ref<GuestPage>(), copyID = ref<number>();
 const valid = computed(
   () =>
     profilesLoaded.value &&
+    (!scopeWarning.value || confirmedScope.value) &&
     (allProfiles.value || profileIDs.value.length > 0) &&
     start.value &&
     end.value &&
@@ -80,7 +85,7 @@ watch(
     startMode.value = props.initialDate ? "custom" : "earliest";
     earliest.value = "";
     start.value = props.initialDate || "";
-    end.value = props.initialDate || dateString(new Date());
+    end.value = props.initialEnd || props.initialDate || dateString(new Date());
     void load();
   },
   { immediate: true },
@@ -88,20 +93,23 @@ watch(
 async function load() {
   const generation = ++loadGeneration;
   profilesLoaded.value = false;
+  confirmedScope.value = missingProfiles.value = false;
   loadError.value = "";
   try {
     const [links, bounds, people] = await Promise.all([
       api("/shares"),
       api("/shares/bounds"),
-      api<typeof profiles.value>("/children"),
+      api<typeof profiles.value>("/children", { cache: "no-store" }),
     ]);
     if (generation !== loadGeneration) return;
     profiles.value = people;
-    profileIDs.value = people.filter(profile =>
-      profile.profile_type === "child" ||
-      (profile.profile_type === "person" && profile.relationship === "孩子"),
+    const requested = props.initialProfiles || [];
+    profileIDs.value = people.filter(profile => requested.length
+      ? requested.includes(profile.id)
+      : profile.profile_type === "child" || (profile.profile_type === "person" && profile.relationship === "孩子"),
     ).map(profile => profile.id);
-    allProfiles.value = profileIDs.value.length === 0;
+    missingProfiles.value = requested.some(id => !profileIDs.value.includes(id));
+    allProfiles.value = !requested.length && !profileIDs.value.length;
     profilesLoaded.value = true;
     history.value = links;
     earliest.value = bounds.earliest || "";
@@ -221,6 +229,14 @@ async function viewRecord(item: any) {
     <form @submit.prevent="review()" @keydown.enter="$event.isComposing && $event.preventDefault()">
       <fieldset class="share-form-section" :disabled="busy">
         <legend>{{ t("分享范围") }}</legend>
+      <div v-if="profilesLoaded && scopeWarning" class="notice share-scope-warning" role="alert">
+        <p v-if="omitted?.length">{{ t("日期链接不会沿用这些筛选条件") }} · {{ omitted.join(locale === "en" ? ", " : "、") }}</p>
+        <p v-if="missingProfiles">{{ t("部分已选档案不可用，请重新核对分享人物。") }}</p>
+        <label class="checkbox-label">
+          <input type="checkbox" v-model="confirmedScope" />
+          {{ t("我确认按下方日期和人物范围预览") }}
+        </label>
+      </div>
       <fieldset v-if="profilesLoaded" class="share-profiles">
         <legend>{{ t("分享人物") }}</legend>
         <label class="checkbox-label">
@@ -238,6 +254,7 @@ async function viewRecord(item: any) {
         <button type="button" class="text-button" @click="load">{{ t("重新加载人物") }}</button>
       </template>
       <p v-else role="status">{{ t("正在加载人物…") }}</p>
+      <p class="muted">{{ t("链接有效期内，新加入且符合范围的内容也会显示。") }}</p>
       <label
         >{{ t("开始时间")
         }}<select

@@ -73,6 +73,21 @@ data class TimelineFilter(
     private val lastDay get() = listOfNotNull(end.ifBlank { null }, year?.let { "$it-12-31" }).minOrNull()
     val emptyRange get() = firstDay?.let { first -> lastDay?.let { first > it } } == true
 
+    internal fun shareInput(hasSelection: Boolean = false) = TimelineShareInput(
+        profiles = people.toSet(),
+        start = firstDay?.takeUnless { byUpload },
+        end = lastDay?.takeUnless { byUpload },
+        omitted = buildList {
+            if (matchAll && people.size > 1) add("人物需同时出现")
+            if (type.isNotEmpty()) add("媒体类型")
+            if (restriction != null) add("权限范围")
+            if (uploader != null) add("上传人")
+            if (batch.isNotBlank()) add("上传批次")
+            if (byUpload) add("上传日期")
+            if (hasSelection) add("仅限已勾选的影像")
+        },
+    )
+
     fun dateParameters(upload: Boolean = byUpload): List<Pair<String, String>> = buildList {
         fun boundary(value: String, following: Boolean): String {
             val day = LocalDate.parse(value).plusDays(if (following) 1 else 0)

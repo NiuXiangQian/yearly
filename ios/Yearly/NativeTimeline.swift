@@ -40,6 +40,7 @@ struct NativeMediaImage: View {
     var showsStatus = true
     var preloadsThumbnail = false
     var showsLoadingPlaceholder = true
+    var onDisplayed: (() -> Void)? = nil
     @State private var loaded: LoadedImage?
     @State private var failure: (request: String, message: String)?
     @State private var attempt = 0
@@ -57,6 +58,13 @@ struct NativeMediaImage: View {
             if let image {
                 Image(uiImage: image).resizable().aspectRatio(contentMode: contentMode)
                     .accessibilityLabel("影像预览")
+                    .overlay {
+                        if let onDisplayed, !preloadsThumbnail {
+                            Color.clear.allowsHitTesting(false).task(id: source) {
+                                if !Task.isCancelled { onDisplayed() }
+                            }
+                        }
+                    }
                     .overlay(alignment: .bottom) {
                         if showsStatus, let failureMessage {
                             retryPreview(failureMessage).padding(.horizontal, 12)
@@ -707,7 +715,7 @@ struct NativeTimelineView: View {
                 } else if !store.usesUploadOrder && store.session.canEdit {
                     Menu {
                         if NativeDay.date(day) != nil {
-                            Button("分享当天", systemImage: "square.and.arrow.up") { shareRequest = NativeShareRequest(day: day) }
+                            Button("分享当天", systemImage: "square.and.arrow.up") { shareRequest = NativeShareRequest(day: day, scope: store.shareScope()) }
                             if atRoot { Button("上传到当天", systemImage: "plus") { appendToDay(day) } }
                             Button("给当天写日记", systemImage: "book") { diaryRequest = NativeDiaryRequest(day: day) }
                         }
@@ -1162,7 +1170,7 @@ struct NativeTimelineView: View {
                 .disabled(refreshing)
             Button("批次查询", systemImage: "square.stack") { showingBatches = true }
             if store.session.canEdit {
-                Button("创建分享", systemImage: "square.and.arrow.up") { shareRequest = NativeShareRequest() }
+                Button("创建分享", systemImage: "square.and.arrow.up") { shareRequest = NativeShareRequest(scope: store.shareScope(hasSelection: !chosen.isEmpty)) }
                 Button("回收站", systemImage: "trash") { showingTrash = true }
             }
             if !store.showingUploads {
@@ -1386,7 +1394,7 @@ struct NativeTimelineView: View {
             }
             .alert("一次最多选择 \(NativeTimelineSwipeRange.limit) 项", isPresented: $selectionLimit) { Button("知道了", role: .cancel) { } }
             .sheet(item: $shareRequest) { request in
-                NativeSharingView(session: store.session, day: request.day, selectedItems: request.items)
+                NativeSharingView(session: store.session, day: request.day, selectedItems: request.items, input: request.scope)
             }
             .sheet(isPresented: $showingMemories) { NativeFamilyMemories(store: store) }
             .sheet(isPresented: $showingAge) { NativeFamilyAge(store: store) }
@@ -1448,7 +1456,7 @@ struct NativeTimelineView: View {
             }) { item in
                 if item.kind == "event" {
                     NativeDiaryPreview(session: store.session, initial: item, profiles: store.profiles,
-                                       onChanged: { Task { await store.reloadLoadedPages() } })
+                                       shareScope: store.shareScope(), onChanged: { Task { await store.reloadLoadedPages() } })
                 } else {
                     NativeTimelineMediaPager(store: store, initial: item) { pendingArchiveLocation = $0 }
                 }
@@ -1767,11 +1775,15 @@ struct NativeMediaDetail: View {
     var restoreFromTrash: (() async throws -> Void)? = nil
     var previousItem: NativeTimelineItem? = nil
     var nextItem: NativeTimelineItem? = nil
+    var onViewed: ((NativeTimelineItem) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var detail: NativeTimelineItem?
-    @State private var lastVisitedMediaID: Int?
+    @State private var activeMediaID: Int?
+    @State private var displayedMediaID: Int?
+    @State private var reportedMediaID: Int?
+    @State private var draggingPage = false
     @State private var savingFavorite = false
     @State private var favoriteOverride: (id: Int, value: Bool)?
     @State private var favoriteError = ""
@@ -1891,11 +1903,12 @@ struct NativeMediaDetail: View {
             .interactiveDismissDisabled(restoring || viewingDetails || zoom > 1)
             .task(id: initial.id) {
                 if initial.media_type != "photo" { controlsHidden = false }
-                if lastVisitedMediaID != initial.id {
+                if activeMediaID != initial.id {
                     favoriteOverride = nil
                     favoriteError = ""
-                    lastVisitedMediaID = initial.id
-                    Task { try? await session.recordMediaVisit(initial.id) }
+                    activeMediaID = initial.id
+                    displayedMediaID = nil
+                    reportedMediaID = nil
                 }
                 stop()
                 message = ""
@@ -1955,7 +1968,20 @@ struct NativeMediaDetail: View {
             }
             .onDisappear { stop(); previewSaveTask?.cancel() }
             .onChange(of: scenePhase) { if $0 != .active { stop() } }
+            .task(id: viewableID) {
+                guard let id = viewableID, reportedMediaID != id, !Task.isCancelled else { return }
+                reportedMediaID = id
+                onViewed?(initial)
+                Task { try? await session.recordMediaVisit(id) }
+            }
         }
+    }
+
+    private var viewableID: Int? {
+        guard !inTrash, scenePhase == .active, !draggingPage, activeMediaID == initial.id,
+              displayedMediaID == initial.id || (playback?.mediaID == initial.id && playback?.phase == .visible)
+        else { return nil }
+        return initial.id
     }
 
     private var inspectablePreview: some View {
@@ -1969,7 +1995,8 @@ struct NativeMediaDetail: View {
                         let displacement = min(travel, max(0, -top))
                         NativePreviewPager(item: item, previousItem: previousItem, nextItem: nextItem,
                                            previous: previous, next: next,
-                                           swipeEnabled: pagePosition != nil && zoom == 1 && !savingToPhotos && !deleting && !restoring) { page, active in
+                                           swipeEnabled: pagePosition != nil && zoom == 1 && !savingToPhotos && !deleting && !restoring,
+                                           onDragChanged: { draggingPage = $0 }) { page, active in
                             mediaSurface(page, active: active, stillHeight: height)
                         }
                         .frame(height: height - displacement)
@@ -2068,9 +2095,9 @@ struct NativeMediaDetail: View {
             defer { savingFavorite = false }
             do {
                 try await session.setFavorite(id, to: value)
-                if lastVisitedMediaID == id { favoriteOverride = (id, value) }
+                if activeMediaID == id { favoriteOverride = (id, value) }
             } catch {
-                if lastVisitedMediaID == id { favoriteError = friendly(error) }
+                if activeMediaID == id { favoriteError = friendly(error) }
             }
         }
     }
@@ -2137,7 +2164,8 @@ struct NativeMediaDetail: View {
                     NativeMediaImage(session: session, mediaID: page.id, fileID: file.id,
                                      purpose: video ? "thumbnail" : "preview",
                                      inTrash: inTrash, background: .black, showsStatus: active, preloadsThumbnail: !active,
-                                     showsLoadingPlaceholder: showsPoster && !ended)
+                                     showsLoadingPlaceholder: showsPoster && !ended,
+                                     onDisplayed: active && showsPoster && activeMediaID == page.id ? { displayedMediaID = page.id } : nil)
                         .frame(height: video ? nil : stillHeight)
                         .foregroundStyle(.white).tint(.white)
                         .opacity(showsPoster ? 1 : 0)
@@ -2165,7 +2193,7 @@ struct NativeMediaDetail: View {
                         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) { controlsHidden.toggle() }
                     }
                 }),
-                including: active && !video && !inTrash ? .all : .subviews)
+                including: active && !video && !inTrash && (live || displayedMediaID == page.id) ? .all : .subviews)
             .gesture(TapGesture().onEnded { play() }, including: active && live && inTrash ? .all : .subviews)
             .clipped()
             .overlay {

@@ -19,8 +19,8 @@ Changes apply to **all existing and new share links**. Blocking link sharing for
 
 Click **Share timeline**:
 
-1. Choose **Earliest, One year ago, Six months ago, or Custom date** for the start. Earliest uses the first archive date among currently shareable content. Relative dates use the local calendar and clamp to valid month-end dates (February 29 becomes February 28 one year earlier). The end date is inclusive, with a Today shortcut. Main-page child, search, and media-type filters do not scope the share.
-2. **People to share** preselects child profiles. You can add other people or pets. Media and diaries linked to any selected profile appear once. Choose **All content** to include untagged items in the range. Selected-media shares on mobile can also be filtered by profile.
+1. Choose **Earliest, One year ago, Six months ago, or Custom date** for the start. Earliest uses the first archive date among currently shareable content. Relative dates use the local calendar and clamp to valid month-end dates (February 29 becomes February 28 one year earlier). The end date is inclusive, with a Today shortcut. Date links start with the timeline’s selected archive dates. Review and confirm any omitted filters, such as a search term, media type or a requirement that all selected people appear together.
+2. **People to share** keeps the selected people and pets from the timeline. With no selection, child profiles are preselected. Check any unavailable profiles. If all are unavailable, choose people or explicitly select all content. Media and diaries linked to any selected profile appear once. Choose **All content** to include untagged items in the range. Selected-media shares on mobile can also be filtered by profile.
 3. Choose **1–168 hours (up to 7 days)** from successful creation.
 4. Review the guest preview, counts, photos and journal entries before creating and copying the link. Refresh the preview if content changes.
 5. Revoke links under **Manage recent shares**. Members manage their own links and can share their own content. Administrators manage all links and may share all authorized content. Day-wide sharing settings require an administrator. The list shows the latest 100. Viewers cannot create or modify sharing settings.
@@ -35,7 +35,7 @@ Recipients need no account. The shared timeline follows the iOS archive layout. 
 
 Public lists return `duration_ms` when a video has a recorded duration. The card and player show that duration before the video loads on play.
 
-The app timeline shows each file’s cumulative views from the app, the signed-in website, and public share links. The viewer records one view each time you open a file or swipe to another file. App timeline cards update when the server confirms the view. Refresh the timeline to see views from another device or a share page.
+The app timeline shows each file’s cumulative views from the app, the signed-in website, and public share links. Opening or swiping to a file records one view when the photo, video poster or first frame appears. Failed previews do not count. Retrying or switching quality does not add extra views. App timeline cards update when the server confirms the view. Refresh the timeline to see views from another device or a share page.
 
 Signed-in previews record a view with `POST /api/media/{id}/visits`, which returns `visit_count`. The public share page records a view with `POST /api/public/shares/{token}/media/{id}/visits`. The app reads each file's `visit_count` with `GET /api/timeline?include_media_visits=true`. The total includes share views recorded since migration `0035_media_share_visits`.
 

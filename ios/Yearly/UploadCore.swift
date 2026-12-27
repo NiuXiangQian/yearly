@@ -136,6 +136,48 @@ struct UploadNotificationBatch: Codable, Hashable {
     let size: Int
 }
 
+/// Stored independently of the server notification, which is removed on acknowledgement.
+struct UploadConfirmation: Codable {
+    let id: UUID
+    let order: Int
+}
+
+struct UploadResult: Identifiable {
+    let id: UUID
+    let number: Int?
+    let ids: [Int]
+    let failedIDs: Set<UUID>
+    let completed: Int
+    let administratorsOnly: Int
+    let skipped: Int
+    let cancelled: Int
+
+    static func settled(in items: [UploadItem], admin: Bool) -> [UploadResult] {
+        // Resuming a failed file can reactivate a previous confirmation after a newer one ended.
+        // Include its earlier successes in the receipt without restarting their transfers.
+        let active = Set(items.lazy.filter { $0.confirmed && $0.inUploadBatch == true }.map(\.resultID))
+        let current = items.filter { $0.confirmed && active.contains($0.resultID) }
+        let groups = Dictionary(grouping: current, by: \.resultID)
+        var used = Set<UUID>()
+        let ordered = current.filter { used.insert($0.resultID).inserted }
+            .sorted { ($0.confirmation?.order ?? 0) < ($1.confirmation?.order ?? 0) }
+        return ordered.enumerated().reversed().compactMap { index, item in
+            guard let group = groups[item.resultID] else { return nil }
+            guard group.allSatisfy({ $0.isTerminal || $0.phase == .failed }) else { return nil }
+            let completed = group.filter { $0.phase == .complete }
+            var seen = Set<Int>()
+            let ids = completed.filter { admin || $0.permissions?.adminsOnly != true }
+                .compactMap(\.mediaID).filter { seen.insert($0).inserted }
+            return UploadResult(
+                id: item.resultID, number: groups.count > 1 ? index + 1 : nil,
+                ids: ids, failedIDs: Set(group.filter { $0.phase == .failed }.map(\.id)),
+                completed: completed.count, administratorsOnly: completed.filter { $0.permissions?.adminsOnly == true }.count,
+                skipped: group.filter { $0.phase == .skipped }.count, cancelled: group.filter { $0.phase == .cancelled }.count
+            )
+        }
+    }
+}
+
 struct UploadItem: Codable, Identifiable {
     var id = UUID()
     let assetIdentifier: String
@@ -156,6 +198,8 @@ struct UploadItem: Codable, Identifiable {
     var childIDs: [Int] = []
     var batchName = ""
     var notificationBatch: UploadNotificationBatch?
+    var confirmation: UploadConfirmation?
+    fileprivate var resultID: UUID { confirmation?.id ?? id }
     var archiveDate: String?
     var permissions: UploadPermissions?
     var confirmed = false

@@ -6,7 +6,7 @@ import CompatibleImage from "./CompatibleImage.vue";
 const props = withDefaults(defineProps<{
   src: string; originalFile?: any; alt?: string; minZoom?: number; maxZoom?: number;
 }>(), { minZoom: 0.5, maxZoom: 6 });
-const emit = defineEmits(["error"]);
+const emit = defineEmits(["load", "error"]);
 const scale = ref(1),
   x = ref(0),
   y = ref(0);
@@ -66,6 +66,7 @@ function move(e: PointerEvent) {
         :alt="alt || t('影像预览')"
         draggable="false"
         :style="{ transform: `translate(${x}px, ${y}px) scale(${scale})` }"
+        @load="emit('load')"
         @error="emit('error')"
       />
     </div>

@@ -150,6 +150,7 @@ data class Destination(
     val collection: List<Memory> = emptyList(),
     val mapPreview: MapPreview? = null,
     val albumSource: Destination? = null,
+    internal val shareInput: TimelineShareInput = TimelineShareInput(),
 ) {
     // Only keep the visible account's in-memory pages while this route is on the stack.
     internal val album by lazy { AlbumFeed() }
@@ -397,6 +398,7 @@ fun YearlyApp(model: AppModel) {
                                                     close,
                                                     startCreating = destination.day.isNotEmpty(),
                                                     batchName = destination.resource,
+                                                    input = destination.shareInput,
                                                 )
                                             "accounts" -> AccountsScreen(model, close, navigate)
                                             "account" ->

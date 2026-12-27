@@ -17,6 +17,8 @@ const props = defineProps<{
   initialSeconds?: number;
   durationMs?: number;
 }>();
+const emit = defineEmits(["displayed"]);
+const hasFrame = ref(false);
 const root = ref<HTMLElement>(),
   video = ref<HTMLVideoElement>();
 const source = ref(""),
@@ -112,7 +114,7 @@ function keydown(e: KeyboardEvent) {
     <video
       ref="video"
       :src="source || undefined"
-      :poster="poster"
+      @loadeddata="hasFrame = true; emit('displayed')"
       preload="none"
       playsinline
       :muted="muted"
@@ -134,6 +136,8 @@ function keydown(e: KeyboardEvent) {
         playing = false;
       "
     />
+    <img v-if="poster && !hasFrame && !error" class="player-poster" :src="poster"
+      :alt="t('视频封面')" @load="emit('displayed')" />
     <button
       v-if="!playing && !error"
       class="player-big-play"
@@ -233,7 +237,12 @@ function keydown(e: KeyboardEvent) {
   color: #fff;
   outline-offset: -3px;
 }
-.yearly-player video {
+.player-poster {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.yearly-player video, .player-poster {
   width: 100%;
   height: 100%;
   object-fit: contain;

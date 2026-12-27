@@ -54,6 +54,9 @@ def test_one_delivery_per_confirmation_even_with_same_name_and_multiple_polls(co
     assert page["batch"] == second["batch"] == groups[0]
     items = page["items"] + second["items"]
     assert len(items) == 3
+    assert {item["upload_batch_total"] for item in items} == {3}
+    mixed = c.get("/api/family/updates").json()["items"]
+    assert [item["upload_batch_total"] for item in mixed] == [1, 3, 3, 3]
     assert {item["id"] for item in items} == {item["media_id"] for item in [a, b, last]}
     assert all(item["upload_batch_id"] == group["id"] for item in items)
     assert c.post("/api/family/updates/read", json={"ids": [items[0]["notice_id"]]}).is_success
@@ -75,6 +78,7 @@ def test_skipped_or_cancelled_items_close_once_and_visibility_is_rechecked(conte
     assert finish(c, group, 2).is_success
     switch(c, "viewer")
     assert summary(c)["batches"][0]["photos"] == 1
+    assert c.get("/api/family/updates").json()["items"][0]["upload_batch_total"] == 1
     with context.db() as db:
         db.get(Media, first["media_id"]).share_allowed = False
         db.commit()
@@ -154,6 +158,10 @@ def test_large_batch_total_survives_pagination_and_marking_everything_read(conte
     rest = c.get("/api/family/updates", params=dict(target, before=page["next_cursor"])).json()
     assert len(rest["items"]) == 2 and rest["batch"]["photos"] == 42
     ids = [row["notice_id"] for row in page["items"] + rest["items"]]
+    assert c.post("/api/family/updates/read", json={"ids": ids[:40]}).is_success
+    remaining = c.get("/api/family/updates?unread_only=true").json()
+    assert len(remaining["items"]) == 2
+    assert all(row["upload_batch_total"] == 42 for row in remaining["items"])
     assert c.post("/api/family/updates/read", json={"ids": ids}).is_success
     assert summary(c)["batches"] == []
     assert c.get("/api/family/updates", params=target).json()["batch"]["photos"] == 42

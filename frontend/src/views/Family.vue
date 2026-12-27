@@ -3,7 +3,7 @@ import { computed, onMounted, onBeforeUnmount, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { validBatchId } from "../lib/upload-batches";
 import { ArrowLeft, Printer, RefreshCw } from "lucide-vue-next";
-import { api, post, put, notify } from "../lib/api";
+import { api, post, notify } from "../lib/api";
 import { t } from "../lib/i18n";
 import { useFamily } from "../stores/family";
 import { useYearly } from "../stores/yearly";
@@ -100,38 +100,48 @@ async function commitRead(items: any[]) {
 }
 function open(row: any) {
   detail.value = row.id;
-  if (row.unread) void read([row]);
 }
-async function change(update: (p: any) => void) {
-  if (busy.value || saving.value) return;
+function viewed(id: number) {
+  if (tab.value !== "inbox" || detail.value !== id) return;
+  const row = rows.value.find(item => item.id === id);
+  if (row?.unread) read([row]);
+}
+async function change(patch: Record<string, unknown>) {
+  if (!settings.value || busy.value || saving.value) return;
   saving.value = true;
-  const account = family.scope;
+  const account = family.scope, ticket = generation;
   try {
-    const prefs = await api("/family/preferences");
-    if (account !== family.scope) return;
-    update(prefs);
-    await put("/family/preferences", prefs);
+    await api("/family/preferences", { method: "PATCH", body: JSON.stringify(patch), invalidateLists: false });
+    if (account !== family.scope || ticket !== generation) return;
     if (month.value) month.value = "";
     else await load();
-  } catch (e) { notify(e); } finally { saving.value = false; }
+  } catch (e) {
+    if (account !== family.scope || ticket !== generation) return;
+    notify(e);
+    if ((e as { status?: number }).status === 409) await load();
+  } finally { saving.value = false; }
 }
-function hide(key: string, value: number | string) {
-  void change(p => { if (!p[key].includes(value)) p[key].push(value); });
+function hide(kind: string, value: number | string) {
+  void change({ kind, hidden: true, values: [value] });
 }
-function restore(key: string) { void change(p => { p[key] = []; }); }
+function restore(kind: string) {
+  void change({ kind, hidden: false, values: settings.value[kind] });
+}
 function cover(id: number) {
   const key = month.value;
-  void change(p => { p.covers[key] = id; });
+  void change({ kind: "cover", month: key, media_id: id, previous_id: settings.value.covers[key] ?? null });
 }
 function pushMessage(event: MessageEvent) {
   if (event.data?.kind === "refresh-family" && tab.value === "inbox") void load();
 }
 onBeforeUnmount(() => navigator.serviceWorker?.removeEventListener("message", pushMessage));
 function toggleRecall(event: Event) {
-  const enabled = (event.target as HTMLInputElement).checked;
-  void change(p => { p.enabled = enabled; });
+  const input = event.target as HTMLInputElement;
+  const value = input.checked;
+  input.checked = settings.value.enabled;
+  void change({ kind: "enabled", value });
 }
-watch([tab, batchId], () => { month.value = ""; unreadOnly.value = false; detail.value = null; journal.value = undefined; });
+watch([tab, batchId, () => family.scope], () => { month.value = ""; unreadOnly.value = false; detail.value = null; journal.value = undefined; });
 watch([tab, batchId, unreadOnly, year, month, () => family.scope], () => void load(), { immediate: true });
 onMounted(async () => {
   navigator.serviceWorker?.addEventListener("message", pushMessage);
@@ -212,7 +222,7 @@ onMounted(async () => {
       <p v-if="busy" role="status">{{ t("正在加载…") }}</p>
       <button v-else-if="cursor !== null" class="button" @click="load(true)">{{ t("加载更多") }}</button>
     </template>
-    <MediaDetail :id="detail" :collection="rows" @move="open" @saved="detail = null; load()"
+    <MediaDetail :id="detail" :collection="rows" @move="open" @viewed="viewed" @saved="detail = null; load()"
       @close="detail = null; if (unreadOnly) rows = rows.filter(row => row.unread); if (tab === 'favorites') load()" />
     <EventEditor v-if="journal" :open="true" :event-id="journal.diary_id" :media-ids="[journal.id]" :initial-date="journal.timeline_day"
       @close="journal = undefined" @saved="journal = undefined; load()" />

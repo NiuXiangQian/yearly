@@ -5,6 +5,7 @@ struct NativeShareRequest: Identifiable {
     let id = UUID()
     var day: String? = nil
     var items: [NativeTimelineItem]? = nil
+    var scope = NativeTimelineShareScope()
 }
 
 struct NativeMediaPrivacyBadge: View {
@@ -45,6 +46,10 @@ struct NativeSharingView: View {
 
     let selectedItems: [NativeTimelineItem]?
     let batch: BatchScope?
+    let input: NativeTimelineShareScope
+    @State private var missingProfiles = false
+    @State private var confirmedScope = false
+    private var needsConfirmation: Bool { missingProfiles || !input.omitted.isEmpty }
     @StateObject private var store: NativeSharingStore
     @Environment(\.dismiss) private var dismiss
     @State private var path: [Route] = []
@@ -66,16 +71,18 @@ struct NativeSharingView: View {
     @State private var creating = false
     @State private var creationError = ""
 
-    init(session: NativeSession, day: String? = nil, selectedItems: [NativeTimelineItem]? = nil, batch: BatchScope? = nil) {
+    init(session: NativeSession, day: String? = nil, selectedItems: [NativeTimelineItem]? = nil,
+         batch: BatchScope? = nil, input: NativeTimelineShareScope = .init()) {
+        self.input = input
         self.selectedItems = selectedItems
         self.batch = batch
         _store = StateObject(wrappedValue: NativeSharingStore(session: session))
         if let batch, batch.name.unicodeScalars.count <= 120 { _title = State(initialValue: batch.name) }
         let day = day.flatMap(NativeDay.date)
-        let date = day ?? Date()
-        _start = State(initialValue: date)
-        _end = State(initialValue: date)
-        _startMode = State(initialValue: day == nil ? .earliest : .custom)
+        let start = day ?? input.start
+        _start = State(initialValue: start ?? Date())
+        _end = State(initialValue: day ?? input.end ?? Date())
+        _startMode = State(initialValue: start == nil ? .earliest : .custom)
     }
 
     private var resolvedStart: Date? {
@@ -105,7 +112,7 @@ struct NativeSharingView: View {
 
     private var valid: Bool {
         guard duration.valid, titleError == nil, !store.busy, store.session.canEdit,
-              profilesLoaded, allProfiles || !profileIDs.isEmpty else { return false }
+              profilesLoaded, !needsConfirmation || confirmedScope, allProfiles || !profileIDs.isEmpty else { return false }
         if let batch { return batch.shareableCount > 0 }
         if selectedItems != nil { return selectionError == nil }
         return resolvedStart.map { NativeDay.string($0) <= NativeDay.string(end) } == true
@@ -260,9 +267,21 @@ struct NativeSharingView: View {
                     }
                 } else {
                     dateRange
+                    Text("链接有效期内，新加入且符合范围的内容也会显示。")
+                        .font(.footnote).foregroundStyle(NativeTheme.secondaryText)
                 }
                 Divider()
                 if profilesLoaded {
+                    if needsConfirmation {
+                        VStack(alignment: .leading, spacing: 8) {
+                            if !input.omitted.isEmpty {
+                                Text("日期链接不会沿用这些筛选条件 · " + input.omitted.joined(separator: "、"))
+                            }
+                            if missingProfiles { Text("部分已选档案不可用，请重新核对分享人物。") }
+                            Toggle("我确认按所选日期和人物范围预览", isOn: $confirmedScope)
+                                .accessibilityIdentifier("share-confirm-scope")
+                        }.font(.subheadline)
+                    }
                     NativeInlineProfilePicker(title: "分享人物", session: store.session, profiles: profiles,
                         selection: Binding(get: { profileIDs }, set: { profileIDs = $0; allProfiles = false }),
                         quickLimit: 8, shortcuts: [.init(title: "全部内容", selected: allProfiles, action: {
@@ -271,6 +290,8 @@ struct NativeSharingView: View {
                         })])
                     if !allProfiles && profileIDs.isEmpty {
                         Text("请选择人物或全部内容").font(.footnote).foregroundStyle(NativeTheme.inputError)
+                    } else if profileIDs.count > 1 {
+                        Text("包含关联任一所选人物的内容。").font(.footnote).foregroundStyle(NativeTheme.secondaryText)
                     }
                 } else if !profilesError.isEmpty {
                     Text(profilesError).font(.footnote).foregroundStyle(NativeTheme.inputError)
@@ -449,9 +470,12 @@ struct NativeSharingView: View {
     private func loadProfiles() async {
         profilesError = ""
         do {
-            profiles = try await store.session.get("/children")
-            profileIDs = batch == nil ? Set(profiles.filter(\.isChild).map(\.id)) : []
-            allProfiles = profileIDs.isEmpty
+            profiles = try await store.session.get("/children", refresh: true)
+            let scope = input.selection(from: profiles, batch: batch != nil)
+            profileIDs = scope.ids
+            allProfiles = scope.all
+            missingProfiles = scope.missing
+            confirmedScope = false
             profilesLoaded = true
         } catch {
             profilesError = friendly(error)

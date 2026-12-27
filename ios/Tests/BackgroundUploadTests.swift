@@ -15,6 +15,7 @@ private final class BackgroundHTTP: URLProtocol {
     static var putError: URLError.Code?
     static var putErrorPath: String?
     static var duplicateMediaID: Int?
+    static var receiptIDs: [String: Int] = [:]
     private let state = NSLock()
     private var stopped = false
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -73,15 +74,16 @@ private final class BackgroundHTTP: URLProtocol {
                 precondition(input["link_share_allowed"] as? Bool == false && input["share_allowed"] as? Bool == false)
             }
             let key = request.value(forHTTPHeaderField: "Idempotency-Key")!
+            let mediaID = Self.receiptIDs[key] ?? 42
             let files = input["files"] as! [[String: Any]]
             let tasks = files.map { file -> [String: Any] in
                 let id = key + "-" + (file["file_role"] as! String)
-                let task: [String: Any] = ["id": id, "media_id": 42, "sha256": file["sha256"]!,
+                let task: [String: Any] = ["id": id, "media_id": mediaID, "sha256": file["sha256"]!,
                     "file_size": file["file_size"]!, "file_role": file["file_role"]!, "part_size": 4, "status": "pending"]
                 Self.tasks[id] = task
                 return task
             }
-            body = ["media_id": 42, "duplicate": false, "tasks": tasks]
+            body = ["media_id": mediaID, "duplicate": false, "tasks": tasks]
         } else if request.httpMethod == "PUT" {
             let id = request.url!.deletingLastPathComponent().lastPathComponent, number = Int(request.url!.lastPathComponent)!
             if Self.rejectPUT { status = 400 }
@@ -119,7 +121,7 @@ private final class BackgroundHTTP: URLProtocol {
     static func reset(hold: String? = nil) {
         lock.lock(); defer { lock.unlock() }
         self.hold = hold; held = []; requests = []; tasks = [:]; parts = [:]; completed = []; rejectPUT = false; putError = nil
-        duplicateMediaID = nil; putErrorPath = nil
+        duplicateMediaID = nil; receiptIDs = [:]; putErrorPath = nil
     }
     static func waiting() -> Bool { lock.lock(); defer { lock.unlock() }; return !held.isEmpty }
     static func captured() -> [URLRequest] { lock.lock(); defer { lock.unlock() }; return requests }
@@ -598,11 +600,15 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         BackgroundHTTP.reset(hold: "-original/1")
         let progressStore = try UploadStore(directory: root.appendingPathComponent("persisted-batch"))
         let phases: [UploadPhase] = [.complete, .complete, .paused]
+        let earlierConfirmation = UploadConfirmation(id: UUID(), order: 1)
+        let currentConfirmation = UploadConfirmation(id: UUID(), order: 2)
         let progressItems = try phases.enumerated().map { index, phase in
             var item = UploadItem(assetIdentifier: "batch-\(index)", site: site.url.absoluteString, ownerID: 1,
                                   name: "item-\(index)", mediaType: "photo", phase: phase)
             item.confirmed = true
-            item.batchName = index == 0 ? "Earlier batch" : "Current batch"
+            // Even a repeated name must not pull another confirmation into the progress bar.
+            item.batchName = "Same name"
+            item.confirmation = index == 0 ? earlierConfirmation : currentConfirmation
             item.resources = [try original("original", data: Data("synthetic-original-\(index)".utf8), item: item, store: progressStore)]
             return item
         }
@@ -1023,6 +1029,42 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         precondition(firstPartPuts.count == 1, "Pausing must preserve server-confirmed parts")
 
         BackgroundHTTP.reset(hold: "/complete")
+        let overlaps = try UploadStore(directory: root.appendingPathComponent("overlapping"))
+        let entries = try (101...104).map { number in
+            var item = UploadItem(assetIdentifier: "\(number)", site: site.url.absoluteString, ownerID: 1,
+                                  name: "photo-\(number)", mediaType: "photo", phase: .ready)
+            item.resources = [try original("original", data: Data("photo-\(number)".utf8), item: item, store: overlaps)]
+            BackgroundHTTP.lock.withLock { BackgroundHTTP.receiptIDs[item.id.uuidString.lowercased()] = number }
+            return item
+        }
+        try overlaps.save(entries)
+        let overlapping = UploadQueue(store: overlaps, serviceFactory: service)
+        overlapping.configure(session: session)
+        overlapping.confirm(ids: Set(entries.prefix(2).map(\.id)), childIDs: [], batchName: "海边", archiveDate: nil)
+        try await wait("first confirmation still in flight") { BackgroundHTTP.waiting() }
+        overlapping.confirm(ids: [entries[2].id], childIDs: [], batchName: "海边", archiveDate: nil)
+        precondition(overlapping.uploadGroup.count == 3)
+        BackgroundHTTP.release()
+        try await wait("both confirmations complete") { !overlapping.running && overlapping.items[2].isTerminal }
+        let finished = try overlaps.load()
+        precondition(finished.allSatisfy { $0.notificationBatch == nil })
+        let results = UploadResult.settled(in: finished, admin: false)
+        precondition(results.map(\.ids) == [[103], [101, 102]] && results.map(\.number) == [2, 1])
+        var resumed = finished
+        resumed[0].inUploadBatch = nil
+        resumed[2].inUploadBatch = nil
+        precondition(UploadResult.settled(in: resumed, admin: true).map(\.ids) == [[101, 102]])
+        var mixedResults = finished
+        mixedResults[0].phase = .failed
+        mixedResults[1].permissions = UploadPermissions(linkSharingAllowed: false, adminsOnly: true)
+        let restrictedResults = UploadResult.settled(in: mixedResults, admin: false)
+        precondition(restrictedResults[0].failedIDs.isEmpty && restrictedResults[1].failedIDs == [entries[0].id])
+        precondition(restrictedResults[1].ids.isEmpty && UploadResult.settled(in: mixedResults, admin: true)[1].ids == [102])
+        overlapping.confirm(ids: [entries[3].id], childIDs: [], batchName: "", archiveDate: nil)
+        try await wait("non-overlapping confirmation") { !overlapping.running && overlapping.items[3].isTerminal }
+        precondition(UploadResult.settled(in: overlapping.items, admin: false).map(\.ids) == [[104]])
+
+        BackgroundHTTP.reset(hold: "/complete")
         let batchStore = try UploadStore(directory: root.appendingPathComponent("partial-batch"))
         let pair = try ["first-item.heic", "duplicate-item.heic"].map { name in
             var item = UploadItem(assetIdentifier: name, site: site.url.absoluteString, ownerID: 1,
@@ -1047,6 +1089,8 @@ private func original(_ role: String, data: Data, item: UploadItem, store: Uploa
         precondition(BackgroundHTTP.captured().filter { $0.url!.path == finishPath }.count == 1)
         let acknowledged = try batchStore.load()
         precondition(acknowledged.allSatisfy { $0.notificationBatch == nil })
+        let partialResults = UploadResult.settled(in: acknowledged, admin: false)
+        precondition(partialResults.count == 1 && partialResults[0].skipped == 1 && partialResults[0].ids == [42])
 
         BackgroundHTTP.reset(hold: "/api/uploads")
         BackgroundHTTP.duplicateMediaID = 901

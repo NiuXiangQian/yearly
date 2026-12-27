@@ -119,6 +119,7 @@ struct NativeTimelineItem: Decodable, Identifiable {
     var uploaded_at: String?
     var notice_id: Int?
     var upload_batch_id: UUID?
+    var upload_batch_total: Int?
     var unread: Bool?
     var diary_id: Int?
     var diary_title: String?
@@ -401,6 +402,22 @@ enum NativeMediaRestriction: String, CaseIterable {
         case .sharingBlocked: "lock"
         case .adminOnly: "eye.slash"
         }
+    }
+}
+
+struct NativeTimelineShareScope {
+    var profiles: Set<Int> = []
+    var start: Date?
+    var end: Date?
+    var omitted: [String] = []
+
+    func selection(from available: [UploadProfile], batch: Bool) -> (ids: Set<Int>, all: Bool, missing: Bool) {
+        if !profiles.isEmpty {
+            let ids = profiles.intersection(available.map(\.id))
+            return (ids, false, ids != profiles)
+        }
+        let children = batch ? [] : Set(available.filter(\.isChild).map(\.id))
+        return (children, children.isEmpty, false)
     }
 }
 
@@ -731,6 +748,24 @@ enum NativeMediaRestriction: String, CaseIterable {
               let end = calendar.date(byAdding: .year, value: 1, to: start) else { return days }
         let annual = DateWindow(start: start, end: end)
         return days?.intersect(annual) ?? annual
+    }
+
+    func shareScope(hasSelection: Bool = false) -> NativeTimelineShareScope {
+        var input = NativeTimelineShareScope(profiles: selected)
+        if matchAll && selected.count > 1 { input.omitted.append("人物需同时出现") }
+        if !mediaType.isEmpty { input.omitted.append("媒体类型") }
+        if restriction != nil { input.omitted.append("权限范围") }
+        if uploaderID != nil { input.omitted.append("上传人") }
+        if !batchName.isEmpty { input.omitted.append("上传批次") }
+        if favoritesOnly { input.omitted.append("仅收藏") }
+        if showingUploads || hasSelection { input.omitted.append("仅限已勾选的影像") }
+        if usesUploadOrder {
+            input.omitted.append("上传日期")
+        } else if let window = dateWindow {
+            input.start = window.start
+            input.end = Calendar(identifier: .gregorian).date(byAdding: .day, value: -1, to: window.end)
+        }
+        return input
     }
 
     private func dateParameters(_ window: DateWindow) -> [URLQueryItem] {
@@ -1108,6 +1143,7 @@ struct NativeUploadAlert: Decodable {
 struct NativeUploadGroup: Identifiable {
     let id: Int
     var items: [NativeTimelineItem]
+    var total: Int { items.last?.upload_batch_total ?? items.count }
     var unread: Int { items.lazy.filter { $0.unread == true }.count }
 
     static func grouped(_ rows: [NativeTimelineItem], calendar: Calendar = .current) -> [Self] {

@@ -42,13 +42,33 @@ const yearly = useYearly(),
   loading = ref(false),
   loadError = ref(""),
   saveError = ref(""),
+  draftWarning = ref(""),
   previewId = ref<number | null>(null);
 const editable = computed(() => yearly.canEdit && (!props.eventId || form.value.can_edit !== false));
 const draftKey = computed(() => ["diary", import.meta.env.BASE_URL, yearly.user?.id, props.initialDate,
   [...(props.mediaIds || [])].sort().join(",")].join("|"));
+// Persist only editable fields. Never store file URLs or an entire API response.
+function entry() {
+  const { title, content, share_allowed, start_at, end_at, child_ids, media_ids, cover_media_id } = form.value;
+  return { title, content, share_allowed, start_at: start_at || null, end_at: end_at || null,
+    child_ids, media_ids, cover_media_id };
+}
 function saveDraft() {
-  localStorage.setItem(draftKey.value, JSON.stringify({ title: form.value.title, content: form.value.content }));
-  emit("close");
+  if (busy.value || !editable.value || props.eventId) return;
+  try {
+    localStorage.setItem(draftKey.value, JSON.stringify(entry()));
+    emit("close");
+  } catch {
+    saveError.value = t("草稿保存失败，请检查本机存储空间后重试。");
+  }
+}
+async function selectedMedia(ids: number[], ticket: number) {
+  const items: any[] = [];
+  for (let index = 0; index < ids.length && generation === ticket; index += 200) {
+    const page = await post("/family/selection", { ids: ids.slice(index, index + 200) }, { invalidateLists: false });
+    items.push(...page.items);
+  }
+  return items;
 }
 let generation = 0;
 async function load() {
@@ -56,6 +76,11 @@ async function load() {
   loading.value = true;
   loadError.value = "";
   saveError.value = "";
+  draftWarning.value = "";
+  mediaOptions.value = [];
+  candidate.value = previewId.value = null;
+  form.value = {};
+  media.value = [];
   try {
     let draft;
     let attachments: any[];
@@ -63,25 +88,31 @@ async function load() {
       draft = await api(`/events/${props.eventId}`);
       attachments = draft.media;
     } else {
-      attachments = await Promise.all((props.mediaIds || []).map((id) => api(`/media/${id}`)));
+      const raw = yearly.canEdit && localStorage.getItem(draftKey.value);
+      const saved = raw ? JSON.parse(raw) : null;
+      const ids: number[] = Array.isArray(saved?.media_ids) ? saved.media_ids : (props.mediaIds || []);
+      attachments = await selectedMedia(ids, ticket);
+      if (ticket !== generation) return;
       const dates = attachments.map((item) => item.taken_at_local).filter(Boolean).sort();
+      const linked = attachments.map(item => item.id);
+      const people: number[] = Array.isArray(saved?.child_ids)
+        ? saved.child_ids.filter((id: number) => yearly.children.some(person => person.id === id))
+        : [...new Set([...yearly.selected, ...attachments.flatMap(item => item.child_ids || [])])];
+      if (linked.length < ids.length || people.length < saved?.child_ids?.length)
+        draftWarning.value = t("部分影像或档案已不可用，已从本次编辑中移除。保存前请核对。");
+      const cover = saved && "cover_media_id" in saved ? saved.cover_media_id : linked[0];
       draft = {
-        title: "",
-        share_allowed: true,
-        content: "",
-        child_ids: [...new Set([...yearly.selected, ...attachments.flatMap(item => item.child_ids || [])])],
-        media_ids: [...(props.mediaIds || [])],
-        cover_media_id: props.mediaIds?.[0] || null,
-        start_at: props.initialDate || dates[0] || null,
-        end_at: props.initialDate ? null : dates.at(-1) || null,
+        title: saved?.title ?? "",
+        share_allowed: !saved ? true : typeof saved.share_allowed === "boolean" ? saved.share_allowed : null,
+        content: saved?.content ?? "",
+        child_ids: people,
+        media_ids: linked,
+        cover_media_id: linked.includes(cover) ? cover : null,
+        start_at: saved && "start_at" in saved ? saved.start_at : props.initialDate || dates[0] || null,
+        end_at: saved && "end_at" in saved ? saved.end_at : props.initialDate ? null : dates.at(-1) || null,
       };
     }
     if (ticket !== generation) return;
-    if (!props.eventId && yearly.canEdit) {
-      const saved = JSON.parse(localStorage.getItem(draftKey.value) || "{}");
-      draft.title = saved.title || "";
-      draft.content = saved.content || "";
-    }
     form.value = {
       ...draft,
       start_at: draft.start_at?.slice(0, 16) || null,
@@ -94,29 +125,25 @@ async function load() {
     if (ticket === generation) loading.value = false;
   }
 }
-watch(() => props.open, (open) => {
+watch([() => props.open, () => props.eventId, draftKey], ([open]) => {
   if (open) void load();
   else generation++;
 }, { immediate: true });
 async function save() {
-  if (busy.value || !editable.value) return;
+  if (busy.value || !editable.value || typeof form.value.share_allowed !== "boolean") return;
+  const key = draftKey.value, ticket = generation;
   busy.value = true;
   saveError.value = "";
   try {
-    const data = {
-      title: form.value.title,
-      share_allowed: form.value.share_allowed,
-      content: form.value.content,
-      start_at: form.value.start_at || null,
-      end_at: form.value.end_at || null,
-      cover_media_id: form.value.cover_media_id,
-      media_ids: form.value.media_ids,
-      child_ids: form.value.child_ids,
-    };
-    props.eventId
-      ? await put(`/events/${props.eventId}`, data)
-      : await post("/events", data);
-    if (!props.eventId) localStorage.removeItem(draftKey.value);
+    const data = entry();
+    if (props.eventId) await put(`/events/${props.eventId}`, data);
+    else {
+      await post("/events", data);
+      // A storage error after the server committed must not invite a duplicate submission.
+      try { localStorage.removeItem(key); }
+      catch { notify(new Error(t("日记已保存，本机草稿未能清除。"))); }
+    }
+    if (ticket !== generation) return;
     emit("saved");
     emit("close");
     await yearly.load().catch(notify);
@@ -200,14 +227,25 @@ async function trash() {
             :disabled="!editable"
         /></label>
       </div>
-      <label class="checkbox-label"
+      <p v-if="draftWarning" class="notice" role="alert">{{ draftWarning }}</p>
+      <fieldset v-if="form.share_allowed === null" class="field-group">
+        <legend>{{ t("草稿未记录可见范围，请在保存前选择。") }}</legend>
+        <label v-for="choice in [false, true]" :key="String(choice)" class="checkbox-label">
+          <input v-model="form.share_allowed" type="radio" name="diary-visibility" :value="choice" />
+          {{ choice ? t("家人可见并可通过外链分享") : t("仅管理员可见") }}
+        </label>
+      </fieldset>
+      <label v-else class="checkbox-label"
         ><input
           v-model="form.share_allowed"
           type="checkbox"
           :disabled="!editable"
         />{{ t("家人可见并可通过外链分享") }}</label
       >
-      <p class="muted">{{ t("关闭后，此日记仅管理员可见，也不会出现在任何分享链接中。") }}</p>
+      <p v-if="editable && !yearly.isAdmin && !form.share_allowed" class="notice" role="status">
+        {{ t("仅管理员可见。正式保存后你也无法查看。") }}
+      </p>
+      <p v-else class="muted">{{ t("关闭后，此日记仅管理员可见，也不会出现在任何分享链接中。") }}</p>
       <div class="field-group">
         <span> {{ t("一起经历的人物与宠物") }} </span
         ><ChildPicker v-model="form.child_ids" :disabled="!editable" />
@@ -282,7 +320,7 @@ async function trash() {
       >
       <p v-if="saveError" class="notice" role="alert">{{ saveError }}</p>
       <div class="dialog-actions">
-        <button v-if="!eventId && editable" type="button" :disabled="busy || !(form.title || form.content)" class="button" @click="saveDraft">{{ t("保存标题和正文到本机草稿") }}</button>
+        <button v-if="!eventId && editable" type="button" :disabled="busy || !(form.title || form.content)" class="button" @click="saveDraft">{{ t("保存到本机草稿") }}</button>
         <ElPopconfirm
           v-if="eventId && editable"
           :title="t('删除这篇日记？关联原件会继续保留。')"
@@ -294,7 +332,7 @@ async function trash() {
           ></ElPopconfirm
         ><button type="button" class="button" :disabled="busy" @click="emit('close')">
           {{ editable ? t("取消") : t("关闭") }}</button
-        ><button v-if="editable" class="button primary" :disabled="busy">
+        ><button v-if="editable" class="button primary" :disabled="busy || form.share_allowed === null">
           <BookHeart :size="16" />{{
             busy ? t("正在保存…") : t("珍藏这篇日记")
           }}

@@ -7,8 +7,10 @@ import Foundation
 struct InboxTestHost: View {
     @Environment(\.scenePhase) private var phase
     @StateObject private var session: NativeSession
-    @StateObject private var queue = UploadQueue()
+    @StateObject private var queue: UploadQueue
     @State private var ready = false
+    @State private var writing = false
+    @State private var savedScope = ""
 
     init() {
         precondition(Bundle.main.bundleIdentifier == "family.yearly.inbox-check" ||
@@ -18,7 +20,34 @@ struct InboxTestHost: View {
         }
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [InboxHTTP.self]
+        NativeMediaNetwork.testProtocol = InboxHTTP.self
         let site = SiteOrigin("https://inbox.invalid/yearly/")!
+        if InboxHTTP.receipts {
+            let store = try! UploadStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent("fixture-queue"))
+            let first = UploadConfirmation(id: UUID(), order: 1)
+            let second = UploadConfirmation(id: UUID(), order: 2)
+            try! store.save((101...103).map { id in
+                var item = UploadItem(assetIdentifier: "\(id)", site: site.url.absoluteString, ownerID: 1,
+                                      name: "\(id).jpg", mediaType: "photo", phase: .complete)
+                item.mediaID = id
+                item.confirmed = true
+                item.inUploadBatch = true
+                item.batchName = "海边"
+                item.confirmation = id == 103 ? second : first
+                return item
+            })
+            _queue = StateObject(wrappedValue: UploadQueue(store: store))
+        } else {
+            _queue = StateObject(wrappedValue: UploadQueue())
+        }
+        if InboxHTTP.diary {
+            let key = "diary-draft|\(site.url.absoluteString)|1|2026-04-03|"
+            if CommandLine.arguments.contains("--text-only") {
+                UserDefaults.standard.set(["title": "四月", "content": "春游"], forKey: key)
+            } else {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+        }
         let preference = "family-alerts|" + site.url.absoluteString + "|1"
         UserDefaults.standard.removeObject(forKey: "family-batch-last|" + site.url.absoluteString + "|1")
         if InboxHTTP.background {
@@ -34,9 +63,27 @@ struct InboxTestHost: View {
 
     var body: some View {
         Group {
-            if ready && InboxHTTP.review {
+            if ready && InboxHTTP.receipts {
+                NativeUploadView(queue: queue, session: session, profileRevision: 0,
+                                 requestedDay: .constant(nil), onTimeline: {})
+            } else if ready && InboxHTTP.diary {
+                VStack {
+                    Button("新建日记") { writing = true }
+                    Text(savedScope)
+                }
+                .sheet(isPresented: $writing) {
+                    NativeDiaryEditor(session: session, profiles: [], request: .init(day: "2026-04-03")) {
+                        savedScope = InboxHTTP.submittedScope()
+                    }
+                }
+            } else if ready && InboxHTTP.review {
                 Color.clear.sheet(isPresented: .constant(true)) {
-                    NativeSharingView(session: session, batch: .init(name: "海边假期", shareableCount: InboxHTTP.total - 1))
+                    if InboxHTTP.filtered {
+                        NativeSharingView(session: session, input: .init(profiles: [2],
+                            start: NativeDay.date("2026-04-03"), end: NativeDay.date("2026-04-04"), omitted: ["媒体类型"]))
+                    } else {
+                        NativeSharingView(session: session, batch: .init(name: "海边假期", shareableCount: InboxHTTP.total - 1))
+                    }
                 }
             } else if ready {
                 NativeAppShell(session: session, queue: queue, appearance: .constant(.system), editSite: {})
@@ -92,7 +139,18 @@ private struct InboxCredentials: SessionCredentialStore {
 private final class InboxHTTP: URLProtocol {
     static let batchID = "e97be90e-1c0d-482d-87fe-38f2cebfd88f"
     static let background = CommandLine.arguments.contains("--background-inbox")
+    static let previewTest = CommandLine.arguments.contains("--retry-preview")
+    // Each retry test starts without the previous run's successful preview on disk.
+    private static let fileOffset = previewTest ? Int.random(in: 100_000...999_999_000) : 8000
+    nonisolated(unsafe) private static var previewFailures = 2
+    static let receipts = CommandLine.arguments.contains("--upload-receipts")
+    static let diary = CommandLine.arguments.contains("--diary-draft")
+    nonisolated(unsafe) private static var diaryVisibility: Bool?
+    static func submittedScope() -> String {
+        lock.withLock { diaryVisibility.map { $0 ? "已提交家人可见" : "已提交仅管理员可见" } ?? "缺少可见范围" }
+    }
     static let review = CommandLine.arguments.contains("--share-review")
+    static let filtered = CommandLine.arguments.contains("--filtered-share")
     static let profileDetail = CommandLine.arguments.contains("--profile-detail")
     static let rail = CommandLine.arguments.contains("--date-rail")
     static let organize = CommandLine.arguments.contains("--smart-organize")
@@ -118,6 +176,18 @@ private final class InboxHTTP: URLProtocol {
 
     override func startLoading() {
         let url = request.url!
+        if url.path == "/yearly/api/cached-preview" {
+            let data = UIGraphicsImageRenderer(size: CGSize(width: 80, height: 60)).pngData { context in
+                UIColor.systemGreen.setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 80, height: 60))
+            }
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                                           headerFields: ["Content-Type": "image/png"])!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
         if Self.search && url.path == "/yearly/api/ai-search" { searchStream(url); return }
         if url.path == "/yearly/api/timeline", url.query?.contains("anchor_day=") == true,
            url.query?.contains("before=true") != true, CommandLine.arguments.contains("--slow-jump") {
@@ -149,12 +219,22 @@ private final class InboxHTTP: URLProtocol {
     }
 
     private func responseBody(_ url: URL) -> Any {
-        let visible = Self.background ? Self.arrived : Date().timeIntervalSince(Self.start) > 4
+        let visible = Self.previewTest || (Self.background ? Self.arrived : Date().timeIntervalSince(Self.start) > 4)
         if Self.search, let result = searchResponse(url) { return result }
         if Self.organize, let result = smartResponse(url) { return result }
         switch url.path {
+        case "/yearly/api/events" where Self.diary && request.httpMethod == "POST":
+            Self.diaryVisibility = requestFields()["share_allowed"] as? Bool
+            return ["id": 1]
+        case "/yearly/api/family/selection" where Self.receipts:
+            let ids = requestFields()["ids"] as? [Int] ?? []
+            return ["items": ids.map(photo)]
+        case "/yearly/api/auth/me" where Self.diary || Self.receipts:
+            return ["id": 1, "username": "writer", "role": "member", "csrf_token": "test"] as [String: Any]
         case "/yearly/api/auth/me":
             return ["id": 1, "username": "viewer", "role": Self.review || Self.rail || Self.organize || (Self.profileDetail && !CommandLine.arguments.contains("--viewer")) ? "admin" : "viewer", "csrf_token": "test"] as [String: Any]
+        case "/yearly/api/shares/bounds" where Self.filtered:
+            return ["earliest": "2020-01-01", "latest": "2026-05-01"]
         case "/yearly/api/shares" where Self.review:
             return [["id": 61, "title": "周末看海", "start_date": "2026-04-03", "end_date": "2026-04-04",
                      "expires_at": "2026-04-04T12:00:00Z", "expired": true, "revoked": false,
@@ -162,6 +242,12 @@ private final class InboxHTTP: URLProtocol {
                      "card_description": "海边的相册"] as [String: Any]]
         case "/yearly/api/shares/preview", "/yearly/api/shares/61/copy/preview":
             guard Self.review else { return [:] as [String: Any] }
+            if Self.filtered {
+                let body = requestFields()
+                guard body["profile_ids"] as? [Int] == [2],
+                      body["start_date"] as? String == "2026-04-03",
+                      body["end_date"] as? String == "2026-04-04" else { return ["error": "wrong scope"] }
+            }
             let copying = url.path.contains("/copy/")
             let total = copying ? 3 : Self.total
             let diaries = copying ? 0 : 1
@@ -204,6 +290,16 @@ private final class InboxHTTP: URLProtocol {
             break
         case let path where path.hasPrefix("/yearly/api/media/"):
             if path.hasSuffix("/visits") { return ["visit_count": 1] }
+            if path.hasSuffix("/url") {
+                if Self.previewTest && path.hasPrefix("/yearly/api/media/1/") {
+                    if url.query?.contains("purpose=thumbnail") == true { return ["status": "failed"] }
+                    if Self.previewFailures > 0 {
+                        Self.previewFailures -= 1
+                        return ["status": "failed"]
+                    }
+                }
+                return ["status": "ready", "url": "https://inbox.invalid/yearly/api/cached-preview"]
+            }
             return photo(Int(url.lastPathComponent) ?? 1)
         default:
             return [:] as [String: Any]
@@ -280,8 +376,10 @@ private final class InboxHTTP: URLProtocol {
 
     private func photo(_ id: Int) -> [String: Any] {
         ["id": id, "notice_id": 104 - id, "unread": Self.unread.contains(104 - id),
-         "title": "照片 \(id)", "owner_id": 2, "owner_name": "糖果的爸爸", "kind": "media", "upload_batch_id": Self.batchID,
-         "media_type": "photo", "timeline_day": "2026-04-03", "uploaded_at": "2026-05-01T06:00:00"]
+         "title": "照片 \(id)", "owner_id": 2, "owner_name": "糖果的爸爸", "kind": "media", "upload_batch_id": Self.batchID, "upload_batch_total": 3,
+         "media_type": "photo", "timeline_day": "2026-04-03", "uploaded_at": "2026-05-01T06:00:00",
+         "files": [["id": Self.fileOffset + id, "file_role": "original", "file_size": 1200,
+                    "original_filename": "fixture.jpg", "mime_type": "image/jpeg"] as [String: Any]]]
     }
 
     // Only the simulator host sees these records. Use numbered tiles so a wrong selection is visible.

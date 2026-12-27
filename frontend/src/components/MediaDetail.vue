@@ -20,7 +20,11 @@ import MediaViewer from "./MediaViewer.vue";
 import FamilyNotes from "./FamilyNotes.vue";
 const historyOpen = ref(false);
 const props = defineProps<{ id: number | null; collection?: any[]; initialSeconds?: number }>(),
-  emit = defineEmits(["close", "saved", "move"]);
+  emit = defineEmits(["close", "saved", "move", "viewed"]);
+const loadError = ref(""), retry = ref(0);
+function viewed(id: number) {
+  if (id === props.id && id === media.value?.id) emit("viewed", id);
+}
 const yearly = useYearly(),
   media = ref<any>(),
   form = ref<any>({}),
@@ -40,13 +44,14 @@ async function toggleFavorite() {
   } catch (e) { notify(e); } finally { favoriting.value = false; }
 }
 watch(
-  () => props.id,
-  async (id, _, onCleanup) => {
+  [() => props.id, retry],
+  async ([id], _, onCleanup) => {
     let active = true;
     onCleanup(() => {
       active = false;
     });
     media.value = null;
+    loadError.value = "";
     faceBusy.value = false;
     notesOpen.value = false;
     downloadStates.value = {};
@@ -61,7 +66,7 @@ watch(
           media.value.corrected_taken_at_local?.slice(0, 16) || null,
       };
     } catch (e) {
-      if (active) notify(e);
+      if (active) loadError.value = (e as Error).message || t("预览加载失败");
     }
   },
   { immediate: true },
@@ -145,7 +150,7 @@ async function trash() {
     @close="emit('close')"
     ><div v-if="media" class="detail-layout">
       <div class="detail-viewer">
-        <MediaViewer :key="media.id" :media="media" :initial-seconds="initialSeconds" />
+        <MediaViewer :key="media.id" :media="media" :initial-seconds="initialSeconds" @viewed="viewed" />
       </div>
       <div class="detail-info">
         <div class="family-actions">
@@ -336,6 +341,11 @@ async function trash() {
         </div>
       </div>
     </div>
-    <div v-else class="loading-panel">{{ t("正在翻开回忆…") }}</div></MotionDialog
-  >
+    <div v-else-if="loadError" class="loading-panel" role="alert">
+      <h3>{{ t("影像详情加载失败") }}</h3>
+      <p>{{ loadError }}</p>
+      <button class="button" @click="retry++">{{ t("重试") }}</button>
+    </div>
+    <div v-else class="loading-panel">{{ t("正在翻开回忆…") }}</div>
+  </MotionDialog>
 </template>

@@ -105,7 +105,9 @@ internal fun AlbumGridRow(
     }
 }
 
-internal data class AlbumGroup(val key: String, val day: String, val items: List<Memory>)
+internal data class AlbumGroup(val key: String, val day: String, val items: List<Memory>) {
+    val total: Int get() = items.lastOrNull()?.raw?.optionalInt("upload_batch_total") ?: items.size
+}
 
 internal fun albumGroups(rows: List<Memory>, inbox: Boolean, recent: Boolean): List<AlbumGroup> {
     if (!inbox) return rows.groupBy { if (recent) it.uploadedDay else it.day }

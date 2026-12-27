@@ -20,6 +20,59 @@ final class InboxUITests: XCTestCase {
         button.tap()
     }
 
+    func testPrivateDiaryDraftSurvivesReopening() {
+        continueAfterFailure = false
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN", "--diary-draft"]
+        app.launch()
+        tap("新建日记")
+        let title = app.textFields["diary-title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 6))
+        title.tap()
+        title.typeText("Park")
+        let toggle = app.switches["diary-visibility"].firstMatch
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        XCTAssertTrue(app.staticTexts["仅管理员可见。正式保存后你也无法查看。"].waitForExistence(timeout: 4))
+        tap("保存到本机草稿")
+        tap("新建日记")
+        XCTAssertTrue(title.waitForExistence(timeout: 6))
+        XCTAssertEqual(title.value as? String, "Park")
+        XCTAssertEqual(toggle.value as? String, "0")
+        tap("保存")
+        XCTAssertTrue(app.staticTexts["已提交仅管理员可见"].waitForExistence(timeout: 6))
+        tap("新建日记")
+        XCTAssertTrue(toggle.waitForExistence(timeout: 6))
+        XCTAssertEqual(toggle.value as? String, "1")
+        XCTAssertFalse(app.buttons["保存"].isEnabled)
+    }
+
+    func testTextOnlyDiaryRequiresVisibilityBeforeSaving() {
+        continueAfterFailure = false
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN", "--diary-draft", "--text-only"]
+        app.launch()
+        tap("新建日记")
+        XCTAssertTrue(app.staticTexts["草稿未记录可见范围，请在保存前选择。"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["保存"].isEnabled)
+        tap("仅管理员可见")
+        tap("保存")
+        XCTAssertTrue(app.staticTexts["已提交仅管理员可见"].waitForExistence(timeout: 6))
+    }
+
+    func testSameNameUploadReceiptsOpenOnlyTheirOwnPhotos() {
+        continueAfterFailure = false
+        app.launchArguments = ["--upload-receipts", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        tap("upload-stage-transfers")
+        tap("查看第 2 批 · 1 项")
+        XCTAssertTrue(app.buttons["album-item-media-103"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["album-item-media-101"].exists)
+        XCTAssertFalse(app.buttons["album-item-media-102"].exists)
+        app.navigationBars.buttons.firstMatch.tap()
+        tap("查看第 1 批 · 2 项")
+        XCTAssertTrue(app.buttons["album-item-media-101"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["album-item-media-102"].exists)
+        XCTAssertFalse(app.buttons["album-item-media-103"].exists)
+    }
+
     func testForegroundArrivalAndReadPosition() {
         launch(background: false)
         let notice = app.buttons["糖果的爸爸上传了 3 张照片，点按查看"]
@@ -44,6 +97,29 @@ final class InboxUITests: XCTestCase {
         tap("查看全部动态")
         XCTAssertTrue(app.buttons["updates-item-1"].waitForExistence(timeout: 6))
         XCTAssertEqual(updates.value as? String, "0 项未读")
+    }
+
+    func testFailedPreviewStaysUnreadUntilSuccessfulRetry() {
+        continueAfterFailure = false
+        app.launchArguments = ["--retry-preview", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        tap("app-tab-1")
+        tap("看未读 3")
+        XCTAssertTrue(app.buttons["重试预览"].waitForExistence(timeout: 6))
+        tap("media-close")
+        XCTAssertTrue(app.buttons["看未读 3"].waitForExistence(timeout: 6))
+        XCTAssertEqual(updates.value as? String, "3 项未读")
+        tap("看未读 3")
+        tap("重试预览")
+        XCTAssertTrue(app.buttons["重试预览"].waitForNonExistence(timeout: 6))
+        XCTAssertTrue(app.images["影像预览"].firstMatch.waitForExistence(timeout: 6))
+        tap("media-close")
+        XCTAssertTrue(app.buttons["看未读 2"].waitForExistence(timeout: 6))
+        XCTAssertEqual(app.buttons["updates-item-1"].value as? String, "已读")
+        XCTAssertEqual(app.buttons["updates-item-2"].value as? String, "未读")
+        tap("未读 2")
+        XCTAssertTrue(app.staticTexts["糖果的爸爸 上传了 3 项"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["updates-item-1"].exists)
     }
 
     func testBackgroundBannerOpensInbox() {
@@ -107,6 +183,21 @@ final class SharePreviewUITests: XCTestCase {
         XCTAssertTrue(button.waitForExistence(timeout: 8), name, file: file, line: line)
         XCTAssertTrue(button.isEnabled, name, file: file, line: line)
         button.tap()
+    }
+
+    func testFilteredShareRequiresConsentAndPreservesProfileAndDates() {
+        continueAfterFailure = false
+        app.launchArguments = ["--share-review", "--profile-detail", "--filtered-share",
+                               "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        let toggle = app.switches["share-confirm-scope"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["日期链接不会沿用这些筛选条件 · 媒体类型"].exists)
+        XCTAssertFalse(app.buttons["预览访客能看到的内容"].isEnabled)
+        if !toggle.isHittable { app.swipeUp() }
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+        tap("预览访客能看到的内容")
+        XCTAssertTrue(app.buttons["share-preview-item-1"].waitForExistence(timeout: 8))
     }
 
     func testPreviewGridAndReturn() {

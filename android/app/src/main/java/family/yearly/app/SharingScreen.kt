@@ -31,17 +31,34 @@ internal data class ShareSubmission(val path: String, val body: JSONObject) {
 
 private val shareDurations = listOf("1" to "1 小时", "6" to "6 小时", "24" to "1 天", "72" to "3 天", "168" to "7 天")
 
+data class TimelineShareInput(
+    val profiles: Set<Int> = emptySet(),
+    val start: String? = null,
+    val end: String? = null,
+    val omitted: List<String> = emptyList(),
+) {
+    fun selected(available: List<Profile>): Set<Int> = available.filter {
+        if (profiles.isNotEmpty()) it.id in profiles
+        else it.type == "child" || (it.type == "person" && it.raw.text("relationship") == "孩子")
+    }.map { it.id }.toSet()
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SharesScreen(
     model: AppModel, selection: Set<Int>, close: () -> Unit, startCreating: Boolean = false, batchName: String = "",
+    input: TimelineShareInput = TimelineShareInput(),
 ) {
     val context = LocalContext.current
     var rows by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var creating by remember { mutableStateOf(startCreating || selection.isNotEmpty()) }
     var title by remember { mutableStateOf("") }
-    var start by remember { mutableStateOf(LocalDate.now().toString()) }
-    var end by remember { mutableStateOf(LocalDate.now().toString()) }
+    var start by remember { mutableStateOf(input.start ?: LocalDate.now().toString()) }
+    var end by remember { mutableStateOf(input.end ?: LocalDate.now().toString()) }
+    var datesEdited by remember { mutableStateOf(false) }
+    var missingProfiles by remember { mutableStateOf(false) }
+    var confirmedScope by remember { mutableStateOf(false) }
+    val needsConfirmation = missingProfiles || input.omitted.isNotEmpty()
     var hours by remember { mutableStateOf("24") }
     var revision by remember { mutableIntStateOf(0) }
     var error by remember { mutableStateOf("") }
@@ -61,8 +78,10 @@ fun SharesScreen(
     LaunchedEffect(Unit) {
         model.run {
             val bounds = model.api.getObject("/shares/bounds", true)
-            bounds.text("earliest").takeIf(String::isNotBlank)?.let { start = it }
-            bounds.text("latest").takeIf(String::isNotBlank)?.let { end = it }
+            if (!datesEdited) {
+                if (input.start == null) bounds.text("earliest").takeIf(String::isNotBlank)?.let { start = it }
+                if (input.end == null) bounds.text("latest").takeIf(String::isNotBlank)?.let { end = it }
+            }
         }
     }
     LaunchedEffect(creating, profileLoadAttempt) {
@@ -71,10 +90,10 @@ fun SharesScreen(
         profileError = ""
         try {
             val loaded = model.api.getArray("/children", true).map(::Profile)
-            profileIds = loaded.filter {
-                it.type == "child" || (it.type == "person" && it.raw.text("relationship") == "孩子")
-            }.map { it.id }.toSet()
-            allProfiles = profileIds.isEmpty()
+            profileIds = input.selected(loaded)
+            allProfiles = input.profiles.isEmpty() && profileIds.isEmpty()
+            missingProfiles = !profileIds.containsAll(input.profiles)
+            confirmedScope = false
             profiles = loaded
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -190,6 +209,11 @@ fun SharesScreen(
                 Field("分享标题", title) { title = it }
                 val people = profiles
                 if (people != null) {
+                    if (needsConfirmation) {
+                        if (input.omitted.isNotEmpty()) Text("日期链接不会沿用这些筛选条件 · " + input.omitted.joinToString("、"))
+                        if (missingProfiles) Text("部分已选档案不可用，请重新核对分享人物。")
+                        ToggleRow("我确认按所选日期和人物范围预览", confirmedScope, enabled = !saving) { confirmedScope = it }
+                    }
                     PeoplePicker(model, profileIds, profiles = people, title = "分享人物", enabled = !saving,
                         choices = {
                             FilterChip(allProfiles, { allProfiles = true; profileIds = emptySet() },
@@ -201,6 +225,8 @@ fun SharesScreen(
                     }
                     if (!allProfiles && profileIds.isEmpty())
                         Text("请选择至少一位人物，或选择全部内容。", style = MaterialTheme.typography.bodySmall)
+                    else if (profileIds.size > 1)
+                        Text("包含关联任一所选人物的内容。", style = MaterialTheme.typography.bodySmall)
                 } else if (profileError.isNotBlank()) {
                     ErrorBanner(profileError)
                     TextButton({ profileLoadAttempt++ }) { Text("重新加载人物") }
@@ -208,8 +234,9 @@ fun SharesScreen(
                     Text("正在加载人物…", style = MaterialTheme.typography.bodySmall)
                 }
                 if (selection.isEmpty() && batchName.isEmpty()) {
-                    DateField("内容开始日期", start) { start = it }
-                    DateField("内容结束日期", end) { end = it }
+                    DateField("内容开始日期", start) { datesEdited = true; start = it }
+                    DateField("内容结束日期", end) { datesEdited = true; end = it }
+                    Text("链接有效期内，新加入且符合范围的内容也会显示。", style = MaterialTheme.typography.bodySmall)
                 }
                 Choice("链接有效期", hours, shareDurations, enabled = !saving) { hours = it }
                 ToggleRow("生成卡片文案", aiCopy, enabled = !saving) { aiCopy = it }
@@ -224,7 +251,8 @@ fun SharesScreen(
                     error = ""
                     pending = ShareSubmission("/shares", body)
                 }, Modifier.fillMaxWidth(),
-                    enabled = !saving && people != null && (allProfiles || profileIds.isNotEmpty()) &&
+                    enabled = !saving && people != null && (!needsConfirmation || confirmedScope) &&
+                        (allProfiles || profileIds.isNotEmpty()) &&
                         (selection.isNotEmpty() || batchName.isNotEmpty() || validDates) &&
                         title.codePointCount(0, title.length) <= 120,
                 ) { Text("预览访客能看到的内容") }

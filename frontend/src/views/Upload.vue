@@ -29,7 +29,7 @@ import { useYearly } from "../stores/yearly";
 import { api, post, notify, bytes } from "../lib/api";
 import { inspectFile, type Inspected } from "../lib/metadata";
 import { directUpload } from "../lib/upload";
-import { UploadConfirmation, uploadId, validBatchId } from "../lib/upload-batches";
+import { UploadConfirmation, uploadId, uploadResults, validBatchId } from "../lib/upload-batches";
 import { iosLivePhotoBridge, pickIOSLivePhoto } from "../lib/ios-live-photo";
 import ChildPicker from "../components/ChildPicker.vue";
 const yearly = useYearly(),
@@ -45,13 +45,15 @@ const yearly = useYearly(),
   metadataItem = ref<any>(null),
   resumeTarget = ref<any>(null),
   resumeInput = ref<HTMLInputElement>();
+const resultBatches = ref<string[]>([]);
+const receipts = computed(() => uploadResults(queue.value, resultBatches.value));
 const importMessage = ref(""),
   importErrors = ref<string[]>([]),
   readingIndex = ref(0),
   readingTotal = ref(0);
 const nativePicker = !!iosLivePhotoBridge();
 const nativeImport = new AbortController();
-let nextItemId = 0;
+let nextItemId = 0, confirmationNumber = 0;
 const batchName = ref(""),
   targetFolder = ref<any>(null),
   archiveDate = ref(
@@ -416,12 +418,13 @@ async function uploadAll(targets = pendingSelected.value, moveDates?: boolean) {
   }
   const fresh = targets.filter(item => item.status !== "complete" && !item.tasks && !item.confirmation);
   if (fresh.length) {
-    const confirmation = new UploadConfirmation(fresh.map(item => item.id));
+    const confirmation = new UploadConfirmation(fresh.map(item => item.id), ++confirmationNumber);
     for (const item of fresh) {
       item.confirmation = confirmation;
       item.requestKey = uploadId();
     }
   }
+  resultBatches.value = [...new Set<string>(targets.map(item => item.confirmation.group.id))];
   busy.value = true;
   family.selection = [];
   duplicateNames.value = [];
@@ -515,7 +518,6 @@ async function uploadAll(targets = pendingSelected.value, moveDates?: boolean) {
           );
         }
         item.status = "complete";
-        if (!item.duplicate && item.media_id && !family.selection.includes(item.media_id)) family.selection.push(item.media_id);
         item.progress = 100;
         await settle(item, !item.duplicate);
       } catch (e) {
@@ -843,9 +845,13 @@ onBeforeUnmount(() => {
             </div>
           </article>
         </div>
-        <RouterLink v-if="family.selection.length" to="/family?tab=selection" class="button primary">
-          {{ t("查看本次上传") }} · {{ family.selection.length }}
-        </RouterLink>
+        <div v-if="!busy && receipts.length" class="receipt-links">
+          <RouterLink v-for="receipt in receipts" :key="receipt.id" to="/family?tab=selection"
+            class="button primary" @click="family.selection = [...receipt.ids]">
+            {{ receipts.length > 1 ? t("查看第 {number} 批", { number: receipt.order }) : t("查看本次上传") }}
+            · {{ t("{p0} 项", { p0: receipt.ids.length }) }}
+          </RouterLink>
+        </div>
         <p v-if="completeCount === queue.length" class="queue-done">
           <CheckCircle2 :size="16" /> {{ t("这一批回忆已珍藏。") }}
           <RouterLink to="/"> {{ t("去时间线查看 →") }} </RouterLink>
@@ -1199,6 +1205,7 @@ onBeforeUnmount(() => {
 .upload-workspace > * {
   min-width: 0;
 }
+.receipt-links { display: flex; flex-wrap: wrap; gap: 8px; }
 .batch-settings {
   grid-column: 2;
   grid-row: 1;

@@ -24,6 +24,7 @@ import TimelineRail from "../components/TimelineRail.vue";
 import SharedMediaCardContent from "../components/SharedMediaCardContent.vue";
 import LivePhotoViewer from "../components/LivePhotoViewer.vue";
 import { cachedMediaResource, releaseMediaResource, type MediaResource, type SharedMedia } from "../lib/media-resource";
+import { useMediaView } from "../lib/media-view";
 import ImageViewer from "../components/ImageViewer.vue";
 import VideoPlayer from "../components/VideoPlayer.vue";
 const route = useRoute();
@@ -425,6 +426,7 @@ function endSwipe(event: PointerEvent) {
   const dx = event.clientX - start.x, dy = event.clientY - start.y;
   if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.5) void movePreview(dx < 0 ? 1 : -1);
 }
+const displayed = useMediaView(() => selected.value?.kind === "media" ? selected.value.id : undefined, undefined, base);
 async function openMedia(item: SharedItem, playLive = item.kind === "media" && item.media_type === "live_photo") {
   const enteringMedia = selected.value?.kind !== "media" || selected.value.id !== item.id;
   selected.value = item;
@@ -435,15 +437,11 @@ async function openMedia(item: SharedItem, playLive = item.kind === "media" && i
   previewPageError.value = "";
   const generation = ++previewGeneration;
   if (item.kind === "event") { previewLoading.value = false; return; }
-  if (enteringMedia) {
-    void post(`${base}/media/${item.id}/visits`, {}, { invalidateLists: false, keepalive: true })
-      .catch(() => {});
-  }
   previewLoading.value = true;
   try {
     const purpose = item.media_type === "video" ? "thumbnail" : "preview";
     const data = await cachedMediaResource(
-      `${base}/media/${item.id}/url?purpose=${purpose}&live=false`, true,
+      `${base}/media/${item.id}/url?purpose=${purpose}&live=false`, true, !enteringMedia,
     );
     if (generation !== previewGeneration) { releaseMediaResource(data.url); return; }
     if (data.url) preview.value = data.url;
@@ -642,11 +640,11 @@ onBeforeUnmount(() => {
       <template v-else-if="selected?.kind === 'media'">
         <div class="shared-viewer" @pointerdown.capture="beginSwipe" @pointerup.capture="endSwipe" @pointercancel.capture="swipe = undefined">
           <LivePhotoViewer v-if="live && preview" :key="selected.id" :src="preview" :alt="selected.title"
-            :load-motion="motionSource" autoplay @error="previewFailed" />
+            :load-motion="motionSource" autoplay @load="displayed" @error="previewFailed" />
           <VideoPlayer v-else-if="video && !previewLoading" :key="selected.id"
-            :poster="preview || undefined" :duration-ms="selected.duration_ms" :load-source="videoSource" />
+            :poster="preview || undefined" :duration-ms="selected.duration_ms" :load-source="videoSource" @displayed="displayed" />
           <ImageViewer v-else-if="preview" :key="selected.id" :src="preview" :alt="selected.title"
-            :min-zoom="1" :max-zoom="4" @error="previewFailed" />
+            :min-zoom="1" :max-zoom="4" @load="displayed" @error="previewFailed" />
           <div v-else class="shared-status">
             <p>{{ previewLoading ? t("正在加载预览…") : previewError }}</p>
             <button v-if="!previewLoading" type="button" class="button" @click="openMedia(selected, live)">{{ t("重试") }}</button>

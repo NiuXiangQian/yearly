@@ -156,6 +156,9 @@ def test_separate_batch_alerts_survive_backlog_and_arrival_during_send(context, 
     for key in groups[1:-1]:
         upload(context, upload_batch={"id": key, "size": 1})
     due(context)
+    # DATETIME(3) rounds this up. A second page must be due in the same polling turn.
+    instant = now().replace(microsecond=999900)
+    monkeypatch.setattr(web_push, "now", lambda: instant)
     assert web_push.deliver_one(context.db)
     assert web_push.deliver_one(context.db)
     assert not web_push.deliver_one(context.db)

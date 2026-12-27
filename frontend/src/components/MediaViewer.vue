@@ -3,11 +3,13 @@ import { t } from "../lib/i18n";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { ImageOff, Layers, Image, FileImage, Maximize, Minimize } from "lucide-vue-next";
 import { bytes, post } from "../lib/api";
+import { useMediaView } from "../lib/media-view";
 import { mediaResource, releaseMediaResource, type MediaResource } from "../lib/media-resource";
 import LivePhotoViewer from "./LivePhotoViewer.vue";
 import ImageViewer from "./ImageViewer.vue";
 import VideoPlayer from "./VideoPlayer.vue";
 const props = defineProps<{ media: any; initialSeconds?: number }>();
+const emit = defineEmits<{ viewed: [id: number] }>();
 const original = ref(false),
   live = ref(false),
   failed = ref(false),
@@ -38,12 +40,12 @@ const file = computed(() => {
     ) || primary.value
   );
 });
+const displayed = useMediaView(() => props.media.id, id => emit("viewed", id));
 watch(
   () => props.media.id,
-  (id) => {
+  () => {
     original.value = false;
     live.value = !!liveFile.value;
-    void post(`/media/${id}/visits`, {}, { invalidateLists: false, keepalive: true }).catch(() => {});
   },
   { immediate: true },
 );
@@ -77,8 +79,10 @@ watch(
         .catch(() => {});
     async function refresh() {
       try {
-        const value = await mediaResource(mid, fid, purpose);
-        if (!active) return;
+        const value = resourceRevision.value
+          ? await mediaResource(mid, fid, purpose, true)
+          : await mediaResource(mid, fid, purpose);
+        if (!active) { releaseMediaResource(value.url); return; }
         resource.value = value;
         if (["pending", "processing"].includes(value.status))
           timer = setTimeout(refresh, 15_000);
@@ -131,7 +135,9 @@ function escape(event: KeyboardEvent) {
     expanded.value = false;
   }
 }
-onMounted(() => window.addEventListener("keydown", escape, true));
+onMounted(() => {
+  window.addEventListener("keydown", escape, true);
+});
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", escape, true);
   if (expanded.value) document.body.style.overflow = previousOverflow;
@@ -179,7 +185,7 @@ function motionSource(refresh = false) {
       <LivePhotoViewer
         v-if="live && liveFile && !original && resource?.url && !failed"
         :key="media.id" :src="resource.url" :alt="media.title"
-        :load-motion="motionSource" :autoplay="expanded" @error="failed = true"
+        :load-motion="motionSource" :autoplay="expanded" @load="displayed" @error="failed = true"
       />
       <VideoPlayer
         v-else-if="isVideo && resource?.url && !failed"
@@ -188,16 +194,18 @@ function motionSource(refresh = false) {
         :autoplay="live"
         :initial-seconds="initialSeconds"
         :load-source="playbackSource"
+        @displayed="displayed"
       />
       <ImageViewer
         v-else-if="!isVideo && resource?.url && !failed"
         :src="resource.url"
         :original-file="original ? file : undefined"
         :alt="media.title"
+        @load="displayed"
         @error="failed = true"
       />
       <div v-else class="viewer-status">
-        <img v-if="poster" :src="poster" :alt="t('视频封面')" />
+        <img v-if="poster" :src="poster" :alt="t('视频封面')" @load="displayed" />
         <div>
           <ImageOff v-if="failed || resource?.status === 'failed'" :size="36" />
           <h3>
@@ -224,6 +232,8 @@ function motionSource(refresh = false) {
                 : t("可以点击上方查看原文件，或下载后打开。"))
             }}
           </p>
+          <button v-if="failed || resource?.status === 'failed' || resource?.status === 'unavailable'"
+            type="button" :disabled="loading" @click="resourceRevision++">{{ t("重试") }}</button>
           <button v-if="resource?.status === 'archived'" type="button" :disabled="loading" @click="restoreOriginal">
             {{ t("申请解冻原件 · 通常48小时") }}
           </button>

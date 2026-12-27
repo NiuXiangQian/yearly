@@ -42,19 +42,53 @@ const photo = {
     },
   ],
 };
-it("counts opening or changing the active file once, even when the preview display changes", async () => {
+it("counts the visible image once, after decoding, even when the preview display changes", async () => {
   vi.mocked(mediaResource).mockResolvedValue({ url: "/preview.webp", status: "ready" });
   const media = ref(photo);
   const host = render({ setup: () => () => h(MediaViewer, { media: media.value }) }, {});
   await vi.waitFor(() => expect(host.querySelector("img")).not.toBeNull());
+  expect(post).not.toHaveBeenCalled();
+  host.querySelector("img")!.dispatchEvent(new Event("load"));
+  host.querySelector("img")!.dispatchEvent(new Event("load"));
   expect(post).toHaveBeenCalledExactlyOnceWith("/media/1/visits", {}, { invalidateLists: false, keepalive: true });
   host.querySelector<HTMLButtonElement>(".viewer-toolbar button")!.click();
   await nextTick();
   expect(post).toHaveBeenCalledTimes(1);
   media.value = { ...photo, id: 2 };
   await nextTick();
+  await vi.waitFor(() => expect(host.querySelector("img")).not.toBeNull());
+  host.querySelector("img")!.dispatchEvent(new Event("load"));
   expect(post).toHaveBeenLastCalledWith("/media/2/visits", {}, { invalidateLists: false, keepalive: true });
   expect(post).toHaveBeenCalledTimes(2);
+});
+it("keeps failed photos unread and refreshes the resource before retrying", async () => {
+  vi.mocked(mediaResource).mockResolvedValueOnce({ url: "/broken.webp", status: "ready" })
+    .mockResolvedValueOnce({ url: "/fresh.webp", status: "ready" });
+  const viewed = vi.fn();
+  const host = render(MediaViewer, { media: photo, onViewed: viewed });
+  await vi.waitFor(() => expect(host.querySelector("img")).not.toBeNull());
+  host.querySelector("img")!.dispatchEvent(new Event("error"));
+  await nextTick();
+  expect(viewed).not.toHaveBeenCalled();
+  expect(post).not.toHaveBeenCalled();
+  host.querySelector<HTMLButtonElement>(".viewer-status button")!.click();
+  await vi.waitFor(() => expect(host.querySelector("img")?.getAttribute("src")).toBe("/fresh.webp"));
+  expect(mediaResource).toHaveBeenLastCalledWith(1, 2, "preview", true);
+  expect(viewed).not.toHaveBeenCalled();
+  host.querySelector("img")!.dispatchEvent(new Event("load"));
+  expect(viewed).toHaveBeenCalledExactlyOnceWith(1);
+});
+it("counts a visible video poster or first frame, never the URL or metadata", async () => {
+  vi.mocked(mediaResource).mockImplementation(async (_mid, _fid, purpose) =>
+    ({ url: purpose === "thumbnail" ? "/poster.jpg" : "/video.mp4", status: "ready" }));
+  const viewed = vi.fn();
+  const host = render(MediaViewer, { media: { ...photo, media_type: "video" }, onViewed: viewed });
+  await vi.waitFor(() => expect(host.querySelector(".player-poster")).not.toBeNull());
+  host.querySelector("video")!.dispatchEvent(new Event("loadedmetadata"));
+  expect(viewed).not.toHaveBeenCalled();
+  host.querySelector(".player-poster")!.dispatchEvent(new Event("load"));
+  host.querySelector("video")!.dispatchEvent(new Event("loadeddata"));
+  expect(viewed).toHaveBeenCalledExactlyOnceWith(1);
 });
 it("shows archived originals and requests restoration before refreshing their status", async () => {
   let requested = false;

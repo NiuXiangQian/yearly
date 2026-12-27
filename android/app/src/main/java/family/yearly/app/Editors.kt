@@ -289,73 +289,110 @@ fun EventScreen(
         }
         return
     }
-    val drafts = model.getApplication<YearlyApplication>().getSharedPreferences("diary-drafts", 0)
-    val draftKey = model.api.scope + "|" + destination.day + "|" + destination.ids.sorted().joinToString(",")
-    val draft = if (existing == null) JSONObject(drafts.getString(draftKey, "{}") ?: "{}") else value
-    val prefix = if (existing != null && value.text("title").startsWith(SmartStory.PREFIX)) SmartStory.PREFIX else ""
-    var title by remember { mutableStateOf(draft.text("title").removePrefix(prefix)) }
-    var content by remember { mutableStateOf(draft.text("content")) }
-    var start by remember {
-        mutableStateOf(
-            value.text(
-                "start_at",
-                destination.day.takeIf(String::isNotBlank)?.let { "${it}T12:00:00" }.orEmpty(),
-            )
-        )
+    val scope = model.api.scope
+    val draftKey = scope + "|" + destination.day + "|" + destination.ids.sorted().joinToString(",")
+    key(draftKey, existing?.id) {
+        DiaryForm(model, destination, value, scope, draftKey, account?.admin == true, close)
     }
-    var end by remember { mutableStateOf(value.text("end_at")) }
-    var children by remember { mutableStateOf(value.ids("child_ids").ifEmpty {
-        destination.collection.flatMap { it.childIds }.toSet()
-    }) }
-    var mediaIds by remember { mutableStateOf(value.ids("media_ids").ifEmpty { destination.ids }) }
-    var cover by remember { mutableStateOf(value.optionalInt("cover_media_id") ?: destination.ids.firstOrNull()) }
-    var share by remember { mutableStateOf(value.optBoolean("share_allowed", true)) }
+}
+
+@Composable
+private fun DiaryForm(
+    model: AppModel, destination: Destination, value: JSONObject, scope: String, draftKey: String,
+    admin: Boolean, close: () -> Unit,
+) {
+    val existing = destination.item
+    val drafts = remember { model.getApplication<YearlyApplication>().getSharedPreferences("diary-drafts", 0) }
+    val saved = remember { if (existing == null) drafts.getString(draftKey, null) else null }
+
+    var form by remember { mutableStateOf<DiaryEntry?>(null) }
+    var warning by remember { mutableStateOf("") }
+    var attempt by remember { mutableIntStateOf(0) }
+    var loadError by remember { mutableStateOf("") }
+    LaunchedEffect(attempt) {
+        loadError = ""
+        try {
+            val initial = DiaryEntry.from(saved?.let(::JSONObject) ?: value, destination, saved != null)
+            if (saved == null) {
+                form = initial
+            } else {
+                val visible = mutableSetOf<Int>()
+                for (chunk in initial.mediaIds.chunked(200)) {
+                    if (model.api.scope != scope) return@LaunchedEffect
+                    val page = model.api.write("/family/selection", "POST", json("ids" to chunk), invalidateLists = false)
+                    visible += page.objects("items").map { it.getInt("id") }
+                }
+                if (model.api.scope != scope) return@LaunchedEffect
+                val restored = initial.restrictTo(visible, model.profiles.map { it.id }.toSet())
+                if (restored != initial) warning = "部分影像或档案已不可用，已从本次编辑中移除。保存前请核对。"
+                form = restored
+            }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) { loadError = failure.message ?: "草稿加载失败" }
+    }
+    val entry = form
+    if (entry == null) {
+        Column {
+            PageBar(if (existing == null) "写日记" else "编辑日记", close)
+            if (loadError.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
+            else {
+                ErrorBanner(loadError)
+                TextButton({ attempt++ }) { Text("重试") }
+            }
+        }
+        return
+    }
+    var submitting by remember { mutableStateOf(false) }
     var chooser by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     FormPage(
         if (existing == null) "写日记" else "编辑日记",
         close,
-        enabled = title.isNotBlank() && (prefix + title).codePointCount(0, prefix.length + title.length) <= 255,
+        enabled = entry.title.isNotBlank() && entry.share != null && entry.titleLength <= 255,
         onSave = {
-            if (start.isNotBlank()) LocalDateTime.parse(start)
-            if (end.isNotBlank()) LocalDateTime.parse(end)
-            model.change(
-                existing?.let { "/events/${it.id}" } ?: "/events",
-                if (existing == null) "POST" else "PUT",
-                json(
-                    "title" to prefix + title,
-                    "content" to content,
-                    "start_at" to start.ifBlank { null },
-                    "end_at" to end.ifBlank { null },
-                    "child_ids" to children,
-                    "media_ids" to mediaIds,
-                    "cover_media_id" to cover,
-                    "share_allowed" to share,
-                ),
-            )
-            if (existing == null) drafts.edit().remove(draftKey).apply()
-            close()
+            check(model.api.scope == scope && entry.share != null)
+            if (entry.start.isNotBlank()) LocalDateTime.parse(entry.start)
+            if (entry.end.isNotBlank()) LocalDateTime.parse(entry.end)
+            submitting = true
+            try {
+                model.change(
+                    existing?.let { "/events/${it.id}" } ?: "/events",
+                    if (existing == null) "POST" else "PUT",
+                    entry.payload(),
+                )
+                if (existing == null) drafts.edit().remove(draftKey).apply()
+                if (model.api.scope == scope) close()
+            } finally { submitting = false }
         },
     ) {
         if (existing == null) TextButton({
-            drafts.edit().putString(draftKey, json("title" to title, "content" to content).toString()).apply()
+            if (model.api.scope != scope) return@TextButton
+            drafts.edit().putString(draftKey, entry.payload().toString()).apply()
             close()
-        }, enabled = title.isNotEmpty() || content.isNotEmpty()) { Text("保存标题和正文到本机草稿") }
-        Field(if (prefix.isEmpty()) "日记标题" else "精选名称", title) { title = it }
-        if ((prefix + title).codePointCount(0, prefix.length + title.length) > 255) Text("标题太长，请缩短后再保存。", color = MaterialTheme.colorScheme.error)
-        Field("写下这一天的回忆", content, multiline = true) { content = it }
-        Field("开始时间，例如 2026-11-10T12:00:00", start) { start = it }
-        Field("结束时间，可留空", end) { end = it }
-        ToggleRow("家人可见并可通过外链分享", share) { share = it }
+        }, enabled = !submitting && (entry.title.isNotEmpty() || entry.content.isNotEmpty())) { Text("保存到本机草稿") }
+        if (warning.isNotEmpty()) Text(warning, color = MaterialTheme.colorScheme.error)
+        Field(if (entry.prefix.isEmpty()) "日记标题" else "精选名称", entry.title) { form = entry.copy(title = it) }
+        if (entry.titleLength > 255) Text("标题太长，请缩短后再保存。", color = MaterialTheme.colorScheme.error)
+        Field("写下这一天的回忆", entry.content, multiline = true) { form = entry.copy(content = it) }
+        Field("开始时间，例如 2026-11-10T12:00:00", entry.start) { form = entry.copy(start = it) }
+        Field("结束时间，可留空", entry.end) { form = entry.copy(end = it) }
+        if (entry.share == null) {
+            Text("草稿未记录可见范围，请在保存前选择。")
+            OutlinedButton({ form = entry.copy(share = false) }) { Text("仅管理员可见") }
+            OutlinedButton({ form = entry.copy(share = true) }) { Text("家人可见并可通过外链分享") }
+        } else ToggleRow("家人可见并可通过外链分享", entry.share) { form = entry.copy(share = it) }
+        if (!admin && entry.share != true) {
+            Text("仅管理员可见。正式保存后你也无法查看。", color = MaterialTheme.colorScheme.error)
+        } else Text("关闭后，此日记仅管理员可见，也不会出现在任何分享链接中。", style = MaterialTheme.typography.bodySmall)
         SectionTitle("人物与宠物")
-        PeoplePicker(model, children) { children = it }
-        OutlinedButton({ chooser = true }) { Text("选择关联影像 · ${mediaIds.size} 项") }
+        PeoplePicker(model, entry.children) { form = entry.copy(children = it) }
+        OutlinedButton({ chooser = true }) { Text("选择关联影像 · ${entry.mediaIds.size} 项") }
         Choice(
             "封面影像",
-            cover?.toString().orEmpty(),
-            listOf("" to "不设置封面") + mediaIds.sorted().map { it.toString() to "影像 #$it" },
+            entry.cover?.toString().orEmpty(),
+            listOf("" to "不设置封面") + entry.mediaIds.map { it.toString() to "影像 #$it" },
         ) {
-            cover = it.toIntOrNull()
+            form = entry.copy(cover = it.toIntOrNull())
         }
         if (existing != null)
             TextButton({ deleting = true }) {
@@ -363,9 +400,8 @@ fun EventScreen(
             }
     }
     if (chooser)
-        MediaChooser(model, mediaIds, false, { chooser = false }) {
-            mediaIds = it
-            if (cover !in it) cover = null
+        MediaChooser(model, entry.mediaIds, false, { chooser = false }) { ids ->
+            form = entry.copy(mediaIds = ids, cover = entry.cover?.takeIf { it in ids })
             chooser = false
         }
     if (deleting)

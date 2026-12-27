@@ -112,18 +112,15 @@ fun MediaScreen(
             dataset.size
         }
     val memory = dataset[pager.currentPage.coerceIn(dataset.indices)]
-    val settledMediaId = dataset[pager.settledPage.coerceIn(dataset.indices)].id
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
     var lastVisitedMediaId by rememberSaveable(initial.key) { mutableIntStateOf(0) }
-    LaunchedEffect(settledMediaId) {
-        if (lastVisitedMediaId != settledMediaId) {
-            lastVisitedMediaId = settledMediaId
-            model.recordMediaVisit(settledMediaId)
-            val viewed = dataset[pager.settledPage.coerceIn(dataset.indices)].raw
-            if (viewed.optBoolean("unread")) viewed.optionalInt("notice_id")?.let { id ->
-                model.markNoticesRead(listOf(id)) {
-                if (feed != null) feed.markRead(listOf(id)) else viewed.put("unread", false)
-            }
-            }
+    fun viewed(item: Memory) {
+        if (lastVisitedMediaId == item.id) return
+        lastVisitedMediaId = item.id
+        model.recordMediaVisit(item.id)
+        val notice = item.raw.takeIf { it.optBoolean("unread") }?.optionalInt("notice_id") ?: return
+        model.markNoticesRead(listOf(notice)) {
+            if (feed != null) feed.markRead(listOf(notice)) else item.raw.put("unread", false)
         }
     }
     val detailsScroll = rememberScrollState()
@@ -320,7 +317,9 @@ fun MediaScreen(
                     ) { index ->
                         val active = pager.settledPage == index
                         MediaCanvas(model.api, dataset[index], active, height, if (active) resetZoom else 0,
-                            onPhotoTap = { if (!detailsVisible) controlsHidden = !controlsHidden }) {
+                            onPhotoTap = { if (!detailsVisible) controlsHidden = !controlsHidden },
+                            onDisplayed = if (active && pager.currentPage == index && !pager.isScrollInProgress &&
+                                lifecycle.isAtLeast(Lifecycle.State.RESUMED)) ({ viewed(dataset[index]) }) else null) {
                             if (active) zoomed = it
                         }
                     }
@@ -611,7 +610,8 @@ private fun CaptureDetails(api: YearlyApi, memory: Memory, modifier: Modifier, e
 @Composable
 internal fun MediaCanvas(
     api: YearlyApi, memory: Memory, active: Boolean, height: Dp, resetZoom: Int,
-    inTrash: Boolean = false, onPhotoTap: (() -> Unit)? = null, onZoom: (Boolean) -> Unit,
+    inTrash: Boolean = false, onPhotoTap: (() -> Unit)? = null,
+    onDisplayed: (() -> Unit)? = null, onZoom: (Boolean) -> Unit,
 ) {
     val currentPhotoTap by rememberUpdatedState(onPhotoTap)
     val video = memory.type == "video"
@@ -649,6 +649,14 @@ internal fun MediaCanvas(
     val preparing = play && !rendered && failed.isEmpty()
     val showPlayer = active && play && !(live && ended && stillReady)
     val showPoster = !showPlayer || !rendered
+    // Preloaded neighbors and a URL alone are not a view. Wait for the visible canvas to draw.
+    if (active && onDisplayed != null && (if (showPoster) stillReady else rendered)) {
+        val displayed by rememberUpdatedState(onDisplayed)
+        LaunchedEffect(memory.id) {
+            withFrameNanos { }
+            displayed()
+        }
+    }
     fun replay() {
         if (motionFile == null) {
             playbackError = if (live) "实况照片缺少配对资源。" else "影像原件不可用。"

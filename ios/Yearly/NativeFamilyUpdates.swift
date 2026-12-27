@@ -315,12 +315,12 @@ struct NativeFamilyInbox: View {
                 NativeMediaCollection(session: store.session, initial: item, items: rows, profiles: store.profiles,
                     onSaved: { Task { await load() } },
                     onDeleted: { deleted in rows.removeAll { $0.id == deleted.id }; regroup() },
-                    onViewed: { current in
-                        Task { await read([current]) }
+                    onPage: { current in
                         if !busy, cursor != nil, rows.suffix(5).contains(where: { $0.id == current.id }) {
                             Task { await load(more: true) }
                         }
-                    })
+                    },
+                    onViewed: { current in Task { await read([current]) } })
             }
         }
     }
@@ -352,7 +352,7 @@ struct NativeFamilyInbox: View {
                 let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 10))
                 layout {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(batchSummary?.caption ?? (owner + " 上传了 \(group.items.count) 项")).font(.headline)
+                        Text(batchSummary?.caption ?? (owner + " 上传了 \(group.total) 项")).font(.headline)
                         HStack(spacing: 6) {
                             if let date = first.uploadDate {
                                 Text(date.formatted(.dateTime.month().day().hour().minute().locale(Locale(identifier: "zh_CN"))))
@@ -362,7 +362,8 @@ struct NativeFamilyInbox: View {
                     }
                     if !textSize.isAccessibilitySize { Spacer(minLength: 0) }
                     if group.unread > 0 {
-                        Button("看未读 \(group.unread)") { selection = group.items.first { $0.unread == true } }
+                        let partial = cursor != nil && groups.last?.id == group.id && group.items.count < group.total
+                        Button(partial ? "看未读" : "看未读 \(group.unread)") { selection = group.items.first { $0.unread == true } }
                             .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
                     }
                 }

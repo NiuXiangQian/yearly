@@ -46,6 +46,9 @@ class AlbumNavigationTest {
         rows[0].raw.put("upload_batch_id", first)
         rows[1].raw.put("upload_batch_id", second)
         rows[2].raw.put("upload_batch_id", second)
+        rows.drop(1).forEach { it.raw.put("upload_batch_total", 42) }
+        assertEquals(42, albumGroups(rows.takeLast(2), true, false).single().total)
+        assertEquals(42, albumGroups(rows.takeLast(1), true, false).single().total)
         assertEquals(listOf(1, 2), albumGroups(rows, true, false).map { it.items.size })
     }
 
@@ -119,5 +122,22 @@ class AlbumNavigationTest {
         assertTrue(page.all { it.raw.getBoolean("unread") })
         first.filterUnread(false)
         assertTrue(first.rows.isEmpty())
+    }
+
+    @Test fun timelineShareCarriesOnlyRepresentableScope() {
+        val profiles = listOf(Profile(json("id" to 1, "name" to "禾")), Profile(json("id" to 2, "name" to "满")),
+            Profile(json("id" to 3, "name" to "球", "profile_type" to "pet")))
+        val filter = TimelineFilter(people = setOf(2), year = 2024, end = "2024-02-29")
+        val request = filter.shareInput()
+        assertEquals("2024-01-01", request.start)
+        assertEquals("2024-02-29", request.end)
+        assertEquals(setOf(2), request.selected(profiles))
+        assertTrue(request.selected(profiles.take(1)).isEmpty())
+        assertEquals(setOf(1, 2), TimelineShareInput().selected(profiles))
+        val complex = filter.copy(people = setOf(1, 3), matchAll = true, type = "video", byUpload = true).shareInput()
+        assertEquals(setOf(1, 3), complex.selected(profiles))
+        assertEquals(listOf("人物需同时出现", "媒体类型", "上传日期"), complex.omitted)
+        assertNull(complex.start)
+        assertNull(complex.end)
     }
 }

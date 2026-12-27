@@ -12,7 +12,7 @@ const props = defineProps<{
   autoplay?: boolean;
   loadMotion: (refresh?: boolean) => Promise<MediaResource>;
 }>();
-const emit = defineEmits(["error"]);
+const emit = defineEmits(["load", "error"]);
 const video = ref<HTMLVideoElement>();
 const motion = ref("");
 const playing = ref(false), loading = ref(false), muted = ref(false);
@@ -84,6 +84,7 @@ function showPlaying() {
   if (revealed) {
     if (video.value) video.value.muted = muted.value;
     playing.value = true;
+    emit("load");
   }
 }
 function buffer() {
@@ -194,7 +195,8 @@ onBeforeUnmount(() => {
       <video ref="video" class="live-photo-video" :muted="muted" playsinline
         webkit-playsinline preload="none" aria-hidden="true"
         @playing="showPlaying" @waiting="buffer" @ended="stop" @error="fail" />
-      <img class="live-photo-img" :src="src" :alt="alt || t('实况照片')" draggable="false" @error="emit('error')" />
+      <img class="live-photo-img" :src="src" :alt="alt || t('实况照片')" draggable="false"
+        @load="emit('load')" @error="emit('error')" />
     </div>
     <div class="live-photo-actions">
       <button class="live-photo-badge" :aria-label="label" :aria-pressed="playing"
