@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md">中文</a> · <a href="#gallery">Gallery</a> · <a href="#features">Features</a> · <a href="#quick-start">Setup</a> · <a href="#mobile-installation">Apps</a> · <a href="#deployment-and-maintenance">Deploy</a>
+  <a href="README.md">中文</a> · <a href="#features">Features</a> · <a href="#quick-start">Setup</a> · <a href="#mobile-installation">Apps</a> · <a href="#deployment-and-maintenance">Deploy</a>
 </p>
 
 <p align="center">
@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <sub>Album timeline　·　Photo viewer　·　Journal</sub>
+  <sub>Timeline · Photo viewer · Journal · <a href="#gallery">More screens</a></sub>
 </p>
 
 ## Gallery
@@ -26,7 +26,7 @@
 Expand a section and select a screenshot to see it at full size.
 
 <details>
-<summary><strong>New uploads, family albums and profiles</strong></summary>
+<summary><strong>Updates and family profiles</strong></summary>
 
 <p align="center">
   <a href="docs/images/demo-ios-updates.png"><img src="docs/images/preview/ios-updates.webp" width="32%" alt="Uploads grouped by batch with dots on unseen photos"></a>
@@ -37,7 +37,7 @@ Expand a section and select a screenshot to see it at full size.
 </details>
 
 <details>
-<summary><strong>Photo map, search and smart organization</strong></summary>
+<summary><strong>Map, search and organization</strong></summary>
 
 <p align="center">
   <a href="docs/images/demo-ios-map.png"><img src="docs/images/preview/ios-map.webp" width="32%" alt="Photo map with grouped thumbnails and a list of places"></a>
@@ -48,7 +48,7 @@ Expand a section and select a screenshot to see it at full size.
 </details>
 
 <details>
-<summary><strong>Batch uploads, sharing and guest preview</strong></summary>
+<summary><strong>Uploads and guest preview</strong></summary>
 
 <p align="center">
   <a href="docs/images/demo-ios-upload.png"><img src="docs/images/preview/ios-upload.webp" width="32%" alt="Four photos ready for upload with a selected profile and batch name"></a>
@@ -59,7 +59,7 @@ Expand a section and select a screenshot to see it at full size.
 </details>
 
 <details>
-<summary><strong>Web sharing · The read-only timeline your guests see</strong></summary>
+<summary><strong>Shared timeline on the web</strong></summary>
 
 <a href="docs/images/demo-share-en.png"><img src="docs/images/demo-share-en.png" width="100%" alt="Read-only timeline for guests with photos, a video, a Live Photo and a journal grouped by date"></a>
 

@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="README.en.md">English</a> · <a href="#界面预览">预览</a> · <a href="#功能">功能</a> · <a href="#快速开始">快速开始</a> · <a href="#手机安装">客户端</a> · <a href="#部署与维护">部署</a>
+  <a href="README.en.md">English</a> · <a href="#功能">功能</a> · <a href="#快速开始">快速开始</a> · <a href="#手机安装">安装</a> · <a href="#部署与维护">部署</a>
 </p>
 
 <p align="center">
@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <sub>相册时间线　·　全屏看图　·　成长日记</sub>
+  <sub>相册时间线 · 全屏看图 · 成长日记 · <a href="#界面预览">更多截图</a></sub>
 </p>
 
 ## 界面预览
