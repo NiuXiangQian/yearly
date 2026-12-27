@@ -540,16 +540,30 @@ final class TimelineRailUITests: XCTestCase {
     func testFavoritePinMovesItemAboveItsDayAndBack() {
         launch()
         app.buttons["timeline-favorites"].tap()
-        let one = app.buttons["favorite-pin-1"]
-        let two = app.buttons["favorite-pin-2"]
+        let one = app.buttons["album-item-media-1"]
+        let two = app.buttons["album-item-media-2"]
+        let action = app.buttons["media-favorite-pin"]
         XCTAssertTrue(two.waitForExistence(timeout: 6))
-        XCTAssertEqual(two.label, "置顶")
+        XCTAssertFalse(app.buttons["置顶"].exists)
+        XCTAssertFalse(app.buttons["favorite-pin-2"].exists)
         XCTAssertEqual(two.frame.midY, one.frame.midY, accuracy: 1)
         two.tap()
-        XCTAssertTrue(two.wait(for: \.label, toEqual: "取消置顶", timeout: 6))
+        XCTAssertTrue(action.waitForExistence(timeout: 6))
+        XCTAssertEqual(action.label, "置顶")
+        action.tap()
+        XCTAssertTrue(action.wait(for: \.label, toEqual: "取消置顶", timeout: 6))
+        app.buttons["media-close"].tap()
+        XCTAssertTrue(two.waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["取消置顶"].exists)
+        XCTAssertFalse(app.buttons["置顶"].exists)
         XCTAssertLessThan(two.frame.midY, one.frame.midY)
         two.tap()
-        XCTAssertTrue(two.wait(for: \.label, toEqual: "置顶", timeout: 6))
+        XCTAssertTrue(action.waitForExistence(timeout: 6))
+        XCTAssertEqual(action.label, "取消置顶")
+        action.tap()
+        XCTAssertTrue(action.wait(for: \.label, toEqual: "置顶", timeout: 6))
+        app.buttons["media-close"].tap()
+        XCTAssertTrue(two.waitForExistence(timeout: 6))
         XCTAssertEqual(two.frame.midY, one.frame.midY, accuracy: 1)
     }
 

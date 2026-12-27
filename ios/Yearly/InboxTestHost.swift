@@ -288,6 +288,11 @@ private final class InboxHTTP: URLProtocol {
         case "/yearly/api/media/2/favorite/pin" where Self.rail:
             Self.pinned = request.httpMethod == "PUT"
             return ["is_pinned": Self.pinned]
+        case "/yearly/api/media/2" where Self.rail:
+            var item = photo(2)
+            item["is_favorite"] = true
+            item["is_pinned"] = Self.pinned
+            return item
         case "/yearly/api/timeline" where Self.rail && url.query?.contains("favorites_only=true") == true:
             var first = photo(1)
             var second = photo(2)

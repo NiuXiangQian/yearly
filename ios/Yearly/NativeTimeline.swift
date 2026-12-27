@@ -262,8 +262,6 @@ struct NativeTimelineView: View {
     @State private var chosen: [NativeTimelineItem] = []
     @State private var selectionLimit = false
     @State private var selectedItem: NativeTimelineItem?
-    @State private var pinningID: Int?
-    @State private var pinError = ""
     @State private var dragToken = UUID().uuidString
     @State private var showingTrash = false
     @State private var showingBatches = false
@@ -691,35 +689,6 @@ struct NativeTimelineView: View {
         }
     }
 
-    private func pinButton(_ item: NativeTimelineItem) -> some View {
-        let pinned = item.is_pinned == true
-        return Button {
-            guard pinningID == nil else { return }
-            pinningID = item.id
-            Task {
-                defer { pinningID = nil }
-                do {
-                    try await store.session.setFavoritePin(item.id, pinned: !pinned)
-                    await store.reloadLoadedPages()
-                    if !pinned && store.error.isEmpty { returnToTimelineStart() }
-                } catch is CancellationError { }
-                catch { pinError = friendly(error) }
-            }
-        } label: {
-            Group {
-                if pinningID == item.id { ProgressView().tint(.white) }
-                else { Image(systemName: pinned ? "pin.fill" : "pin").font(.system(size: 15, weight: .semibold)) }
-            }
-            .foregroundStyle(.white).frame(width: 30, height: 30)
-            .background(pinned ? NativeTheme.accent : Color.black.opacity(0.54), in: Circle())
-            .frame(width: 44, height: 44).contentShape(Rectangle())
-        }
-        .buttonStyle(.plain).disabled(pinningID != nil || store.loading)
-        .accessibilityLabel(pinned ? "取消置顶" : "置顶")
-        .accessibilityValue(item.label)
-        .accessibilityIdentifier("favorite-pin-\(item.id)")
-    }
-
     private func daySection(_ date: String?, items dayItems: [NativeTimelineItem]) -> some View {
         let pinned = date == nil
         let day = date ?? "pinned"
@@ -839,7 +808,12 @@ struct NativeTimelineView: View {
                             }
                         }
                         .overlay(alignment: .bottomLeading) {
-                            if store.favoritesOnly && !selecting { pinButton(item) }
+                            if pinned && !selecting {
+                                Image(systemName: "pin.fill")
+                                    .font(.caption.weight(.semibold)).foregroundStyle(.white)
+                                    .frame(width: 26, height: 26).background(NativeTheme.accent, in: Circle())
+                                    .padding(6).allowsHitTesting(false).accessibilityHidden(true)
+                            }
                         }
                         if let key = item.capture_stack, let group = stacks.groups[key] {
                             shotActions(item: item, key: key, count: group.count, day: day)
@@ -1433,9 +1407,6 @@ struct NativeTimelineView: View {
                 }
             }
             .alert("一次最多选择 \(NativeTimelineSwipeRange.limit) 项", isPresented: $selectionLimit) { Button("知道了", role: .cancel) { } }
-            .alert("置顶操作失败", isPresented: Binding(get: { !pinError.isEmpty }, set: { if !$0 { pinError = "" } })) {
-                Button("好", role: .cancel) {}
-            } message: { Text(pinError) }
             .sheet(item: $shareRequest) { request in
                 NativeSharingView(session: store.session, day: request.day, selectedItems: request.items, input: request.scope)
             }
@@ -1666,6 +1637,7 @@ private struct NativeTimelineMediaPager: View {
                     next: activeIndex + 1 < pages.count || store.cursor != nil ? { move(1) } : nil,
                     onSaved: { Task { await store.reloadLoadedPages() } },
                     onDeleted: { remove(item) },
+                    allowsPinning: store.favoritesOnly,
                     offersArchive: !store.isFocused || store.showingUploads,
                     onArchiveMoved: onArchiveMoved,
                     previousItem: activeIndex > 0 ? pages[activeIndex - 1] : nil,
@@ -1812,6 +1784,7 @@ struct NativeMediaDetail: View {
     let next: (() -> Void)?
     let onSaved: () -> Void
     let onDeleted: () -> Void
+    var allowsPinning = false
     var offersArchive = false
     var onArchiveMoved: ((NativeTimelineItem) -> Void)? = nil
     var initialPlaybackSeconds: Double? = nil
@@ -1827,6 +1800,13 @@ struct NativeMediaDetail: View {
     @State private var displayedMediaID: Int?
     @State private var reportedMediaID: Int?
     @State private var draggingPage = false
+    @State private var savingPin = false
+    @State private var pinOverride: (id: Int, value: Bool)?
+    @State private var pinError = ""
+    private var isPinned: Bool {
+        if let pinOverride, pinOverride.id == initial.id { return pinOverride.value }
+        return item.is_pinned ?? initial.is_pinned ?? false
+    }
     @State private var savingFavorite = false
     @State private var favoriteOverride: (id: Int, value: Bool)?
     @State private var favoriteError = ""
@@ -1949,6 +1929,8 @@ struct NativeMediaDetail: View {
             .task(id: initial.id) {
                 if activeMediaID == initial.id, playback?.player != nil { return }
                 if activeMediaID != initial.id {
+                    pinOverride = nil
+                    pinError = ""
                     favoriteOverride = nil
                     favoriteError = ""
                     activeMediaID = initial.id
@@ -1966,7 +1948,7 @@ struct NativeMediaDetail: View {
                 detailError = ""
                 guard !inTrash else { return }
                 do {
-                    let current: NativeTimelineItem = try await session.get("/media/\(initial.id)")
+                    let current: NativeTimelineItem = try await session.get("/media/\(initial.id)", refresh: allowsPinning)
                     try Task.checkCancellation()
                     detail = current
                     startAutomaticPlaybackIfNeeded()
@@ -1976,6 +1958,9 @@ struct NativeMediaDetail: View {
                 Button("重试") { saveFavorite(!isFavorite) }
                 Button("取消", role: .cancel) {}
             } message: { Text(favoriteError) }
+            .alert("置顶操作失败", isPresented: Binding(get: { !pinError.isEmpty }, set: { if !$0 { pinError = "" } })) {
+                Button("好", role: .cancel) {}
+            } message: { Text(pinError) }
             .alert("暂时无法操作", isPresented: $deleteUnavailable) {
                 Button("好", role: .cancel) {}
             }
@@ -2110,9 +2095,19 @@ struct NativeMediaDetail: View {
                     .opacity(savingFavorite ? 0.35 : 1)
                     .overlay { if savingFavorite { ProgressView().tint(.white) } }
             }
-            .disabled(savingFavorite || item.is_favorite == nil)
+            .disabled(savingFavorite || savingPin || item.is_favorite == nil)
             .accessibilityLabel(savingFavorite ? "正在保存收藏" : isFavorite ? "取消收藏" : "收藏")
             .accessibilityIdentifier("media-favorite")
+            if allowsPinning && isFavorite {
+                Button { savePin(!isPinned) } label: {
+                    actionLabel(isPinned ? "取消置顶" : "置顶", isPinned ? "pin.fill" : "pin")
+                        .opacity(savingPin ? 0.35 : 1)
+                        .overlay { if savingPin { ProgressView().tint(.white) } }
+                }
+                .disabled(savingPin || savingFavorite)
+                .accessibilityLabel(isPinned ? "取消置顶" : "置顶")
+                .accessibilityIdentifier("media-favorite-pin")
+            }
             Button { stop(); showingNotes = true } label: {
                 actionLabel("补记", "text.bubble")
             }.accessibilityLabel("家人补记").accessibilityIdentifier("media-notes")
@@ -2142,15 +2137,34 @@ struct NativeMediaDetail: View {
         }.frame(maxWidth: .infinity, minHeight: 48).contentShape(Rectangle())
     }
 
+    private func savePin(_ value: Bool) {
+        guard allowsPinning, isFavorite, !savingFavorite, !savingPin else { return }
+        let id = initial.id
+        savingPin = true
+        Task {
+            defer { savingPin = false }
+            do {
+                try await session.setFavoritePin(id, pinned: value)
+                if activeMediaID == id { pinOverride = (id, value) }
+                // Refresh the grid while keeping the open pager on the same media.
+                onSaved()
+            } catch is CancellationError { }
+            catch { if activeMediaID == id { pinError = friendly(error) } }
+        }
+    }
+
     private func saveFavorite(_ value: Bool) {
-        guard !inTrash, !savingFavorite, value != isFavorite else { return }
+        guard !inTrash, !savingFavorite, !savingPin, value != isFavorite else { return }
         let id = initial.id
         savingFavorite = true
         Task {
             defer { savingFavorite = false }
             do {
                 try await session.setFavorite(id, to: value)
-                if activeMediaID == id { favoriteOverride = (id, value) }
+                if activeMediaID == id {
+                    favoriteOverride = (id, value)
+                    if !value { pinOverride = (id, false) }
+                }
             } catch {
                 if activeMediaID == id { favoriteError = friendly(error) }
             }
