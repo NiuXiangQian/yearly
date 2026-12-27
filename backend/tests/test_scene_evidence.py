@@ -61,8 +61,11 @@ def test_fast_plan_never_drops_query_constraints():
     assert (plan.start, plan.end, plan.media_type) == (date(2025, 6, 1), date(2025, 8, 31), "live_photo")
     assert plan.profile_ids == [1] and intent.subject == "child"
     assert ai.interaction_plan("宝宝吃苹果", people, today)[0].profile_ids == []
+    night, action = ai.interaction_plan("夜里宝宝吃苹果", people, today)
+    assert night.conditions == [ai.SceneCondition(kind="night", mention="夜里")]
+    assert action == index.parse_interaction("宝宝吃苹果")
     for text in ("小禾吃苹果", "宝宝没吃苹果", "在公园吃苹果", "宝宝吃苹果和梨", "宝宝吃苹果派",
-                 "夜里宝宝吃苹果", "2025年2月29日宝宝吃苹果", "小狗在草地奔跑", "宝宝在推车里睡觉"):
+                 "2025年2月29日宝宝吃苹果", "小狗在草地奔跑", "宝宝在推车里睡觉"):
         assert ai.interaction_plan(text, people, today) == (None, None)
 
 
