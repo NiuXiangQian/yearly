@@ -305,6 +305,7 @@ private struct UploadTaskMedia: View {
     @ViewBuilder private var previewContent: some View {
         if let player {
             VideoPlayer(player: player)
+                .modifier(NativeVideoLoop(player: active && item.mediaType == "video" ? player : nil))
         } else if case let .image(image) = content {
             Image(uiImage: image).resizable().scaledToFit()
                 .accessibilityLabel("照片预览")

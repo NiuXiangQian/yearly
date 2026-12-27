@@ -409,7 +409,7 @@ private fun GuestPhoto(api: YearlyApi, row: JSONObject, active: Boolean) {
             val source = url
             if (source != null && play && active) {
                 NativePlayer(source, rendered = true, onFirstFrame = {}, onEnd = {},
-                    onError = { error = it; play = false }, controls = true)
+                    onError = { error = it; play = false }, controls = true, loopVideo = video)
             } else if (fileId != null) {
                 PreviewImage(api, memory, Modifier.fillMaxSize(), if (video || !active) "thumbnail" else "preview",
                     showBadge = false, contentScale = ContentScale.Fit, backdrop = Color.Black, fileId = fileId)

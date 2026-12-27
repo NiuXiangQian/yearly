@@ -83,6 +83,9 @@ verify() {
     "$IOS_ROOT/Yearly/OriginalMetadata.swift" "$IOS_ROOT/Yearly/NativePreviewEncoder.swift" \
     "$IOS_ROOT/Tests/SharedMediaFixtures.swift" "$IOS_ROOT/Tests/NativePreviewExportTests.swift" -o "$BUILD_ROOT/preview-export-tests"
   "$BUILD_ROOT/preview-export-tests"
+  swiftc "$IOS_ROOT/Yearly/UploadCore.swift" "$IOS_ROOT/Yearly/NativeVideoLoop.swift" \
+    "$IOS_ROOT/Tests/SharedMediaFixtures.swift" "$IOS_ROOT/Tests/NativeVideoLoopTests.swift" -o "$BUILD_ROOT/video-loop-tests"
+  "$BUILD_ROOT/video-loop-tests"
   swiftc -parse-as-library "$IOS_ROOT/Tests/ShareActivationTests.swift" -o "$BUILD_ROOT/share-activation-tests"
   "$BUILD_ROOT/share-activation-tests" "$IOS_ROOT/YearlyShare/Info.plist" "$IOS_ROOT/YearlyAction/Info.plist"
 }

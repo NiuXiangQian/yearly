@@ -374,6 +374,7 @@ private struct NativeGuestDetail: View {
                 ZStack {
                     if let player, active {
                         VideoPlayer(player: player)
+                            .modifier(NativeVideoLoop(player: entry.media_type == "video" ? player : nil))
                     } else if let file = entry.thumbnail_file_id {
                         NativeMediaImage(session: session, mediaID: entry.id, fileID: file,
                             purpose: entry.media_type == "video" ? "thumbnail" : "preview",

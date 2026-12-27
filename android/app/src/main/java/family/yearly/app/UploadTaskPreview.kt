@@ -134,7 +134,7 @@ private fun UploadPreviewMedia(
                 current is UploadPreviewSource.Archived -> MediaCanvas(api, current.memory, true, maxHeight, resetZoom, onZoom = onZoom)
                 current is UploadPreviewSource.Local && current.video -> key(current.uri, attempt) {
                     NativePlayer(current.uri.toString(), rendered = true, onFirstFrame = {}, onEnd = {},
-                        onError = { failed = true }, controls = true, autoPlay = false)
+                        onError = { failed = true }, controls = true, loopVideo = entry.type == "video", autoPlay = false)
                 }
                 current is UploadPreviewSource.Local -> AsyncImage(current.uri, "照片预览", Modifier.fillMaxSize(),
                     contentScale = ContentScale.Fit, onError = { failed = true })

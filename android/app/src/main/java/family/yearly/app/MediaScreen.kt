@@ -725,7 +725,7 @@ internal fun MediaCanvas(
                 key(restart, url) {
                     NativePlayer(
                         url, rendered, onFirstFrame = { rendered = true }, onEnd = { ended = true },
-                        onError = { playbackError = it; play = false; rendered = false }, controls = video,
+                        onError = { playbackError = it; play = false; rendered = false }, controls = video, loopVideo = video,
                         startMs = if (video) (memory.raw.optDouble("search_hit_seconds", 0.0) * 1000).toLong() else 0L,
                     )
                 }
@@ -810,7 +810,7 @@ private fun previewImageKey(api: YearlyApi, mediaId: Int, fileId: Int?, purpose:
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal fun NativePlayer(
     url: String, rendered: Boolean, onFirstFrame: () -> Unit, onEnd: () -> Unit, onError: (String) -> Unit, controls: Boolean,
-    autoPlay: Boolean = true,
+    loopVideo: Boolean, autoPlay: Boolean = true,
     startMs: Long = 0L,
 ) {
     val context = LocalContext.current
@@ -818,18 +818,23 @@ internal fun NativePlayer(
     val firstFrame by rememberUpdatedState(onFirstFrame)
     val currentEnd by rememberUpdatedState(onEnd)
     val currentError by rememberUpdatedState(onError)
-    val player = remember(url, autoPlay, startMs) {
+    val player = remember(url, autoPlay, startMs, lifecycle, loopVideo) {
         ExoPlayer.Builder(context).build().apply {
             setMediaItem(MediaItem.fromUri(url), startMs.coerceAtLeast(0L))
             prepare()
             playWhenReady = autoPlay
         }
     }
+    var wantsPlayback by remember(player) { mutableStateOf(player.playWhenReady) }
     DisposableEffect(player, lifecycle) {
+        val loop = if (loopVideo) VideoLoop(player) else null
         val listener = object : Player.Listener {
             override fun onRenderedFirstFrame() { firstFrame() }
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                wantsPlayback = playWhenReady
+            }
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_ENDED) currentEnd()
+                if (loop == null && playbackState == Player.STATE_ENDED) currentEnd()
             }
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                 currentError("视频播放失败，请重试。")
@@ -840,19 +845,30 @@ internal fun NativePlayer(
         lifecycle.addObserver(observer)
         onDispose {
             lifecycle.removeObserver(observer)
+            loop?.close()
             player.removeListener(listener)
             player.release()
         }
     }
+    // Media3 otherwise dims every short clip with its controls at each ending.
+    val autoShow = !loopVideo || !wantsPlayback
     AndroidView(
         factory = {
             (android.view.LayoutInflater.from(it).inflate(R.layout.media_preview_player, android.widget.FrameLayout(it), false) as PlayerView).apply {
-                this.player = player
+                controllerAutoShow = autoShow
                 useController = controls && rendered
+                this.player = player
                 if (useController && !autoPlay) showController()
             }
         },
-        update = { it.player = player; it.useController = controls && rendered },
+        update = {
+            it.player = player
+            it.useController = controls && rendered
+            if (it.controllerAutoShow != autoShow) {
+                it.controllerAutoShow = autoShow
+                if (autoShow) it.showController()
+            }
+        },
         modifier = Modifier.fillMaxSize().graphicsLayer { alpha = if (rendered) 1f else 0f },
     )
 }

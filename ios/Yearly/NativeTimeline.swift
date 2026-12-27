@@ -1959,7 +1959,8 @@ struct NativeMediaDetail: View {
                     }
                 }
             }
-            .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime).receive(on: DispatchQueue.main)) { notification in
+            .modifier(NativeVideoLoop(player: item.media_type == "video" && playback?.mediaID == item.id ? playback?.player : nil))
+            .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification).receive(on: DispatchQueue.main)) { notification in
                 guard item.media_type == "live_photo", playback?.mediaID == item.id,
                       playback?.phase == .visible, let ended = notification.object as? AVPlayerItem,
                       ended === playback?.player?.currentItem else { return }
