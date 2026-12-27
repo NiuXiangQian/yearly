@@ -111,6 +111,7 @@ def test_local_stream_then_all_evidence_and_semantic_candidates(context, provide
         "婴儿推车里放着睡衣。",
         "坐在车里的大人。",
         "小家伙在被褥里发出轻微鼾声。",  # weak paraphrase in sparse sentence results
+        "从窗外照到床单上的日光。",  # strong semantic decoy without an actor
     ]
     ids = []
     for caption in captions:
@@ -133,23 +134,23 @@ def test_local_stream_then_all_evidence_and_semantic_candidates(context, provide
         assert set(scope) == set(ids)
         calls.append("vector")
         if value[0] == 1:
-            return [(ids[k], .83) for k in (3, 4, 5)] + [(ids[7], .37)]
+            return [(ids[k], .83) for k in (3, 4, 5, 8)] + [(ids[7], .37)]
         return [(ids[k], .83) for k in (2, 4)]
 
     def judge(db, system, content, schema):
         assert schema == ai.SceneChoices
         calls.append("judge")
         entries = json.loads(content)["records"]
-        original = {captions.index(row["description"].removeprefix("画面：")): row["n"] for row in entries}
-        # Sleepwear alone conflicts with the sleep request and need not be transmitted.
-        assert 5 not in original
-        assert set(original) == {1, 2, 3, 4, 7}
+        original = {captions.index(row["description"].removeprefix("1 ")): row["n"] for row in entries}
+        # The seated child eating and the sleepwear prop are locally ruled out.
+        assert {4, 5}.isdisjoint(original)
+        assert set(original) == {1, 2, 3, 7, 8}
         assert json.loads(content)["required"] == ["床", "睡觉"]
-        return schema(direct=[{"n": original[1], "evidence": ["枕头", "闭着双眼"]},
-                              {"n": original[3], "evidence": ["柔软的毯子", "安静"]}],
-                      related=[{"n": original[2], "evidence": ["被褥", "呼吸均匀"]},
-                               {"n": original[7], "evidence": ["被褥", "鼾声"]}],
-                      exclude=[original[4]])
+        return schema(direct=[{"n": original[1], "evidence": [1]},
+                              {"n": original[3], "evidence": [1]}],
+                      related=[{"n": original[2], "evidence": [1]},
+                               {"n": original[7], "evidence": [1]}],
+                      exclude=[original[8]])
 
     monkeypatch.setattr(ai, "embed_texts", embeddings)
     monkeypatch.setattr(vector_index.index, "search", search)
@@ -185,14 +186,12 @@ def test_omitted_or_duplicate_decisions_are_rechecked_and_page_stays_current(con
     def judge(db, system, content, schema, *, model=None):
         records = json.loads(content)["records"]
         calls.append([r["description"][-1] for r in records])
-        assert schema == ai.SceneChoices
-        if len(calls) == 1:
+        if schema == ai.SceneChoices:
             assert len(records) == 3
-            return schema(direct=[{"n": n, "evidence": ["窗边", "嘴角上扬"]} for n in [1, 2, 98]],
+            return schema(direct=[{"n": n, "evidence": [2]} for n in [1, 2, 98]],
                           related=[], exclude=[2])
-        assert len(records) == 2
-        return schema(direct=[{"n": 1, "evidence": ["窗边", "嘴角上扬"]}],
-                      related=[{"n": 2, "evidence": ["窗边", "嘴角上扬"]}], exclude=[])
+        assert schema == ai.ActionCorrections and len(records) == 2
+        return schema(corrections=[{"n": 1, "relevance": "direct"}, {"n": 2, "relevance": "related"}])
 
     monkeypatch.setattr(ai, "chat", judge)
     monkeypatch.setattr(ai, "PAGE_SIZE", 2)
@@ -261,12 +260,16 @@ def test_strong_indirect_evidence_can_survive_a_missed_vote(query, caption):
     assert natural.supported_alternative(scene, caption)
 
 
-def test_grounding_is_per_condition_and_does_not_bridge_a_cut():
-    scene = natural.parse("小孩在床上笑")
-    assert natural.grounded(scene, "[0.0s] 孩子趴在床单上。[1.2s] 小孩微笑。", ["床单", "微笑"])
-    assert not natural.grounded(scene, "孩子趴在床单上。画面切换：小孩在外面微笑。", ["床单", "微笑"])
-    assert not natural.grounded(scene, "孩子趴在床单上。", ["床单", "微笑"])
-    assert not natural.grounded(scene, "孩子趴在床单上。", ["床单"])
+def test_references_must_exist_in_the_record_and_do_not_bridge_a_cut():
+    parts = list(natural.passages("[0.0s] 孩子趴在床单上。[1.2s] 小孩微笑。"))
+    assert natural.grounded(parts, [1, 2])
+    assert natural.grounded(parts, [1, 1, 2])
+    assert natural.grounded(parts, [2])
+    assert not natural.grounded(parts, [0])
+    assert not natural.grounded(parts, [1, 3])
+    assert not natural.grounded(parts, [])
+    cuts = list(natural.passages("孩子趴在床单上。画面切换：小孩在外面微笑。"))
+    assert not natural.grounded(cuts, [1, 2])
 
 
 def test_unconfirmed_search_checks_small_batch_first_and_drains_all(context, provider, monkeypatch):
@@ -284,7 +287,7 @@ def test_unconfirmed_search_checks_small_batch_first_and_drains_all(context, pro
         if len(records) > 6:
             waiting.set()
             assert release.wait(timeout=8)
-        return schema(direct=[{"n": r["n"], "evidence": ["戴着棉帽", "面向镜头"]} for r in records],
+        return schema(direct=[{"n": r["n"], "evidence": [1]} for r in records],
                       related=[], exclude=[])
 
     monkeypatch.setattr(ai, "chat", judge)
@@ -301,14 +304,17 @@ def test_unconfirmed_search_checks_small_batch_first_and_drains_all(context, pro
     assert tail[-1].data["item_ids"] == ids[::-1][:20]
 
 
-def test_bad_quotes_are_rechecked_and_never_mark_a_search_as_complete(context, provider, monkeypatch):
+def test_bad_references_are_rechecked_and_unresolved_verdicts_do_not_finish(context, provider, monkeypatch):
     mid = upload(context)["media_id"]
     add_index(context, mid, "小孩身旁放着毛线帽，面向镜头。")
     attempts = []
 
-    def judge(db, system, content, schema):
+    def judge(db, system, content, schema, *, model=None):
         attempts.append(len(json.loads(content)["records"]))
-        return schema(direct=[{"n": 1, "evidence": ["戴着帽子", "看镜头"]}], related=[], exclude=[])
+        if schema == ai.SceneChoices:
+            return schema(direct=[{"n": 1, "evidence": [1, 42]}], related=[], exclude=[])
+        assert schema == ai.ActionCorrections
+        return schema(corrections=[])
 
     monkeypatch.setattr(ai, "chat", judge)
     with context.db() as db:
@@ -316,3 +322,15 @@ def test_bad_quotes_are_rechecked_and_never_mark_a_search_as_complete(context, p
     assert attempts == [1, 1]
     assert [e.event for e in events if e.event != "stage"] == ["error"]
     assert events[-1].data["status"] == 502
+
+
+def test_environment_can_span_a_continuous_pan_but_never_a_scene_cut():
+    _, scene = scene_request("晚上街上的灯光")
+    still = "摊位前有大人抱着婴儿，背景灯光照亮商铺。"
+    motion = "夜晚街头，成人抱着小孩，行人从后面走过。"
+    continuous = still + "实况动态：" + motion
+    switched = still + "画面切换：" + motion
+    assert natural.compare(scene, continuous, scene_index.evidence(continuous)) == "direct"
+    assert natural.compare(scene, switched, scene_index.evidence(switched)) == "review"
+    assert natural.contradicts(scene, "夜间室内，餐桌上的蛋糕有两根点燃的蜡烛。")
+    assert not natural.contradicts(scene, "室内望向窗外，巷道上的车灯连成线。")

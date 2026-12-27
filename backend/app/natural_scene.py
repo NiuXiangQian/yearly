@@ -34,7 +34,7 @@ PLACES = {
     "water": ("泳池|游泳池|水池|水里|水中", "池水|泳道", "浴池|浴缸|浴盆|水面|泳圈"),
     "bath": ("浴盆|浴缸|澡盆|洗澡盆", "澡桶|浴桶", "浴池|浴室|洗浴|水盆"),
     "shore": ("沙滩|海边|海滩|海岸|海滨", "海浪|海水|海面", "沙地|浪花|海湾|礁石"),
-    "street": ("街道|街边|街上|路边|路上|马路|街头|道路", "街景|公路|车道|人行道", "路灯|斑马线|店铺|沿街|行人"),
+    "street": ("街道|街边|街上|路边|路上|马路|街头|道路", "街景|公路|车道|人行道|巷道|街巷|街区|小巷", "路灯|斑马线|店铺|沿街|行人|路面|步道|车灯|商铺"),
     "park": ("公园|游乐园|游乐场|乐园", "园区", "步道|绿地|长椅|滑梯|秋千"),
     "outdoor": ("户外|室外|外面", "露天|野外", "天空|围栏|树木|步道|阳光下"),
     "indoor": ("室内|屋里|屋内|房间里", "房间内|卧室|客厅", "墙壁|地板|窗帘|墙面|天花板"),
@@ -149,6 +149,10 @@ class Scene:
     @property
     def situated(self):
         return len(self.cues) == 2 and any(c.key in PLACE_KEYS for c in self.cues)
+
+    @property
+    def scenery(self):
+        return not self.subject and all(c.key in PLACE_KEYS or c.key == "lights" for c in self.cues)
 
     @property
     def focus(self):
@@ -266,7 +270,7 @@ def same_scene(scene, shot):
             return False
         shot = shot[:boundary]
     actors = set(index._actors(shot))
-    if len(actors) > 1 or (scene.subject and actors != {scene.subject}):
+    if (not scene.scenery and len(actors) > 1) or (scene.subject and actors != {scene.subject}):
         return False
     spans = []
     for cue in scene.cues:
@@ -285,7 +289,7 @@ def same_scene(scene, shot):
             break
         else:
             return False
-    return max(spans) - min(spans) <= 96
+    return scene.scenery or max(spans) - min(spans) <= 96
 
 
 def compare(scene, caption, facts):
@@ -302,7 +306,10 @@ def compare(scene, caption, facts):
     if missing and scene.subject and scene.subject not in facts.subjects:
         return "semantic"
     if explicit and (not scene.subject or scene.subject in facts.subjects):
-        if any(same_scene(scene, shot) for shot in SHOTS.split(caption)):
+        # Scenery can remain visible for a whole Live Photo or continuous
+        # video, even while the camera pans. Keep actual scene cuts separate.
+        split = TRANSITION if scene.scenery else SHOTS
+        if any(same_scene(scene, shot) for shot in split.split(caption)):
             return "direct"
     return "review"
 
@@ -328,10 +335,13 @@ def candidates(states, sentence, focus, minimum, margin):
 
 # A visual match can be described in a different vocabulary. Veto positive
 # contradictions, not a low vector score or a missing literal word.
+TRANSITION = re.compile(r"(?:镜头切换|画面切换|转场到)[：:]?")
 CUT = re.compile(r"(?:实况动态|连续预览|动态画面|静态画面|镜头切换|画面切换|转场到)[：:]?")
+STREET_CONTEXT = re.compile(r"街|路|人行|车道|车灯|巷|步道|斑马线|商铺|店铺|红绿灯|交通灯|车辆|广场|道路|行人|车流|沿途|市集|摊位|集市")
+OTHER_VIEW = re.compile(r"室内|餐桌|蛋糕|房间|烛光|室内灯|顶灯|仰拍|城楼|屋顶|建筑|城墙|栏杆|立柱|城门|大殿|卧室")
 CLOSED = re.compile(r"闭(?:着|上|紧|合着|起)?(?:双|两)?眼|闭目|(?:双眼|眼睛|双眸|眼皮|眼睑|眼).{0,3}(?:闭合|紧闭|合上|紧合|阖上)|合上.{0,2}眼|眼睛闭着|阖眼")
-ASLEEP = re.compile(r"睡着|入睡|熟睡|睡眠(?!袋)|安睡|打盹|睡梦|酣睡|沉睡|小憩|睡觉|午睡|睡在|睡得|睡了|打鼾|鼾声|呼吸均匀")
-AWAKE = re.compile(r"眨眼|眯眼|睁|眼睛?眯|眼睛?(?:半|微)闭|清醒|注视|看向|盯着|张望|玩耍|玩弄|抓握|拿起|挥手|睡衣|睡袋")
+ASLEEP = re.compile(r"睡着|入睡|熟睡|睡眠(?!袋)|安睡|打盹|睡梦|酣睡|沉睡|小憩|睡觉|午睡|睡在|睡得|睡了|打鼾|鼾声|呼吸均匀|瞌睡|昏昏欲睡|小睡|安眠|熟眠|睡意|入梦|酣眠|打哈欠|呼呼大睡|头部垂|眼皮下垂|眼睛略闭|打盹儿|睡姿|休息")
+AWAKE = re.compile(r"眨眼|眯眼|睁|眼睛?眯|眼睛?(?:半|微)闭|清醒|注视|看向|盯着|张望|玩耍|玩弄|抓握|拿起|挥手|睡衣|睡袋|张嘴|转头|头转|坐在|踢腿|伸腿|挥动|抬高")
 IN_ARMS = re.compile(r"抱在怀|抱在身前|睡在怀|躺在怀|搂在怀|坐在腿|靠在.{0,4}肩|抱着.{0,6}(?:宝宝|婴儿|小孩)")
 OTHER_SEAT = re.compile(r"车内座椅|安全座椅|汽车后排|车窗|安全座|婴儿床|病床|摇篮")
 IN_CART = re.compile(r"(?:婴儿车|推车|童车|伞车)(?:内|里|中)|躺在.{0,8}(?:推车|婴儿车)|带轮.{0,6}座椅|推车式|车篷|车把|遮阳篷")
@@ -345,6 +355,8 @@ STRIDE = re.compile(r"迈步|快步|小跑|疾驰|飞奔|穿过(?:一片)?(?:草
 
 def contradicts(scene, caption):
     keys = {c.key for c in scene.cues}
+    if "street" in keys and OTHER_VIEW.search(caption) and not STREET_CONTEXT.search(caption):
+        return True
     if "sleep" in keys:
         if not ASLEEP.search(caption) and not CLOSED.search(caption) and AWAKE.search(caption):
             return True
@@ -383,14 +395,17 @@ def supported_alternative(scene, caption):
     return False
 
 
-def grounded(scene, caption, quotes):
-    if len(quotes) != len(scene.cues):
+def passages(caption):
+    """Group source sentences by continuous shot, with local reference numbers."""
+    for section, text in enumerate(CUT.split(caption)):
+        for line in re.split(r"(?<=。)|\n+|(?=\[\d+(?:\.\d+)?s\]|\b\d+(?:\.\d+)?秒[：:])", text):
+            if body := line.strip(" ，；:：-*"):
+                yield section, body
+
+
+def grounded(sources, references):
+    # Several cues can share one passage. Accept additional support for
+    # the subject, but never a reference to another record or a scene cut.
+    if not references or any(n < 1 or n > len(sources) for n in references):
         return False
-    # Adjacent video samples can describe one action. Explicit cuts cannot.
-    cleaned = [re.sub(r"\s+", "", q) for q in quotes]
-    if not all(cleaned) or any(re.search("并未|并不|没有|没在|未见|并非|不是|不再", q) for q in cleaned):
-        return False
-    normalized = re.sub(r"\s+", "", caption)
-    return any(all(any(not index.NEGATION.search(segment[:m.start()])
-                       for m in re.finditer(re.escape(q), segment)) for q in cleaned)
-               for segment in CUT.split(normalized))
+    return len({sources[n - 1][0] for n in references}) == 1
