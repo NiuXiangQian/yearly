@@ -357,13 +357,38 @@ GAZE = WORDS["看镜头"]
 DIRECTION = re.compile(f"(?:{GAZE.explicit.pattern})|(?:{GAZE.implied.pattern})")
 OBJECT_FACING = re.compile(r"(?:鞋底|脚底|脚尖|鞋尖|手掌|掌心|车轮|车身|背部|背影|背包|玩具|包装盒|书封|图案|标志)(?:正|直接|略微|一侧)?$")
 OTHER_VIEWER = re.compile(r"(?:男子|男人|男士|女士|女人|女子|大人|家长|成年人|成人|妈妈|爸爸|的人|路人|行人)(?:正|微笑着|抬头|转身|侧身|转头|抬起头|站着|坐着){0,3}$")
-OTHER_FOCUS = re.compile(r"侧脸|背对镜头|闭着双眼|闭着眼|眼睛闭合|低头看|看向(?:左|右|窗外|别处)|注视(?:玩具|手中)|盯着(?:手机|玩具)")
+OTHER_FOCUS = re.compile(
+    r"侧脸|背对镜头|闭(?:着|上)?(?:双|两)?眼|眼睛闭合|低头看|注视(?:玩具|手中)|盯着(?:手机|玩具)|"
+    r"(?:望向|看向|视线|目光|眼神|头转|脸朝|头朝|注视|朝向).{0,5}(?:左|右|侧面|窗外|别处|下方|玩具|手机)|向[左右].{0,2}看"
+)
+# Broad perceptual cues for an implicit gaze. Include first-person wording,
+# a photographer, a frontal face or eye contact, even without the word 镜头.
+VIEW_TRACE = re.compile(
+    r"拍摄者|摄影师|拍照的|拍摄的[人一]|拍摄方向|摄像头|相机|正脸|正面|正前|视线朝前|直视|正视|对视|眼神交流|"
+    r"拍照者|取景器|对望|视线交汇|凝视|注视|仰望|看着我|拍照的|摄影者|迎面|眸子|瞳孔|直勾勾|这边看|"
+    r"(?:看|望|朝|对|视|面|脸|盯|眸|目光|瞧|瞳).{0,6}(?:镜头|拍摄|摄像|前方|正中|这边|这儿|过来|观众|观者|面前|我们|我)|"
+    r"(?:镜头|摄影机|摄像机|拍摄者).{0,5}(?:对视|直视|目光|眼神|对望)|看过来|望过来|迎着.{0,4}(?:拍照|取景)|"
+    r"eye contact|camera|looking at|facing", re.I
+)
+HEAD_COVER = re.compile(r"帽|兜头|头罩|头套|头巾|遮阳|头顶|头上|头部.{0,4}(?:包|罩|戴|遮)|戴着|针织|毛线|软顶|圆檐|宽檐|遮住头|套在脑袋|发顶|编织头饰|hat|cap|bonnet|hood", re.I)
+CHILD_TRACE = re.compile(
+    r"婴|童|宝宝|宝贝|孩子|小孩|男孩|女孩|小朋友|小宝|小儿|小家伙|小不点|娃|幼|襁褓|稚嫩|乳牙|奶嘴|"
+    r"小手|小脚|尿裤|爬行|学步|摇篮|婴孩|baby|child|infant|toddler|kid", re.I
+)
+GENERIC_PERSON = re.compile(r"人物|游客|成年人|大人|男子|女子|女士|男士|成人|行人|路人")
+
+
+def needs_child_confirmation(scene, caption):
+    # An unspecified tourist is not evidence of a baby. Never require a
+    # profile for an untagged child or for an indirect physical description.
+    return (scene.subject == "child" and GENERIC_PERSON.search(caption)
+            and not CHILD_TRACE.search(caption))
 
 
 def wrong_viewer(scene, caption):
     directions = list(DIRECTION.finditer(caption))
     if not directions:
-        return bool(OTHER_FOCUS.search(caption))
+        return bool(OTHER_FOCUS.search(caption) and not VIEW_TRACE.search(caption))
     for match in directions:
         before = caption[max(0, match.start() - 16):match.start()]
         if OBJECT_FACING.search(before) or (scene.subject and OTHER_VIEWER.search(before)):
@@ -383,8 +408,22 @@ def unsupported(scene, caption):
                    and not (c.implied and c.implied.search(caption))]
 
 
+REST_TRACE = re.compile(r"闭|睡|合眼|眼.{0,3}(?:合|阖|垂)|安静|放松|休息|鼾|呼吸|鼻息|倦意|酣然|打哈欠|瞌睡|入梦|静卧|小憩|不动|昏沉|asleep|nap|sleep|rest|eyes shut", re.I)
+
+
 def contradicts(scene, caption):
     keys = {c.key for c in scene.cues}
+    # A literal match for one condition (e.g. a hat) cannot substitute
+    # for a second one (e.g. eye contact). Keep wholly paraphrased scenes
+    # and short captions eligible for the independent semantic reviewer.
+    if (len(scene.cues) > 1 and re.search(r"[，。；\n]\s*\S", caption)
+            and any(c.explicit.search(caption) for c in scene.cues)):
+        if "gaze" in keys and not DIRECTION.search(caption) and not VIEW_TRACE.search(caption):
+            return True
+        if "hat" in keys and not HEAD_COVER.search(caption):
+            return True
+        if "sleep" in keys and not ASLEEP.search(caption) and not CLOSED.search(caption) and not REST_TRACE.search(caption):
+            return True
     if "gaze" in keys and wrong_viewer(scene, caption):
         return True
     if "hat" in keys and re.search(r"头戴.{0,8}(?:蝴蝶结|花朵|发带|发箍|耳机)", caption) and "帽" not in caption:
@@ -414,6 +453,19 @@ def supported_alternative(scene, caption):
         return False
     action = next(c for c in scene.cues if c.key not in PLACE_KEYS)
     place = next(c for c in scene.cues if c.key in PLACE_KEYS)
+    if action.key == "run" and place.key == "grass":
+        # An uninterrupted clip can show the path first, then the same
+        # animal running along it. Require the actor and action together.
+        for sequence in CUT.split(caption):
+            if (not re.search(r"(?:草地|草坪|草坡).{0,18}(?:环绕|紧贴|相邻|挨着|围绕|靠着)(?:.{0,5})(?:步道|小路)", sequence)
+                    or not re.search(r"(?:步道|小路).{0,9}(?:跑|奔|冲刺)", sequence)):
+                continue
+            for shot in SHOTS.split(sequence):
+                for run in re.finditer(r"(?:步道|小路).{0,9}(?:跑|奔|冲刺)", shot):
+                    phrase = re.split(r"[，,。]", shot[:run.start()])[-1]
+                    if (set(index._actors(phrase)) == {scene.subject} and not OTHER_ACTOR.search(phrase)
+                            and not index.NEGATION.search(phrase) and not UNCERTAIN.search(phrase)):
+                        return True
     signal = {"sleep": CLOSED, "run": STRIDE}.get(action.key)
     if not signal or not signal.search(caption):
         return False

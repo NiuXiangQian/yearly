@@ -639,12 +639,28 @@ def verify_scene_matches(db, indexed, ids, scene, mode, account, emit, *, intent
     visual = isinstance(intent, natural_scene.Scene)
     gaps = {}
     if visual:
+        ordinary_people = []
         for mid, record in records.items():
             caption = record.removeprefix("画面：")
+            if natural_scene.needs_child_confirmation(intent, caption):
+                ordinary_people.append(mid)
             if natural_scene.contradicts(intent, caption):
                 conflicting.add(mid)
             elif needed := natural_scene.unsupported(intent, caption):
                 gaps[mid] = needed
+        if ordinary_people:
+            # Restrict this lookup to already authorized records. No names
+            # or implicit profile filters are sent to the provider.
+            profiles = db.execute(select(MediaChild.media_id, Child.profile_type).join(
+                Child, Child.id == MediaChild.child_id,
+            ).where(MediaChild.media_id.in_(ordinary_people), Child.status != "deleted"))
+            people, children = set(), set()
+            for mid, kind in profiles:
+                if kind == "person":
+                    people.add(mid)
+                if kind == "child":
+                    children.add(mid)
+            conflicting.update(people - children)
         if len(ids) > STATE_REVIEW_SIZE:
             # Give complete physical clues priority, but send every remaining
             # semantic candidate to review, including the tail of both lists.

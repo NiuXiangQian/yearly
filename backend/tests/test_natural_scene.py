@@ -388,3 +388,48 @@ def test_broad_reviews_keep_tail_without_query_words_and_review_missing_subjects
             next(flow)
     assert list(done.value.value) == [47, 136]
     assert len(evaluated) == len(set(evaluated)) == 135
+
+
+def test_adjacent_path_requires_the_requested_animal_to_move():
+    scene = natural.parse("小狗在草坪上奔跑")
+    setting = "0秒：户外草坪环绕蜿蜒步道。"
+    assert natural.supported_alternative(scene, setting + "5秒：小狗沿步道向镜头跑来。")
+    for wrong in ("小猫沿步道奔跑，小狗站在旁边。", "一名男子沿步道跑，小狗在旁边。", "小狗没有沿步道跑。"):
+        assert not natural.supported_alternative(scene, setting + "5秒：" + wrong)
+
+
+def test_description_with_only_one_matching_property_needs_evidence_for_the_other():
+    scene = natural.parse("宝宝戴帽子看镜头")
+    assert natural.contradicts(scene, "幼儿戴着白色花边帽，手抓着摇铃，镜头缓慢移动，孩子低头看手机。")
+    assert natural.contradicts(scene, "幼儿身上穿着白色长袖衣服，双眼望向镜头。")
+    assert not natural.contradicts(scene, "幼儿戴着白色花边帽，瞳孔正对着拍照的人。")
+    assert not natural.contradicts(scene, "襁褓里的小不点，前额是带沿的柔软织物，正望着拍照者。")
+    assert not natural.contradicts(natural.parse("宝宝在推车里睡觉"), "孩子在推车中，双眸合上，鼻息平稳。")
+
+
+def test_generic_person_does_not_establish_child_but_new_or_untagged_children_survive(context, provider, monkeypatch):
+    person = child(context, "小周")["id"]
+    infant = child(context, "小宁")["id"]
+    with context.db() as db:
+        db.get(Child, person).profile_type = "person"
+        db.commit()
+    captions = ["一位长发人物戴着草帽，面向镜头。",
+                "画面里有两位人物，戴着草帽，面向镜头。",
+                "一位人物身边是戴着帽子朝镜头望去的小家伙。",
+                "小孩戴着毛线帽看向镜头。"]
+    ids = []
+    for profiles, caption in zip([[person], [person, infant], [person], []], captions):
+        mid = upload(context, profiles)["media_id"]
+        add_index(context, mid, caption)
+        ids.append(mid)
+    sync_vectors(context)
+
+    def judge(db, system, content, schema):
+        records = json.loads(content)["records"]
+        assert all("长发人物" not in r["description"] for r in records)
+        return schema(direct=[{"n": row["n"], "evidence": [1]} for row in records], related=[], exclude=[])
+
+    monkeypatch.setattr(ai, "chat", judge)
+    with context.db() as db:
+        events = list(ai.search(ai.SearchIn(query="宝宝戴帽子看镜头"), db=db, user=db.get(User, 1)))
+    assert set(events[-1].data["item_ids"]) == set(ids[1:])
