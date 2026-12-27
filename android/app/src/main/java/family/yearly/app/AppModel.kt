@@ -64,6 +64,12 @@ data class TimelineFilter(
     val trash: Boolean = false,
 ) : java.io.Serializable {
     val anchored get() = anchor.isNotEmpty() || anchorMedia != null
+    val filterCount get() = listOf(
+        year != null, batch.isNotBlank(), people.isNotEmpty(), uploader != null,
+        type.isNotBlank(), restriction != null, start.isNotBlank() || end.isNotBlank(),
+    ).count { it }
+
+    fun cleared() = TimelineFilter(ascending = ascending, byUpload = byUpload, trash = trash)
 
     internal fun isDateJumpFrom(loaded: TimelineFilter?): Boolean =
         loaded != null && anchorMedia == null && anchor.isNotEmpty() && loaded.anchor != anchor &&

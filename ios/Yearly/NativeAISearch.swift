@@ -54,10 +54,7 @@ struct NativeAISearch: View {
     private var tooLong: Bool { term.unicodeScalars.count > 200 }
     private var busy: Bool { searchTask != nil || textTask != nil }
     private var hasMore: Bool { textCursor != nil || results?.nextPage != nil }
-    private var hasScope: Bool {
-        filters.useDateRange || !filters.selected.isEmpty || filters.uploaderID != nil ||
-            !filters.mediaType.isEmpty || filters.restriction != nil || !filters.batchName.isEmpty
-    }
+    private var hasScope: Bool { filters.hasFilters }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -78,7 +75,11 @@ struct NativeAISearch: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if hasScope {
+                    Button("清空筛选", action: clearFilters)
+                        .accessibilityIdentifier("search-clear-filters")
+                }
                 Button { queryFocused = false; showingFilters = true } label: {
                     Image(systemName: hasScope ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
                         .frame(minWidth: 44, minHeight: 44)
@@ -106,7 +107,8 @@ struct NativeAISearch: View {
             }
         }
         .sheet(isPresented: $showingFilters) {
-            NativeTimelineFilters(store: store, filters: filters, dateTitle: "归档日期", showsRestriction: true, showsBatch: true) { selection in
+            NativeTimelineFilters(store: store, filters: filters, dateTitle: "归档日期", showsRestriction: true,
+                                  showsBatch: true, clearApplied: hasScope ? { clearFilters() } : nil) { selection in
                 guard filters != selection || uploadDecision == nil else { return }
                 filters = selection
                 uploadDecision = true
@@ -371,7 +373,6 @@ struct NativeAISearch: View {
             if !busy && feed.items.isEmpty && !interrupted && searchFailure == nil && textFailure == nil {
                 Image(systemName: "photo.on.rectangle.angled").font(.largeTitle).padding(.top, 30)
                 Text("换个描述，或试试放宽筛选范围。").font(.subheadline)
-                if hasScope { Button("清空筛选") { filters.reset(); runSelection() }.frame(minHeight: 44) }
             }
             if let textFailure {
                 Text(textFailure).foregroundStyle(NativeTheme.inputError)
@@ -619,6 +620,10 @@ private extension NativeAISearch {
                 .font(.subheadline).padding(.horizontal, 12).frame(minHeight: 34)
                 .background(NativeTheme.accent.opacity(0.09), in: Capsule()).frame(minHeight: 44)
         }.accessibilityLabel("移除筛选 " + text)
+    }
+
+    func clearFilters() {
+        remove { $0.reset() }
     }
 
     func remove(_ change: (inout NativeTimelineFilterSelection) -> Void) {

@@ -461,14 +461,6 @@ struct NativeTimelineView: View {
                         NativeRecallLink(store: store, showing: $showingMemories).padding(.horizontal, 14)
                     }
                 }
-                if filterCount > 0 && source == nil {
-                    HStack(alignment: .top, spacing: 10) {
-                        Text(filterSummary).font(.footnote).foregroundStyle(NativeTheme.secondaryText)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Button("清除") { store.resetFilters() }
-                            .buttonStyle(NativeActionStyle(kind: .quiet, compact: true))
-                    }
-                }
                 if let anchorDay = store.displayedAnchorDay {
                     HStack {
                         Text(groups[anchorDay] == nil ? "\(anchorDay) 当天暂无影像" : "已定位到 \(anchorDay)")
@@ -491,9 +483,6 @@ struct NativeTimelineView: View {
                         .font(.headline).multilineTextAlignment(.center)
                     Text(store.favoritesOnly ? "点按照片里的爱心即可收藏，只有你能看到。" : store.showingUploads ? "这批影像已移除或暂时无法查看。" : store.hasFilters ? "试试调整筛选条件。" : store.session.canEdit ? "从上传页添加第一张照片或视频。" : "家人上传的照片会显示在这里。")
                         .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    if store.hasFilters && source == nil {
-                        Button("清除筛选") { store.resetFilters() }.buttonStyle(NativeActionStyle())
-                    }
                 }.frame(maxWidth: .infinity).padding(.vertical, 40)
             }
             ForEach(rows) { row in
@@ -1067,31 +1056,44 @@ struct NativeTimelineView: View {
         }
     }
 
-    private var filterCount: Int {
-        (store.uploaderID == nil ? 0 : 1) + (store.batchName.isEmpty ? 0 : 1) + (store.selected.isEmpty ? 0 : 1)
-            + (store.mediaType.isEmpty ? 0 : 1) + (store.restriction == nil ? 0 : 1) + (store.useDateRange ? 1 : 0)
-    }
     private var typeLabel: String {
         ["photo": "照片", "live_photo": "实况", "video": "视频"][store.mediaType] ?? "类型"
     }
     private var filterSummary: String {
         var labels: [String] = []
+        if let year = store.year { labels.append("\(year)年") }
         if !store.batchName.isEmpty { labels.append("批次 \(store.batchName)") }
         if let uploader = store.uploaderID { labels.append(store.uploaders.first { $0.id == uploader }?.displayName ?? "上传人 #\(uploader)") }
-        labels += store.profiles.filter { store.selected.contains($0.id) }.map(\.label)
+        if !store.selected.isEmpty {
+            let names = store.profiles.filter { store.selected.contains($0.id) }.map(\.label)
+            labels += names.isEmpty ? ["已选人物与宠物"] : names
+        }
         if store.selected.count > 1 { labels.append(store.matchAll ? "全部都有" : "任意一位") }
         if !store.mediaType.isEmpty { labels.append(typeLabel) }
         if let restriction = store.restriction { labels.append(restriction.label) }
         if store.useDateRange { labels.append(NativeDay.string(store.startDate) + " 至 " + NativeDay.string(store.endDate)) }
         return labels.joined(separator: " · ")
     }
+    private var activeFilters: some View {
+        HStack(spacing: 10) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                Text(filterSummary).font(.subheadline).foregroundStyle(NativeTheme.secondaryText)
+                    .lineLimit(1)
+            }
+            Button("清空筛选", systemImage: "xmark.circle.fill", action: store.resetFilters)
+                .buttonStyle(NativeActionStyle(compact: true))
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityIdentifier("timeline-clear-filters")
+        }
+        .padding(.leading, 19).padding(.trailing, 14).padding(.bottom, 4)
+    }
     private var filterButton: some View {
         Button { showingFilter = true } label: {
-            Image(systemName: filterCount == 0 ? "slider.horizontal.3" : "line.3.horizontal.decrease.circle.fill")
+            Image(systemName: store.hasFilters ? "line.3.horizontal.decrease.circle.fill" : "slider.horizontal.3")
                 .frame(width: 44, height: 44).contentShape(Rectangle())
         }
         .accessibilityLabel("筛选")
-        .accessibilityValue(filterCount == 0 ? "" : "\(filterCount) 项已选")
+        .accessibilityValue(store.hasFilters ? "\(store.filterCount) 项已选" : "")
         .accessibilityIdentifier("timeline-filters")
     }
 
@@ -1271,6 +1273,7 @@ struct NativeTimelineView: View {
                 }
                 .padding(.leading, 19).padding(.trailing, 14)
                 .padding(.bottom, 4)
+                if !store.isFocused && store.hasFilters { activeFilters }
             }
         }
         .background(NativeTheme.background)

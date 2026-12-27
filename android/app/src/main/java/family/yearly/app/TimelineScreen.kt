@@ -449,18 +449,19 @@ private fun TimelineContent(
         }
     }
     val filterLabels = listOf(
+        filter.year?.let { "${it}年" }.orEmpty(),
         if (filter.people.size > 1) (if (filter.matchAll) "全部都有" else "任意一位") else "",
         filter.batch.takeIf(String::isNotEmpty)?.let { "批次 $it" }.orEmpty(),
-        model.profiles.filter { it.id in filter.people }.joinToString("、") { it.label },
-        model.uploaders.firstOrNull { it.optInt("id") == filter.uploader }?.text("username").orEmpty(),
+        if (filter.people.isEmpty()) "" else model.profiles.filter { it.id in filter.people }
+            .joinToString("、") { it.label }.ifEmpty { "已选人物与宠物" },
+        filter.uploader?.let { id ->
+            model.uploaders.firstOrNull { it.optInt("id") == id }?.let { it.text("nickname").ifBlank { it.text("username") } } ?: "已选上传人"
+        }.orEmpty(),
         typeLabel(filter.type),
         filter.restriction?.label.orEmpty(),
         listOf(filter.start, filter.end).filter(String::isNotBlank).joinToString(" 至 "),
     ).filter(String::isNotBlank)
-    val filterCount = listOf(
-        filter.batch.isNotBlank(), filter.people.isNotEmpty(), filter.uploader != null,
-        filter.type.isNotBlank(), filter.restriction != null, filter.start.isNotBlank() || filter.end.isNotBlank(),
-    ).count { it }
+    val filterCount = filter.filterCount
     val inlineTools = width >= (if (account.admin) 385.dp else 330.dp) && density.fontScale <= 1.25f
     val changeSelection = { selecting = !selecting; selected = emptySet<Int>() }
     Column(Modifier.fillMaxSize()) {
@@ -598,13 +599,19 @@ private fun TimelineContent(
                 if (account.canWrite) TextButton(changeSelection, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("选择") }
             }
         }
-        if (filterLabels.isNotEmpty()) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(filterLabels.joinToString(" · "), Modifier.weight(1f),
+        if (!selecting && filterCount > 0) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(filterLabels.joinToString(" · "),
+                    Modifier.weight(1f).horizontalScroll(rememberScrollState()), maxLines = 1,
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                TextButton({ model.applyFilter(TimelineFilter(
-                    year = filter.year, byUpload = filter.byUpload, ascending = filter.ascending,
-                )) }) { Text("清除") }
+                FilledTonalButton({ model.applyFilter(filter.cleared()) },
+                    Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 12.dp),
+                    shape = MaterialTheme.shapes.small) {
+                    Icon(Icons.Outlined.Cancel, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("清空筛选")
+                }
             }
         }
         val displayed = jumpOrigin ?: filter
@@ -1175,7 +1182,6 @@ fun FilterSheet(
     isAdmin: Boolean,
     initial: TimelineFilter = model.filter,
     map: Boolean = false,
-    search: Boolean = false,
     apply: (TimelineFilter) -> Unit = model::applyFilter,
     close: () -> Unit,
 ) {
@@ -1269,21 +1275,28 @@ fun FilterSheet(
                 }
             }
             if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+            val hasAppliedFilters = initial.filterCount > 0
+            val selection = if (dateRange) filter else filter.copy(start = "", end = "")
             Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton({
-                    filter = TimelineFilter(year = if (search) null else filter.year, byUpload = filter.byUpload, ascending = filter.ascending)
-                    dateRange = false
-                    error = ""
-                },
-                    Modifier.weight(1f).heightIn(min = 48.dp)) { Text("重置") }
+                OutlinedButton({
+                    if (hasAppliedFilters) {
+                        apply(initial.cleared())
+                        dismissSheet {}
+                    } else {
+                        filter = filter.cleared()
+                        dateRange = false
+                        error = ""
+                    }
+                }, Modifier.weight(1f).heightIn(min = 48.dp), shape = MaterialTheme.shapes.small,
+                    enabled = hasAppliedFilters || selection.filterCount > 0 || dateRange) { Text("清空筛选") }
                 Button({
                     if (dateRange && filter.start.isNotBlank() && filter.end.isNotBlank() && filter.start > filter.end)
                         error = "结束日期不能早于开始日期"
                     else {
-                        apply(if (dateRange) filter else filter.copy(start = "", end = ""))
+                        apply(selection)
                         dismissSheet {}
                     }
-                }, Modifier.weight(1.5f).heightIn(min = 48.dp), shape = MaterialTheme.shapes.small) { Text("应用筛选") }
+                }, Modifier.weight(1f).heightIn(min = 48.dp), shape = MaterialTheme.shapes.small) { Text("应用筛选") }
             }
         }
     }

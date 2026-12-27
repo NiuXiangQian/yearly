@@ -485,6 +485,67 @@ final class TimelineRailUITests: XCTestCase {
         XCTAssertFalse(rail.exists)
     }
 
+    func testClearFiltersStaysVisibleWhileScrolling() {
+        launch()
+        let clear = app.buttons["timeline-clear-filters"]
+        XCTAssertFalse(clear.exists)
+        app.buttons["timeline-year"].tap()
+        app.buttons["2026年"].tap()
+        XCTAssertTrue(clear.waitForExistence(timeout: 4))
+        XCTAssertEqual(clear.label, "清空筛选")
+        let position = clear.frame
+        XCTAssertGreaterThanOrEqual(position.height, 44)
+        app.swipeUp()
+        XCTAssertFalse(first.exists && first.isHittable)
+        XCTAssertEqual(clear.frame, position)
+        clear.tap()
+        XCTAssertFalse(clear.exists)
+        XCTAssertEqual(app.buttons["timeline-year"].label, "全部年份")
+    }
+
+    func testClearFromSheetRestoresEmptyResultsInOneTap() {
+        launch()
+        let filters = app.buttons["timeline-filters"]
+        let sheetClear = app.buttons["filter-sheet-clear"]
+        filters.tap()
+        XCTAssertFalse(sheetClear.isEnabled)
+        app.buttons["照片"].tap()
+        sheetClear.tap()
+        XCTAssertFalse(sheetClear.isEnabled)
+        app.buttons["视频"].tap()
+        app.buttons["应用筛选"].tap()
+        XCTAssertTrue(app.staticTexts["没有符合条件的影像"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["timeline-clear-filters"].isHittable)
+        filters.tap()
+        sheetClear.tap()
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertFalse(sheetClear.exists)
+        XCTAssertFalse(app.buttons["timeline-clear-filters"].exists)
+    }
+
+    func testClearingInMapAndSearchLeavesAlbumFiltered() {
+        launch()
+        app.buttons["timeline-filters"].tap()
+        app.buttons["照片"].tap()
+        app.buttons["应用筛选"].tap()
+        let albumClear = app.buttons["timeline-clear-filters"]
+        XCTAssertTrue(albumClear.waitForExistence(timeout: 4))
+        app.buttons["timeline-photo-map"].tap()
+        let mapClear = app.buttons["photo-map-clear-filters"]
+        XCTAssertTrue(mapClear.waitForExistence(timeout: 5))
+        mapClear.tap()
+        XCTAssertFalse(mapClear.exists)
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(albumClear.waitForExistence(timeout: 4))
+        app.buttons["timeline-search"].tap()
+        XCTAssertTrue(app.buttons["search-clear-filters"].waitForExistence(timeout: 4))
+        app.buttons["搜索筛选"].tap()
+        app.buttons["filter-sheet-clear"].tap()
+        XCTAssertFalse(app.buttons["search-clear-filters"].exists)
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(albumClear.waitForExistence(timeout: 4))
+    }
+
     func testFloatingRailAndReturn() {
         launch()
         let before = first.frame
@@ -957,6 +1018,18 @@ final class SearchFeedUITests: XCTestCase {
         tap("视频")
         XCTAssertTrue(app.buttons["scene-result-1011"].waitForExistence(timeout: 4))
         XCTAssertFalse(first.exists)
+    }
+
+    func testClearFiltersKeepsSearchText() {
+        launch()
+        tap("search-person-1")
+        XCTAssertTrue(app.buttons["scene-result-1005"].waitForExistence(timeout: 6))
+        field.tap()
+        field.typeText("shore")
+        tap("search-clear-filters")
+        XCTAssertEqual(field.value as? String, "shore")
+        XCTAssertFalse(app.buttons["移除筛选 禾禾"].exists)
+        XCTAssertTrue(app.buttons["scene-result-1002"].waitForExistence(timeout: 5))
     }
 
     func testPersonShortcutAndFilters() {

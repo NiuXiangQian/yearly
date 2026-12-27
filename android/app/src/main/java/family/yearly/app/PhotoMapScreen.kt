@@ -228,6 +228,14 @@ fun PhotoMapScreen(model: AppModel, close: () -> Unit, navigate: (Destination) -
         tray = 1
         pendingMarker = null
     }
+    fun applyFilters(next: TimelineFilter) {
+        if (filter == next) return
+        filter = next
+        summary = null
+        missing = null
+        overview = null
+        reset()
+    }
     fun upstream() {
         scope = trail.last()
         trail = ArrayList(trail.dropLast(1))
@@ -292,9 +300,15 @@ fun PhotoMapScreen(model: AppModel, close: () -> Unit, navigate: (Destination) -
             else -> upstream()
         }
     }
+    val density = androidx.compose.ui.platform.LocalDensity.current
     Column(Modifier.fillMaxSize()) {
-        CompactPageBar("照片地图", close, closeText = true, actions = {
-            TextButton({ filtering = true }) { Text(if (filters.isEmpty()) "筛选" else "筛选中") }
+        CompactPageBar("照片地图", close, closeText = true, compactTitle = density.fontScale >= 1.3f, actions = {
+            if (filters.isNotEmpty()) {
+                TextButton({ applyFilters(filter.cleared()) }) { Text("清空筛选") }
+                IconButton({ filtering = true }) { Icon(Icons.Outlined.FilterAlt, "筛选") }
+            } else {
+                TextButton({ filtering = true }) { Text("筛选") }
+            }
         })
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val wide = maxWidth > maxHeight * 1.3f
@@ -307,7 +321,6 @@ fun PhotoMapScreen(model: AppModel, close: () -> Unit, navigate: (Destination) -
                 else -> available * if (wide) .42f else .49f
             }
             var drag by remember { mutableFloatStateOf(0f) }
-            val density = androidx.compose.ui.platform.LocalDensity.current
             val extent by animateDpAsState(resting, tween(230), label = "map tray")
             val drawnExtent = (extent - with(density) { drag.toDp() }).coerceIn(compact, expanded)
             val map: @Composable (Modifier) -> Unit = { modifier ->
@@ -462,9 +475,9 @@ fun PhotoMapScreen(model: AppModel, close: () -> Unit, navigate: (Destination) -
             }
         }
     }
-    if (filtering) FilterSheet(model, account?.admin == true, initial = filter, map = true, apply = {
-        if (filter != it) { filter = it; summary = null; missing = null; overview = null; reset() }
-    }) { filtering = false }
+    if (filtering) FilterSheet(model, account?.admin == true, initial = filter, map = true, apply = ::applyFilters) {
+        filtering = false
+    }
     if (positionError) AlertDialog(
         onDismissRequest = { positionError = false },
         title = { Text("当前位置") },

@@ -162,6 +162,17 @@ class IntegrityAndPolicyTest {
     }
 
     @Test
+    fun clearingFiltersRemovesYearAndConstraintsButKeepsSortAndCollection() {
+        val filter = TimelineFilter(batch = "家庭周末", year = 2025, type = "video", restriction = MediaRestriction.ADMIN_ONLY,
+            people = setOf(5, 3), matchAll = true, uploader = 7, start = "2025-01-01", end = "2025-02-03",
+            ascending = true, byUpload = true, anchor = "2025-01-23", trash = true)
+        assertEquals(7, filter.filterCount)
+        assertEquals(1, TimelineFilter(year = 2025).filterCount)
+        assertEquals(TimelineFilter(ascending = true, byUpload = true, trash = true), filter.cleared())
+        assertEquals(0, filter.cleared().filterCount)
+    }
+
+    @Test
     fun timelineYearIntersectsDateRangeAndKeepsOtherFilters() {
         val filter = TimelineFilter(year = 2025, start = "2024-12-31", end = "2025-02-03",
             batch = "家庭周末", people = setOf(5, 3), uploader = 7)

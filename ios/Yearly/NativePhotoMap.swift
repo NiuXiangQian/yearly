@@ -411,12 +411,21 @@ struct NativePhotoMap: View {
         .navigationTitle("照片地图").navigationBarTitleDisplayMode(.inline)
         .background(NativeTheme.background)
         .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                if filters.hasFilters {
+                    Button("清空筛选", action: filters.resetFilters)
+                        .accessibilityIdentifier("photo-map-clear-filters")
+                }
                 Button {
                     showingFilter = true
                 } label: {
-                    Text(filters.hasFilters ? "筛选中" : "筛选")
+                    if filters.hasFilters {
+                        Image(systemName: "line.3.horizontal.decrease.circle.fill")
+                    } else {
+                        Text("筛选")
+                    }
                 }
+                .accessibilityLabel("筛选")
                 .accessibilityHint("按人物、归档日期或影像类型筛选")
                 .accessibilityIdentifier("photo-map-filters")
             }

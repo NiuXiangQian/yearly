@@ -23,6 +23,11 @@ struct NativeTimelineFilterSelection: Equatable {
         end = store.endDate
     }
 
+    var hasFilters: Bool {
+        uploaderID != nil || !batchName.isEmpty || !selected.isEmpty ||
+            !mediaType.isEmpty || restriction != nil || useDateRange
+    }
+
     mutating func reset() {
         uploaderID = nil
         batchName = ""
@@ -42,6 +47,7 @@ struct NativeTimelineFilters: View {
     private let dateTitle: String
     private let showsRestriction: Bool
     private let showsBatch: Bool
+    private let clearApplied: (() -> Void)?
     private let onApply: (NativeTimelineFilterSelection) -> Void
     @State private var uploaderSearch = ""
     @FocusState private var uploaderSearchFocused: Bool
@@ -52,7 +58,8 @@ struct NativeTimelineFilters: View {
         let selection = NativeTimelineFilterSelection(store: store, restriction: store.restriction,
                                                       batchName: showsBatch ? store.batchName : "")
         self.init(store: store, filters: selection, dateTitle: store.usesUploadOrder ? "上传日期" : "归档日期",
-                  showsRestriction: true, showsBatch: showsBatch) { filters in
+                  showsRestriction: true, showsBatch: showsBatch,
+                  clearApplied: store.hasFilters ? { store.resetFilters() } : nil) { filters in
             store.uploaderID = filters.uploaderID
             if showsBatch { store.batchName = filters.batchName }
             store.selected = filters.selected
@@ -66,12 +73,13 @@ struct NativeTimelineFilters: View {
     }
 
     init(store: NativeTimelineStore, filters: NativeTimelineFilterSelection, dateTitle: String, showsRestriction: Bool = false,
-         showsBatch: Bool = false,
+         showsBatch: Bool = false, clearApplied: (() -> Void)?,
          onApply: @escaping (NativeTimelineFilterSelection) -> Void) {
         self.store = store
         self.dateTitle = dateTitle
         self.showsRestriction = showsRestriction
         self.showsBatch = showsBatch
+        self.clearApplied = clearApplied
         self.onApply = onApply
         _filters = State(initialValue: filters)
     }
@@ -192,9 +200,19 @@ struct NativeTimelineFilters: View {
             .navigationTitle("筛选影像").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
             .safeAreaInset(edge: .bottom) {
-                HStack(spacing: 12) {
-                    Button("重置") { filters.reset() }
-                        .buttonStyle(NativeActionStyle()).frame(minWidth: 82)
+                let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 12))
+                layout {
+                    Button {
+                        if let clearApplied {
+                            dismiss()
+                            clearApplied()
+                        } else {
+                            filters.reset()
+                        }
+                    } label: { Text("清空筛选").frame(maxWidth: .infinity) }
+                    .buttonStyle(NativeActionStyle())
+                    .disabled(clearApplied == nil && !filters.hasFilters)
+                    .accessibilityIdentifier("filter-sheet-clear")
                     Button {
                         dismiss()
                         onApply(filters)

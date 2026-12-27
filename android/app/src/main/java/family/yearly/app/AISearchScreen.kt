@@ -148,8 +148,7 @@ fun AISearchScreen(model: AppModel, session: SearchSession, close: () -> Unit, n
     fun search(text: String, filter: TimelineFilter = filters, record: Boolean = true) {
         val term = text.trim()
         if (term.codePointCount(0, term.length) > 200) return
-        if (term.isBlank() && filter.people.isEmpty() && filter.type.isBlank() && filter.batch.isBlank() &&
-            filter.uploader == null && filter.year == null && filter.start.isBlank() && filter.end.isBlank() && filter.restriction == null) {
+        if (term.isBlank() && filter.filterCount == 0) {
             reset(); return
         }
         if (chooseDates) { error = "请先选择如何使用上传日期范围"; return }
@@ -236,6 +235,12 @@ fun AISearchScreen(model: AppModel, session: SearchSession, close: () -> Unit, n
         return
     }
 
+    fun applyFilters(next: TimelineFilter) {
+        if (filters == next && !chooseDates) return
+        filters = next
+        chooseDates = false
+        search(query, next, record = false)
+    }
     val filterLabels = buildList {
         filters.year?.let { add("$it 年") }
         filters.restriction?.let { add(it.label) }
@@ -250,6 +255,9 @@ fun AISearchScreen(model: AppModel, session: SearchSession, close: () -> Unit, n
     }
     Column(Modifier.fillMaxSize().imePadding()) {
         PageBar(filterLabels.joinToString(" · ").ifBlank { "搜索" }, close, closeLabel = "关闭", actions = {
+            if (filters.filterCount > 0) {
+                TextButton({ applyFilters(filters.cleared()) }) { Text("清空筛选") }
+            }
             IconButton({ focus.clearFocus(); filterPanel = true }) {
                 Icon(Icons.Outlined.FilterList, "搜索筛选")
             }
@@ -441,13 +449,9 @@ fun AISearchScreen(model: AppModel, session: SearchSession, close: () -> Unit, n
             }
         }
     }
-    if (filterPanel) FilterSheet(model, account?.admin == true, initial = filters, search = true, apply = {
-        if (filters != it || chooseDates) {
-            filters = it
-            chooseDates = false
-            search(query, it, record = false)
-        }
-    }) { filterPanel = false }
+    if (filterPanel) FilterSheet(model, account?.admin == true, initial = filters, apply = ::applyFilters) {
+        filterPanel = false
+    }
 }
 
 @Composable

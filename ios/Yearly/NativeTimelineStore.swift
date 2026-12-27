@@ -528,9 +528,11 @@ struct NativeTimelineShareScope {
         return "\(uploaderID ?? 0)|\(selected.sorted())|\(matchAll)|\(mediaType)|\(restriction?.rawValue ?? "")|\(ascending)|\(byUpload)|\(anchorMediaID ?? 0)|\(year ?? 0)|\(useDateRange)|\(NativeDay.string(startDate))|\(NativeDay.string(endDate))|\(batchName)"
     }
     var queryKey: String { filterKey + "|" + (anchorDay ?? "") }
-    var hasFilters: Bool {
-        year != nil || uploaderID != nil || !batchName.isEmpty || !selected.isEmpty || !mediaType.isEmpty || restriction != nil || useDateRange
+    var filterCount: Int {
+        [year != nil, uploaderID != nil, !batchName.isEmpty, !selected.isEmpty,
+         !mediaType.isEmpty, restriction != nil, useDateRange].filter { $0 }.count
     }
+    var hasFilters: Bool { filterCount > 0 }
     func resetFilters() {
         uploaderID = nil
         batchName = ""

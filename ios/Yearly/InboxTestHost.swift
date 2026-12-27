@@ -328,6 +328,9 @@ private final class InboxHTTP: URLProtocol {
 
     private func timeline(_ url: URL) -> [String: Any] {
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        if query.contains(URLQueryItem(name: "media_type", value: "video")), !CommandLine.arguments.contains("--rail-badges") {
+            return ["items": [], "dates": [], "total": 0]
+        }
         let dates = (2022...2026).reversed().flatMap { year in
             ["12-24", "10-06", "08-18", "06-02", "04-14", year == 2025 ? "01-01" : "02-03"].map { "\(year)-\($0)" }
         }
