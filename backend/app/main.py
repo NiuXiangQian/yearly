@@ -95,6 +95,7 @@ from .preview_cache import get_preview_cache
 from .shares import router as share_router
 from .uploads import router as upload_router
 from .ai_search import indexed_text_clause, router as ai_search_router
+from . import scene_index
 from .faces import router as face_router
 from .curation import router as curation_router
 from .family_updates import router as family_updates_router
@@ -123,7 +124,7 @@ async def lifespan(app):
         not cfg.cookie_secure or not cfg.allowed_origin.startswith("https://")
     ):
         raise RuntimeError("生产环境需要 HTTPS 和 Secure Cookie")
-    async with web_push.worker():
+    async with web_push.worker(), scene_index.worker():
         yield
 
 
